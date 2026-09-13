@@ -15,10 +15,11 @@ import {
   Select,
   Switch,
 } from 'antd'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import api, { CredentialItem, CredentialOut, Instance, getErrorMessage } from '../api/client'
 import { useAuth } from '../auth/AuthContext'
+import { formatRegion } from '../utils/regions'
 
 const stateColor: Record<string, string> = {
   running: 'green',
@@ -38,6 +39,7 @@ export default function InstancesPage() {
   const [acting, setActing] = useState<string | null>(null)
   const [limitModal, setLimitModal] = useState<Instance | null>(null)
   const [limitForm] = Form.useForm()
+  const loadSequence = useRef(0)
 
   const loadCreds = async () => {
     try {
@@ -48,17 +50,20 @@ export default function InstancesPage() {
     }
   }
 
-  const load = async () => {
+  const load = async (refresh = false) => {
+    const sequence = ++loadSequence.current
     setLoading(true)
     try {
-      const params =
-        filterCred === 'all' ? {} : { credential_id: filterCred }
+      const params = {
+        ...(filterCred === 'all' ? {} : { credential_id: filterCred }),
+        ...(refresh ? { refresh: true } : {}),
+      }
       const res = await api.get<Instance[]>('/instances', { params })
-      setData(res.data)
+      if (sequence === loadSequence.current) setData(res.data)
     } catch (err) {
-      message.error(getErrorMessage(err))
+      if (sequence === loadSequence.current) message.error(getErrorMessage(err))
     } finally {
-      setLoading(false)
+      if (sequence === loadSequence.current) setLoading(false)
     }
   }
 
@@ -77,6 +82,7 @@ export default function InstancesPage() {
       if (action === 'delete') {
         const res = await api.delete(`/instances/${inst.region}/${inst.name}`, { params: q })
         message.success(res.data.message || '已删除')
+        setData((prev) => prev.filter((row) => row !== inst))
       } else if (action === 'change-ip') {
         const res = await api.post(`/instances/${inst.region}/${inst.name}/change-ip`, null, {
           params: q,
@@ -84,13 +90,28 @@ export default function InstancesPage() {
         message.success(
           `换 IP 成功：${res.data.old_ip || '-'} → ${res.data.new_ip || res.data.static_ip_name}`,
         )
+        setData((prev) =>
+          prev.map((row) =>
+            row === inst
+              ? {
+                  ...row,
+                  public_ip: res.data.new_ip || row.public_ip,
+                  static_ip_name: res.data.static_ip_name,
+                  is_static_ip: true,
+                }
+              : row,
+          ),
+        )
       } else {
         const res = await api.post(`/instances/${inst.region}/${inst.name}/${action}`, null, {
           params: q,
         })
         message.success(res.data.message || '操作已提交')
+        const nextState = action === 'stop' ? 'stopping' : action === 'start' ? 'starting' : 'pending'
+        setData((prev) =>
+          prev.map((row) => (row === inst ? { ...row, state: nextState } : row)),
+        )
       }
-      setTimeout(() => void load(), 1500)
     } catch (err) {
       message.error(getErrorMessage(err))
     } finally {
@@ -131,7 +152,7 @@ export default function InstancesPage() {
           <Button type="primary" onClick={() => navigate('/create')}>
             开通实例
           </Button>
-          <Button onClick={() => void load()} loading={loading}>
+          <Button onClick={() => void load(true)} loading={loading}>
             刷新
           </Button>
         </Space>
@@ -158,7 +179,12 @@ export default function InstancesPage() {
               width: 140,
               render: (_, row) => row.account_label || (row.credential_id ? `#${row.credential_id}` : '-'),
             },
-            { title: '地区', dataIndex: 'region', width: 140 },
+            {
+              title: '地区',
+              dataIndex: 'region',
+              width: 220,
+              render: (region: string) => formatRegion(region),
+            },
             {
               title: '状态',
               dataIndex: 'state',
@@ -268,14 +294,14 @@ export default function InstancesPage() {
           if (!limitModal) return
           const values = await limitForm.validateFields()
           try {
-            await api.patch(
+            const res = await api.patch<Instance>(
               `/instances/${limitModal.region}/${limitModal.name}/settings`,
               values,
               { params: { credential_id: limitModal.credential_id || undefined } },
             )
             message.success('已保存')
             setLimitModal(null)
-            void load()
+            setData((prev) => prev.map((row) => (row === limitModal ? res.data : row)))
           } catch (err) {
             message.error(getErrorMessage(err))
           }

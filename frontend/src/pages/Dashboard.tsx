@@ -1,36 +1,41 @@
-import { Alert, Button, Card, Col, List, Row, Statistic, Tag, Typography, Spin, Space } from 'antd'
+import { Alert, Button, Card, Col, List, Row, Statistic, Tag, Typography, Space } from 'antd'
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import api, { Instance, TrafficSummary, getErrorMessage } from '../api/client'
 import { useAuth } from '../auth/AuthContext'
+import { formatRegion } from '../utils/regions'
 
 export default function DashboardPage() {
   const { user } = useAuth()
   const [instances, setInstances] = useState<Instance[]>([])
   const [traffic, setTraffic] = useState<TrafficSummary | null>(null)
-  const [loading, setLoading] = useState(true)
+  const [loadingInstances, setLoadingInstances] = useState(true)
+  const [loadingTraffic, setLoadingTraffic] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
-  const load = async () => {
-    setLoading(true)
+  const load = async (refresh = false) => {
+    setLoadingInstances(true)
+    setLoadingTraffic(true)
     setError(null)
-    try {
-      if (!user?.has_credentials) {
-        setInstances([])
-        setTraffic(null)
-        return
-      }
-      const [instRes, trafRes] = await Promise.all([
-        api.get<Instance[]>('/instances'),
-        api.get<TrafficSummary>('/traffic/summary'),
-      ])
-      setInstances(instRes.data)
-      setTraffic(trafRes.data)
-    } catch (err) {
-      setError(getErrorMessage(err))
-    } finally {
-      setLoading(false)
+    if (!user?.has_credentials) {
+      setInstances([])
+      setTraffic(null)
+      setLoadingInstances(false)
+      setLoadingTraffic(false)
+      return
     }
+
+    const instancesRequest = api
+      .get<Instance[]>('/instances', { params: refresh ? { refresh: true } : {} })
+      .then((res) => setInstances(res.data))
+      .catch((err) => setError((current) => current || getErrorMessage(err)))
+      .finally(() => setLoadingInstances(false))
+    const trafficRequest = api
+      .get<TrafficSummary>('/traffic/summary')
+      .then((res) => setTraffic(res.data))
+      .catch((err) => setError((current) => current || getErrorMessage(err)))
+      .finally(() => setLoadingTraffic(false))
+    await Promise.allSettled([instancesRequest, trafficRequest])
   }
 
   useEffect(() => {
@@ -58,30 +63,34 @@ export default function DashboardPage() {
   const autoStopOver = overLimit.filter((i) => i.auto_stop_on_limit)
 
   return (
-    <Spin spinning={loading}>
-      <Space direction="vertical" size="large" style={{ width: '100%' }}>
+    <Space direction="vertical" size="large" style={{ width: '100%' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <Typography.Title level={3} style={{ margin: 0 }}>
             总览
           </Typography.Title>
-          <Button onClick={() => void load()}>刷新</Button>
+          <Button
+            onClick={() => void load(true)}
+            loading={loadingInstances || loadingTraffic}
+          >
+            刷新
+          </Button>
         </div>
 
         {error && <Alert type="error" showIcon message={error} />}
 
         <Row gutter={[16, 16]}>
           <Col xs={24} sm={6}>
-            <Card>
+            <Card loading={loadingInstances}>
               <Statistic title="实例总数" value={instances.length} />
             </Card>
           </Col>
           <Col xs={24} sm={6}>
-            <Card>
+            <Card loading={loadingInstances}>
               <Statistic title="运行中" value={running} valueStyle={{ color: '#3f8600' }} />
             </Card>
           </Col>
           <Col xs={24} sm={6}>
-            <Card>
+            <Card loading={loadingTraffic}>
               <Statistic
                 title="超限告警"
                 value={overLimit.length}
@@ -108,7 +117,7 @@ export default function DashboardPage() {
                 renderItem={(item) => (
                   <List.Item>
                     {item.account_label ? `[${item.account_label}] ` : ''}
-                    {item.region} / {item.name}：{item.total_gb} GB
+                    {formatRegion(item.region)} / {item.name}：{item.total_gb} GB
                     {item.limit_gb != null ? ` / 限额 ${item.limit_gb} GB` : ''}
                     {item.auto_stop_on_limit ? (
                       <Tag color="orange" style={{ marginLeft: 8 }}>
@@ -132,7 +141,7 @@ export default function DashboardPage() {
           />
         )}
 
-        <Card title={`地区总流量（${traffic?.year_month || '-'}）`}>
+        <Card title={`地区总流量（${traffic?.year_month || '-'}）`} loading={loadingTraffic}>
           <Typography.Paragraph type="secondary" style={{ marginTop: 0 }}>
             同地区多台实例流量会相加。例如 2 台各 1024 GB → 该地区显示 2048 GB。
           </Typography.Paragraph>
@@ -142,7 +151,7 @@ export default function DashboardPage() {
             renderItem={(item) => (
               <List.Item>
                 <Space>
-                  <Tag color="blue">{item.region}</Tag>
+                  <Tag color="blue">{formatRegion(item.region)}</Tag>
                   <span>
                     总流量 <b>{item.total_gb}</b> GB
                   </span>
@@ -152,7 +161,6 @@ export default function DashboardPage() {
             )}
           />
         </Card>
-      </Space>
-    </Spin>
+    </Space>
   )
 }

@@ -3,11 +3,13 @@ from __future__ import annotations
 import asyncio
 import logging
 from threading import Lock
+from time import monotonic
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from app.database import get_db
+from app.config import get_settings
 from app.deps import get_current_user
 from app.models import InstanceSetting, OperationLog, User
 from app.schemas import (
@@ -20,6 +22,7 @@ from app.schemas import (
     OperationResult,
 )
 from app.services import lightsail as ls
+from app.services import instance_cache
 from app.services.traffic import (
     NoCredentialsError,
     effective_auto_stop,
@@ -34,6 +37,7 @@ router = APIRouter(prefix="/instances", tags=["instances"])
 
 _op_locks: dict[str, Lock] = {}
 _op_locks_guard = Lock()
+_background_scans: set[asyncio.Task] = set()
 
 
 def _lock_for(user_id: int, credential_id: int, region: str, name: str) -> Lock:
@@ -111,9 +115,80 @@ def _to_out(
     )
 
 
+async def _scan_credential_instances(
+    key: instance_cache.CacheKey,
+    credential_id: int,
+    access_key: str,
+    secret_key: str,
+    semaphore: asyncio.Semaphore,
+    cache_ttl: int,
+    request_started: float,
+    force: bool,
+) -> tuple[instance_cache.InstanceSnapshot | None, list[str]]:
+    errors: list[str] = []
+    async with instance_cache.scan_lock(key):
+        cached = instance_cache.get_snapshot(key)
+        if instance_cache.is_fresh(cached, cache_ttl) and (
+            not force or (cached and cached.refreshed_at >= request_started)
+        ):
+            return cached, []
+
+        try:
+            regions = await asyncio.to_thread(ls.get_regions, access_key, secret_key)
+        except ls.LightsailError as exc:
+            suffix = "（已返回缓存）" if cached else ""
+            return cached, [f"凭证#{credential_id}: {exc.message}{suffix}"]
+        except Exception as exc:  # noqa: BLE001
+            suffix = "（已返回缓存）" if cached else ""
+            return cached, [f"凭证#{credential_id}: {exc}{suffix}"]
+
+        async def fetch_region(region_name: str) -> tuple[str, list[dict] | str]:
+            async with semaphore:
+                try:
+                    items = await asyncio.to_thread(
+                        ls.list_instances_in_region,
+                        access_key,
+                        secret_key,
+                        region_name,
+                    )
+                    return region_name, items
+                except ls.LightsailError as exc:
+                    return region_name, exc.message
+
+        results = await asyncio.gather(*[fetch_region(r["name"]) for r in regions])
+        region_items: dict[str, list[dict]] = {}
+        for region_name, payload in results:
+            if isinstance(payload, str):
+                errors.append(f"凭证#{credential_id}/{region_name}: {payload}")
+                # A temporary regional failure must not make an existing server disappear.
+                if cached and region_name in cached.regions:
+                    region_items[region_name] = cached.regions[region_name]
+                continue
+            region_items[region_name] = payload
+        return instance_cache.store_snapshot(key, region_items), errors
+
+
+def _track_background_scan(task: asyncio.Task) -> None:
+    _background_scans.add(task)
+
+    def completed(done: asyncio.Task) -> None:
+        _background_scans.discard(done)
+        if done.cancelled():
+            return
+        try:
+            _snapshot, errors = done.result()
+            if errors:
+                logger.warning("后台实例扫描部分失败: %s", "; ".join(errors[:8]))
+        except Exception:  # noqa: BLE001
+            logger.exception("后台实例扫描异常")
+
+    task.add_done_callback(completed)
+
+
 @router.get("", response_model=list[InstanceOut])
 async def list_instances(
     credential_id: int | None = Query(None, description="仅扫描指定凭证；空=全部凭证"),
+    refresh: bool = Query(False, description="忽略短期缓存并重新扫描"),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> list[InstanceOut]:
@@ -127,39 +202,51 @@ async def list_instances(
             raise HTTPException(status_code=404, detail="凭证不存在")
 
     sem = asyncio.Semaphore(5)
+    cache_ttl = max(5, get_settings().instance_cache_ttl_seconds)
     raw_items: list[tuple[int, str | None, dict]] = []
     errors: list[str] = []
 
     async def fetch_for_cred(cred) -> tuple[list[tuple[int, str | None, dict]], list[str]]:
-        local_items: list[tuple[int, str | None, dict]] = []
-        local_errors: list[str] = []
+        key = (user.id, cred.id)
+        request_started = monotonic()
+        cached = instance_cache.get_snapshot(key)
+        if not refresh and instance_cache.is_fresh(cached, cache_ttl):
+            return [
+                (cred.id, cred.account_label, raw) for raw in cached.all_instances()
+            ], []
+
         try:
             ak, sk, _ = get_user_aws_keys_and_cred(user, cred.id)
-            regions = await asyncio.to_thread(ls.get_regions, ak, sk)
-        except (NoCredentialsError, RuntimeError, ls.LightsailError) as exc:
-            msg = getattr(exc, "message", str(exc))
-            return [], [f"凭证#{cred.id}: {msg}"]
-        except Exception as exc:  # noqa: BLE001
+        except (NoCredentialsError, RuntimeError) as exc:
+            if cached:
+                return [
+                    (cred.id, cred.account_label, raw) for raw in cached.all_instances()
+                ], [f"凭证#{cred.id}: {exc}（已返回缓存）"]
             return [], [f"凭证#{cred.id}: {exc}"]
 
-        async def fetch_region(region_name: str) -> tuple[str, list[dict] | str]:
-            async with sem:
-                try:
-                    items = await asyncio.to_thread(
-                        ls.list_instances_in_region, ak, sk, region_name
-                    )
-                    return region_name, items
-                except ls.LightsailError as exc:
-                    return region_name, exc.message
+        scan = _scan_credential_instances(
+            key,
+            cred.id,
+            ak,
+            sk,
+            sem,
+            cache_ttl,
+            request_started,
+            refresh,
+        )
+        if cached and not refresh:
+            # Stale-while-revalidate: keep navigation fast and refresh for the next request.
+            _track_background_scan(asyncio.create_task(scan))
+            return [
+                (cred.id, cred.account_label, raw) for raw in cached.all_instances()
+            ], []
 
-        results = await asyncio.gather(*[fetch_region(r["name"]) for r in regions])
-        for region_name, payload in results:
-            if isinstance(payload, str):
-                local_errors.append(f"凭证#{cred.id}/{region_name}: {payload}")
-                continue
-            for raw in payload:
-                local_items.append((cred.id, cred.account_label, raw))
-        return local_items, local_errors
+        snapshot, local_errors = await scan
+        if not snapshot:
+            return [], local_errors
+        return [
+            (cred.id, cred.account_label, raw) for raw in snapshot.all_instances()
+        ], local_errors
 
     gathered = await asyncio.gather(*[fetch_for_cred(c) for c in creds])
     for items, errs in gathered:
@@ -173,6 +260,8 @@ async def list_instances(
     instances.sort(key=lambda x: (x.region, x.name, x.credential_id or 0))
     if not instances and errors:
         raise HTTPException(status_code=400, detail="获取实例失败: " + "; ".join(errors[:8]))
+    if errors:
+        logger.warning("实例扫描部分失败: %s", "; ".join(errors[:8]))
     return instances
 
 
@@ -189,6 +278,7 @@ async def get_instance(
         raw = await asyncio.to_thread(ls.get_instance, ak, sk, region, name)
     except ls.LightsailError as exc:
         raise HTTPException(status_code=400, detail=exc.message)
+    instance_cache.upsert_instance((user.id, cred.id), raw)
     return _to_out(db, user, raw, cred.id, cred.account_label)
 
 
@@ -238,6 +328,7 @@ async def create_instance(
             f"{result.get('message')} (credential=#{cred.id})",
         )
         db.commit()
+        instance_cache.drop((user.id, cred.id))
         return CreateInstanceResponse(
             name=result["name"],
             region=result["region"],
@@ -302,6 +393,13 @@ async def _simple_op(
     labels = {"start": "开机", "stop": "关机", "reboot": "重启"}
     try:
         await asyncio.to_thread(fn, ak, sk, region, name)
+        next_state = {"start": "starting", "stop": "stopping", "reboot": "pending"}.get(
+            action, "pending"
+        )
+        instance_cache.update_instance_fields(
+            (user.id, cred.id), region, name, state=next_state
+        )
+        instance_cache.invalidate((user.id, cred.id))
         msg = f"{labels.get(action, action)}请求已提交，状态稍后刷新"
         _log(db, user.id, action, region, name, "success", msg)
         db.commit()
@@ -328,6 +426,16 @@ async def change_ip(
         raise HTTPException(status_code=409, detail="该实例正在执行其他操作，请稍后")
     try:
         result = await asyncio.to_thread(ls.change_static_ip, ak, sk, region, name)
+        cache_fields = {
+            "is_static_ip": True,
+            "static_ip_name": result.get("static_ip_name"),
+        }
+        if result.get("new_ip"):
+            cache_fields["public_ip"] = result["new_ip"]
+        instance_cache.update_instance_fields(
+            (user.id, cred.id), region, name, **cache_fields
+        )
+        instance_cache.invalidate((user.id, cred.id))
         _log(
             db,
             user.id,
@@ -367,6 +475,7 @@ async def delete_instance(
         setting = get_setting(db, user.id, region, name, cred.id)
         if setting:
             db.delete(setting)
+        instance_cache.remove_instance((user.id, cred.id), region, name)
         _log(db, user.id, "delete_instance", region, name, "success", result.get("message"))
         db.commit()
         return OperationResult(message=result.get("message") or "已删除", region=region, name=name)

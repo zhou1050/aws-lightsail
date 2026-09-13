@@ -11,7 +11,7 @@ from app.deps import get_current_user
 from app.models import User
 from app.schemas import MetricPoint, MetricsSeries, TrafficSummary
 from app.services import lightsail as ls
-from app.services.collector import sync_user_traffic
+from app.services.collector import SyncInProgressError, sync_user_traffic
 from app.services.traffic import NoCredentialsError, build_traffic_summary, get_user_aws_keys_and_cred
 
 router = APIRouter(tags=["metrics"])
@@ -43,6 +43,8 @@ async def traffic_sync(
 ) -> dict:
     try:
         count = await asyncio.to_thread(sync_user_traffic, db, user)
+    except SyncInProgressError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=400, detail=str(exc))
     return {"message": f"同步完成，更新 {count} 条记录", "count": count}

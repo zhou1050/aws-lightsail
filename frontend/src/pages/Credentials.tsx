@@ -17,6 +17,7 @@ import { useEffect, useState } from 'react'
 import api, { CredentialItem, CredentialOut, getErrorMessage } from '../api/client'
 import { useAuth } from '../auth/AuthContext'
 import dayjs from 'dayjs'
+import { formatRegion } from '../utils/regions'
 
 function tierColor(tier?: string | null): string {
   if (!tier) return 'default'
@@ -113,7 +114,7 @@ export default function CredentialsPage() {
                   const remain =
                     row.remaining_vcpu != null ? `剩余约 ${row.remaining_vcpu} vCPU` : null
                   const tip = [
-                    row.quota_region ? `查询 Region: ${row.quota_region}` : null,
+                    row.quota_region ? `查询地区: ${formatRegion(row.quota_region)}` : null,
                     row.vcpu_quota != null ? `Instances 配额: ${row.vcpu_quota} vCPU/Region` : null,
                     row.static_ip_quota != null ? `静态 IP 配额: ${row.static_ip_quota}` : null,
                     used,

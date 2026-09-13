@@ -1,16 +1,17 @@
-import type { ReactNode } from 'react'
+import { lazy, Suspense, type ReactNode } from 'react'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { Spin } from 'antd'
 import { useAuth } from './auth/AuthContext'
 import AppLayout from './components/Layout'
-import LoginPage from './pages/Login'
-import DashboardPage from './pages/Dashboard'
-import InstancesPage from './pages/Instances'
-import CreateInstancePage from './pages/CreateInstance'
-import InstanceDetailPage from './pages/InstanceDetail'
-import CredentialsPage from './pages/Credentials'
-import TrafficPage from './pages/Traffic'
-import UsersPage from './pages/Users'
+
+const LoginPage = lazy(() => import('./pages/Login'))
+const DashboardPage = lazy(() => import('./pages/Dashboard'))
+const InstancesPage = lazy(() => import('./pages/Instances'))
+const CreateInstancePage = lazy(() => import('./pages/CreateInstance'))
+const InstanceDetailPage = lazy(() => import('./pages/InstanceDetail'))
+const CredentialsPage = lazy(() => import('./pages/Credentials'))
+const TrafficPage = lazy(() => import('./pages/Traffic'))
+const UsersPage = lazy(() => import('./pages/Users'))
 
 function PrivateRoute({ children, adminOnly = false }: { children: ReactNode; adminOnly?: boolean }) {
   const { token, user, loading } = useAuth()
@@ -29,7 +30,14 @@ function PrivateRoute({ children, adminOnly = false }: { children: ReactNode; ad
 export default function App() {
   return (
     <BrowserRouter>
-      <Routes>
+      <Suspense
+        fallback={
+          <div style={{ minHeight: '50vh', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+            <Spin size="large" />
+          </div>
+        }
+      >
+        <Routes>
         <Route path="/login" element={<LoginPage />} />
         <Route
           path="/"
@@ -55,7 +63,8 @@ export default function App() {
           />
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
+        </Routes>
+      </Suspense>
     </BrowserRouter>
   )
 }

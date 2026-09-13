@@ -1,8 +1,10 @@
 import logging
+from time import perf_counter
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import text
 
 from app.config import get_settings
 from app.database import SessionLocal, init_db
@@ -43,6 +45,23 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+@app.middleware("http")
+async def log_slow_requests(request: Request, call_next):
+    started = perf_counter()
+    response = await call_next(request)
+    duration = perf_counter() - started
+    response.headers["Server-Timing"] = f"app;dur={duration * 1000:.1f}"
+    if duration >= 1:
+        logger.info(
+            "慢请求 %s %s status=%s duration=%.2fs",
+            request.method,
+            request.url.path,
+            response.status_code,
+            duration,
+        )
+    return response
+
 app.include_router(auth.router, prefix="/api")
 app.include_router(users.router, prefix="/api")
 app.include_router(credentials.router, prefix="/api")
@@ -53,4 +72,12 @@ app.include_router(metrics.router, prefix="/api")
 
 @app.get("/api/health")
 def health() -> dict:
-    return {"status": "ok"}
+    db = SessionLocal()
+    try:
+        db.execute(text("SELECT 1"))
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("健康检查数据库失败")
+        raise HTTPException(status_code=503, detail="database unavailable") from exc
+    finally:
+        db.close()
+    return {"status": "ok", "database": "ok"}

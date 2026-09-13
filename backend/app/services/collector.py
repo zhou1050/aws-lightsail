@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timezone
+from threading import Lock
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from sqlalchemy.orm import Session
@@ -26,6 +27,11 @@ from app.services.traffic import (
 logger = logging.getLogger(__name__)
 
 _scheduler: BackgroundScheduler | None = None
+_sync_lock = Lock()
+
+
+class SyncInProgressError(RuntimeError):
+    pass
 
 
 def _sync_credential(db: Session, user: User, cred: AwsCredential) -> int:
@@ -141,8 +147,7 @@ def _sync_credential(db: Session, user: User, cred: AwsCredential) -> int:
     return count
 
 
-def sync_user_traffic(db: Session, user: User) -> int:
-    """同步用户全部凭证下的实例当月流量。返回成功写入条数。"""
+def _sync_user_traffic_unlocked(db: Session, user: User) -> int:
     if not user.credentials:
         return 0
     total = 0
@@ -153,24 +158,40 @@ def sync_user_traffic(db: Session, user: User) -> int:
     return total
 
 
-def sync_all_users() -> None:
-    db = SessionLocal()
+def sync_user_traffic(db: Session, user: User) -> int:
+    """同步用户流量；避免与定时任务或另一手动同步同时写 SQLite。"""
+    if not _sync_lock.acquire(blocking=False):
+        raise SyncInProgressError("流量同步正在进行，请稍后再试")
     try:
-        # 有任意凭证的用户
-        user_ids = [r[0] for r in db.query(AwsCredential.user_id).distinct().all()]
-        users = db.query(User).filter(User.id.in_(user_ids)).all() if user_ids else []
-        total = 0
-        for user in users:
-            try:
-                # 确保加载 credentials
-                _ = list(user.credentials)
-                total += sync_user_traffic(db, user)
-            except Exception:  # noqa: BLE001
-                logger.exception("采集用户 %s 流量异常", user.username)
-                db.rollback()
-        logger.info("流量采集完成，写入 %s 条记录", total)
+        return _sync_user_traffic_unlocked(db, user)
     finally:
-        db.close()
+        _sync_lock.release()
+
+
+def sync_all_users() -> None:
+    if not _sync_lock.acquire(blocking=False):
+        logger.info("已有流量同步任务运行，本次定时任务跳过")
+        return
+    try:
+        db = SessionLocal()
+        try:
+            # 有任意凭证的用户
+            user_ids = [r[0] for r in db.query(AwsCredential.user_id).distinct().all()]
+            users = db.query(User).filter(User.id.in_(user_ids)).all() if user_ids else []
+            total = 0
+            for user in users:
+                try:
+                    # 确保加载 credentials
+                    _ = list(user.credentials)
+                    total += _sync_user_traffic_unlocked(db, user)
+                except Exception:  # noqa: BLE001
+                    logger.exception("采集用户 %s 流量异常", user.username)
+                    db.rollback()
+            logger.info("流量采集完成，写入 %s 条记录", total)
+        finally:
+            db.close()
+    finally:
+        _sync_lock.release()
 
 
 def start_scheduler() -> BackgroundScheduler:

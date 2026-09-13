@@ -13,6 +13,7 @@ import {
 } from 'recharts'
 import api, { Instance, getErrorMessage } from '../api/client'
 import dayjs from 'dayjs'
+import { formatRegion } from '../utils/regions'
 
 export default function InstanceDetailPage() {
   const { region = '', name = '' } = useParams()
@@ -79,7 +80,7 @@ export default function InstanceDetailPage() {
           </Typography.Title>
           <Typography.Text type="secondary">
             {inst.account_label ? `[${inst.account_label}] ` : ''}
-            {inst.region} · <Tag>{inst.state}</Tag>
+            {formatRegion(inst.region)} · <Tag>{inst.state}</Tag>
           </Typography.Text>
         </div>
         <Space>

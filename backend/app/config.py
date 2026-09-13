@@ -9,9 +9,10 @@ class Settings(BaseSettings):
     secret_key: str = "dev-insecure-secret-change-me"
     encryption_key: str = ""
     admin_username: str = "admin"
-    admin_password: str = "admin123"
+    admin_password: str = "change-me-before-first-start"
     database_url: str = "sqlite:////data/app.db"
     collect_interval_minutes: int = 60
+    instance_cache_ttl_seconds: int = 60
     cors_origins: str = ""
     access_token_expire_minutes: int = 60 * 24 * 7  # 7 days
     jwt_algorithm: str = "HS256"

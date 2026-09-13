@@ -10,9 +10,18 @@ from datetime import datetime, timezone
 from typing import Any
 
 import boto3
+from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
 logger = logging.getLogger(__name__)
+
+AWS_CLIENT_CONFIG = Config(
+    connect_timeout=4,
+    read_timeout=12,
+    retries={"mode": "adaptive", "total_max_attempts": 3},
+    max_pool_connections=20,
+    tcp_keepalive=True,
+)
 
 
 class LightsailError(Exception):
@@ -28,6 +37,7 @@ def make_client(access_key_id: str, secret_access_key: str, region: str = "us-ea
         region_name=region,
         aws_access_key_id=access_key_id,
         aws_secret_access_key=secret_access_key,
+        config=AWS_CLIENT_CONFIG,
     )
 
 
@@ -39,6 +49,7 @@ def make_service_quotas_client(
         region_name=region,
         aws_access_key_id=access_key_id,
         aws_secret_access_key=secret_access_key,
+        config=AWS_CLIENT_CONFIG,
     )
 
 
@@ -688,6 +699,9 @@ def change_static_ip(
     """分配新静态 IP → detach 旧 → attach 新 → release 旧。"""
     client = make_client(access_key_id, secret_access_key, region)
     new_sip_name: str | None = None
+    old_sip_name: str | None = None
+    old_detached = False
+    new_attached = False
     try:
         inst = client.get_instance(instanceName=name).get("instance") or {}
         state = ((inst.get("state") or {}).get("name") or "").lower()
@@ -707,8 +721,10 @@ def change_static_ip(
 
         if old_sip_name:
             client.detach_static_ip(staticIpName=old_sip_name)
+            old_detached = True
 
         client.attach_static_ip(staticIpName=new_sip_name, instanceName=name)
+        new_attached = True
 
         if old_sip_name:
             try:
@@ -733,20 +749,61 @@ def change_static_ip(
             "message": "已更换静态 IP",
         }
     except LightsailError:
-        if new_sip_name:
-            try:
-                client.release_static_ip(staticIpName=new_sip_name)
-            except Exception:  # noqa: BLE001
-                logger.exception("回滚释放新静态 IP 失败: %s", new_sip_name)
+        _rollback_ip_change(
+            client, name, old_sip_name, new_sip_name, old_detached, new_attached
+        )
         raise
     except Exception as exc:  # noqa: BLE001
-        if new_sip_name:
-            try:
-                client.release_static_ip(staticIpName=new_sip_name)
-            except Exception:  # noqa: BLE001
-                logger.exception("回滚释放新静态 IP 失败: %s", new_sip_name)
+        _rollback_ip_change(
+            client, name, old_sip_name, new_sip_name, old_detached, new_attached
+        )
         _raise_from_aws(exc)
         return {}
+
+
+def _rollback_ip_change(
+    client,
+    instance_name: str,
+    old_sip_name: str | None,
+    new_sip_name: str | None,
+    old_detached: bool,
+    new_attached: bool,
+) -> None:
+    """Best-effort rollback that restores the old address before releasing the new one."""
+    if new_sip_name and new_attached:
+        try:
+            client.detach_static_ip(staticIpName=new_sip_name)
+        except Exception:  # noqa: BLE001
+            logger.exception("回滚解绑新静态 IP 失败: %s", new_sip_name)
+    if old_sip_name and old_detached:
+        try:
+            client.attach_static_ip(staticIpName=old_sip_name, instanceName=instance_name)
+        except Exception:  # noqa: BLE001
+            logger.exception("回滚恢复旧静态 IP 失败: %s", old_sip_name)
+    if new_sip_name:
+        try:
+            client.release_static_ip(staticIpName=new_sip_name)
+        except Exception:  # noqa: BLE001
+            logger.exception("回滚释放新静态 IP 失败: %s", new_sip_name)
+
+
+def _release_static_ip_after_delete(client, sip_name: str, timeout: int = 30) -> bool:
+    """Wait for asynchronous instance deletion to detach an address, then release it."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            client.release_static_ip(staticIpName=sip_name)
+            return True
+        except ClientError as exc:
+            code = exc.response.get("Error", {}).get("Code", "")
+            if code == "NotFoundException":
+                return True
+            if code != "InvalidInputException":
+                logger.warning("释放静态 IP %s 失败: %s", sip_name, exc)
+                return False
+            time.sleep(2)
+    logger.warning("实例删除后静态 IP %s 仍未解绑，未能自动释放", sip_name)
+    return False
 
 
 def delete_instance_and_static_ips(
@@ -772,22 +829,21 @@ def delete_instance_and_static_ips(
         client.delete_instance(instanceName=name, forceDeleteAddOns=True)
 
         released: list[str] = []
+        unreleased: list[str] = []
         for sip_name in related:
-            try:
-                # 删除实例后通常已 detach，仍需 release 避免残留计费
-                client.release_static_ip(staticIpName=sip_name)
+            if _release_static_ip_after_delete(client, sip_name):
                 released.append(sip_name)
-            except ClientError as exc:
-                code = exc.response.get("Error", {}).get("Code", "")
-                # 已不存在则忽略
-                if code not in {"NotFoundException", "InvalidInputException"}:
-                    logger.warning("释放静态 IP %s 失败: %s", sip_name, exc)
+            else:
+                unreleased.append(sip_name)
 
+        message = f"实例已删除，释放静态 IP: {', '.join(released) if released else '无'}"
+        if unreleased:
+            message += f"；以下 IP 需到 AWS 控制台确认: {', '.join(unreleased)}"
         return {
             "name": name,
             "region": region,
             "released_static_ips": released,
-            "message": f"实例已删除，释放静态 IP: {', '.join(released) if released else '无'}",
+            "message": message,
         }
     except Exception as exc:  # noqa: BLE001
         _raise_from_aws(exc)

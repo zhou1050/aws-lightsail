@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import api, { CredentialItem, CredentialOut, getErrorMessage } from '../api/client'
 import { useAuth } from '../auth/AuthContext'
+import { formatRegionOption } from '../utils/regions'
 
 interface Region {
   name: string
@@ -173,7 +174,7 @@ export default function CreateInstancePage() {
               placeholder="选择 Lightsail 地区"
               options={regions.map((r) => ({
                 value: r.name,
-                label: `${r.display_name} (${r.name})`,
+                label: formatRegionOption(r.name, r.display_name),
               }))}
               onChange={(v) => {
                 const cid = form.getFieldValue('credential_id')

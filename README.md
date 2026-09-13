@@ -54,7 +54,7 @@ docker compose up -d --build
 默认账号（若用户表为空时自动创建）：
 
 - 用户名：`admin`（或 `.env` 中配置）
-- 密码：`admin123`（或 `.env` 中配置）
+- 密码：使用 `.env` 中的 `ADMIN_PASSWORD`，首次启动前必须修改示例值
 
 ### 3. 使用流程
 
@@ -75,6 +75,7 @@ Browser → frontend(nginx:8080) → /api 反代 → backend(FastAPI/uvicorn)
 
 - 后端单 worker（适配 SQLite）
 - 每小时自动采集流量（`COLLECT_INTERVAL_MINUTES`，可用「立即同步」手动触发）
+- 实例跨地区扫描默认缓存 60 秒（`INSTANCE_CACHE_TTL_SECONDS`），手动刷新会立即重新扫描
 
 ## 本地开发（可选）
 

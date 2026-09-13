@@ -1,8 +1,9 @@
 import { Alert, Button, Card, Col, Row, Space, Table, Tag, Typography, message, Statistic, Select } from 'antd'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import api, { CredentialItem, CredentialOut, TrafficSummary, getErrorMessage } from '../api/client'
 import { useAuth } from '../auth/AuthContext'
+import { formatRegion } from '../utils/regions'
 
 export default function TrafficPage() {
   const { user } = useAuth()
@@ -11,17 +12,19 @@ export default function TrafficPage() {
   const [filterCred, setFilterCred] = useState<number | 'all'>('all')
   const [loading, setLoading] = useState(false)
   const [syncing, setSyncing] = useState(false)
+  const loadSequence = useRef(0)
 
   const load = async () => {
+    const sequence = ++loadSequence.current
     setLoading(true)
     try {
       const params = filterCred === 'all' ? {} : { credential_id: filterCred }
       const res = await api.get<TrafficSummary>('/traffic/summary', { params })
-      setData(res.data)
+      if (sequence === loadSequence.current) setData(res.data)
     } catch (err) {
-      message.error(getErrorMessage(err))
+      if (sequence === loadSequence.current) message.error(getErrorMessage(err))
     } finally {
-      setLoading(false)
+      if (sequence === loadSequence.current) setLoading(false)
     }
   }
 
@@ -139,7 +142,11 @@ export default function TrafficPage() {
           dataSource={data?.by_region || []}
           pagination={false}
           columns={[
-            { title: '地区', dataIndex: 'region' },
+            {
+              title: '地区',
+              dataIndex: 'region',
+              render: (region: string) => formatRegion(region),
+            },
             { title: '实例数', dataIndex: 'instance_count', width: 100 },
             {
               title: '总流量 (GB)',
@@ -161,7 +168,12 @@ export default function TrafficPage() {
               width: 120,
               render: (_, r) => r.account_label || (r.credential_id ? `#${r.credential_id}` : '-'),
             },
-            { title: '地区', dataIndex: 'region', width: 130 },
+            {
+              title: '地区',
+              dataIndex: 'region',
+              width: 220,
+              render: (region: string) => formatRegion(region),
+            },
             { title: '实例', dataIndex: 'name' },
             { title: '入站 GB', dataIndex: 'in_gb', width: 90 },
             { title: '出站 GB', dataIndex: 'out_gb', width: 90 },
