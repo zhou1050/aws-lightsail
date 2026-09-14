@@ -64,6 +64,8 @@ export default function InstanceDetailPage() {
   const [entryForm] = Form.useForm()
   const [entryMode, setEntryMode] = useState<string>('instance')
   const [savingEntry, setSavingEntry] = useState(false)
+  const [rootPassword, setRootPassword] = useState<string | null | undefined>(undefined)
+  const [loadingPassword, setLoadingPassword] = useState(false)
 
   const params = credentialId ? { credential_id: credentialId } : {}
 
@@ -72,6 +74,7 @@ export default function InstanceDetailPage() {
     try {
       const res = await api.get<Instance>(`/instances/${region}/${name}`, { params })
       setInst(res.data)
+      setRootPassword(undefined)
       monitorForm.setFieldsValue({
         monitor_enabled: Boolean(res.data.monitor_enabled),
         monitor_port: res.data.monitor_port || 443,
@@ -211,6 +214,50 @@ export default function InstanceDetailPage() {
     }
   }
 
+  const viewRootPassword = async () => {
+    if (rootPassword !== undefined) {
+      setRootPassword(undefined)
+      return
+    }
+    setLoadingPassword(true)
+    try {
+      const res = await api.get<{ root_password: string | null }>(
+        `/instances/${region}/${name}/credentials`,
+        { params },
+      )
+      setRootPassword(res.data.root_password)
+      if (res.data.root_password === null) {
+        setInst((current) => current ? { ...current, root_password_saved: false } : current)
+      }
+    } catch (err) {
+      message.error(getErrorMessage(err, '读取实例登录密码失败'))
+    } finally {
+      setLoadingPassword(false)
+    }
+  }
+
+  const copyRootPassword = async () => {
+    if (!rootPassword) return
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(rootPassword)
+      } else {
+        const textarea = document.createElement('textarea')
+        textarea.value = rootPassword
+        textarea.style.position = 'fixed'
+        textarea.style.opacity = '0'
+        document.body.appendChild(textarea)
+        textarea.select()
+        const copied = document.execCommand('copy')
+        document.body.removeChild(textarea)
+        if (!copied) throw new Error('copy command failed')
+      }
+      message.success('登录密码已复制')
+    } catch {
+      message.error('复制失败，请手动复制')
+    }
+  }
+
   if (loading && !inst) return <Spin />
 
   if (!inst) {
@@ -335,6 +382,26 @@ export default function InstanceDetailPage() {
             <p>AWS 凭证：{inst.account_label || (inst.credential_id ? `#${inst.credential_id}` : '-')}</p>
             <p>公网 IP：{inst.public_ip || '-'}</p>
             <p>内网 IP：{inst.private_ip || '-'}</p>
+            <p>
+              登录密码：
+              {inst.root_password_saved === false || rootPassword === null ? (
+                <Typography.Text type="secondary">未记录（创建时未保存）</Typography.Text>
+              ) : (
+                <Space size="small">
+                  <Typography.Text code copyable={false}>
+                    {rootPassword ?? '••••••••'}
+                  </Typography.Text>
+                  <Button size="small" loading={loadingPassword} onClick={() => void viewRootPassword()}>
+                    {rootPassword === undefined ? '查看' : '隐藏'}
+                  </Button>
+                  {rootPassword ? (
+                    <Button size="small" onClick={() => void copyRootPassword()}>
+                      复制
+                    </Button>
+                  ) : null}
+                </Space>
+              )}
+            </p>
             <p>静态 IP：{inst.is_static_ip ? inst.static_ip_name || '是' : '否'}</p>
             <p>镜像：{inst.blueprint_name || inst.blueprint_id || '-'}</p>
             <p>套餐：{inst.bundle_id || '-'}</p>

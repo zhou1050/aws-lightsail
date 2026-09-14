@@ -25,6 +25,15 @@ def _request(**overrides):
 
 
 class InstanceTemplateCreateTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.encrypt_secret_patcher = patch.object(
+            instances, "encrypt_secret", return_value="encrypted-password"
+        )
+        self.encrypt_secret_patcher.start()
+
+    def tearDown(self):
+        self.encrypt_secret_patcher.stop()
+
     async def test_recommended_auto_deploy_precreates_node_then_syncs_public_ip(self):
         user = SimpleNamespace(id=1, is_admin=True)
         credential = SimpleNamespace(id=2, account_label="test")

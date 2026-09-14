@@ -109,6 +109,7 @@ export interface Instance {
   note?: string | null
   credential_id?: number | null
   account_label?: string | null
+  root_password_saved?: boolean
   monitor_enabled?: boolean
   monitor_port?: number
   monitor_failure_threshold?: number

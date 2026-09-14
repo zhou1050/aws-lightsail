@@ -182,6 +182,7 @@ class InstanceOut(BaseModel):
     note: str | None = None
     credential_id: int | None = None
     account_label: str | None = None
+    root_password_saved: bool = False
     monitor_enabled: bool = False
     monitor_port: int = 443
     monitor_failure_threshold: int = 3
@@ -199,6 +200,10 @@ class InstanceOut(BaseModel):
     xiaov2board_node_type: str | None = None
     active_entry_id: int | None = None
     active_entry: "EntryPointOut | None" = None
+
+
+class InstanceCredentialsOut(BaseModel):
+    root_password: str | None = None
 
 
 class EntryPointBase(BaseModel):

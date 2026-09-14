@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import secrets
+import string
 from time import monotonic
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -15,6 +17,7 @@ from app.schemas import (
     ChangeIpResponse,
     CreateInstanceResponse,
     InstanceCreate,
+    InstanceCredentialsOut,
     InstanceEntryUpdate,
     InstanceOut,
     InstanceSettingsUpdate,
@@ -22,6 +25,7 @@ from app.schemas import (
     OperationResult,
     ProbeResult,
 )
+from app.security import decrypt_secret, encrypt_secret
 from app.services import lightsail as ls
 from app.services import instance_cache
 from app.services import dnsmgr, notifications, xiaov2board
@@ -42,6 +46,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/instances", tags=["instances"])
 
 _background_scans: set[asyncio.Task] = set()
+_PASSWORD_SAFE_SYMBOLS = "-_.:@%+="
 
 
 def _keys(user: User, credential_id: int | None = None):
@@ -51,6 +56,22 @@ def _keys(user: User, credential_id: int | None = None):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _generate_instance_password(length: int = 20) -> str:
+    """Generate a shell-friendly password containing all required character classes."""
+    if length < 4:
+        raise ValueError("密码长度不能小于 4")
+    alphabet = string.ascii_letters + string.digits + _PASSWORD_SAFE_SYMBOLS
+    chars = [
+        secrets.choice(string.ascii_lowercase),
+        secrets.choice(string.ascii_uppercase),
+        secrets.choice(string.digits),
+        secrets.choice(_PASSWORD_SAFE_SYMBOLS),
+    ]
+    chars.extend(secrets.choice(alphabet) for _ in range(length - len(chars)))
+    secrets.SystemRandom().shuffle(chars)
+    return "".join(chars)
 
 
 def _log(
@@ -136,6 +157,7 @@ def _to_out(
         note=setting.note if setting else None,
         credential_id=credential_id,
         account_label=account_label,
+        root_password_saved=bool(setting and getattr(setting, "root_password_enc", None)),
         monitor_enabled=bool(setting.monitor_enabled) if setting else False,
         monitor_port=int(setting.monitor_port or 443) if setting else 443,
         monitor_failure_threshold=int(setting.monitor_failure_threshold or 3) if setting else 3,
@@ -327,6 +349,48 @@ async def get_instance(
     return _to_out(db, user, raw, cred.id, cred.account_label)
 
 
+@router.get("/{region}/{name}/credentials", response_model=InstanceCredentialsOut)
+def get_instance_credentials(
+    region: str,
+    name: str,
+    credential_id: int | None = Query(None),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> InstanceCredentialsOut:
+    setting = get_setting(db, user.id, region, name, credential_id)
+    if setting is None:
+        raise HTTPException(status_code=404, detail="实例不存在或无权查看登录密码")
+
+    root_password: str | None = None
+    if setting.root_password_enc:
+        try:
+            root_password = decrypt_secret(setting.root_password_enc)
+        except RuntimeError as exc:
+            _log(
+                db,
+                user.id,
+                "view_instance_password",
+                region,
+                name,
+                "error",
+                "实例登录密码解密失败",
+            )
+            db.commit()
+            raise HTTPException(status_code=500, detail="实例登录密码解密失败") from exc
+
+    _log(
+        db,
+        user.id,
+        "view_instance_password",
+        region,
+        name,
+        "success",
+        "已查看实例登录密码" if root_password is not None else "该实例未记录登录密码",
+    )
+    db.commit()
+    return InstanceCredentialsOut(root_password=root_password)
+
+
 @router.post("", response_model=CreateInstanceResponse)
 async def create_instance(
     body: InstanceCreate,
@@ -366,6 +430,8 @@ async def create_instance(
         body.xiaov2board_node_id,
         takeover_bound_node=body.takeover_bound_node,
     )
+    root_password = body.password or _generate_instance_password()
+    root_password_enc = encrypt_secret(root_password)
     lock = instance_operation_lock(user.id, cred.id, body.region, body.instance_name)
     if not lock.acquire(blocking=False):
         raise HTTPException(status_code=409, detail="该实例正在执行其他操作，请稍后")
@@ -435,7 +501,7 @@ async def create_instance(
                 # 先校验平台、脚本模式和 16KB 限制，避免节点创建后才发现 userData 无效。
                 await asyncio.to_thread(
                     ls.build_instance_user_data,
-                    body.password,
+                    root_password,
                     body.startup_script,
                     body.startup_script_mode,
                     body.platform,
@@ -488,7 +554,7 @@ async def create_instance(
             body.bundle_id,
             body.availability_zone,
             body.allocate_static_ip,
-            body.password,
+            root_password,
             body.platform,
             body.open_all_ports,
             body.startup_script,
@@ -508,6 +574,7 @@ async def create_instance(
             )
             db.add(setting)
         setting.monitor_enabled = bool(body.monitor_enabled)
+        setting.root_password_enc = root_password_enc
         setting.monitor_port = int(body.monitor_port)
         setting.monitor_failure_threshold = int(body.monitor_failure_threshold)
         setting.monitor_cooldown_minutes = int(body.monitor_cooldown_minutes)
@@ -917,6 +984,7 @@ async def delete_instance(
                 panel_warning = f"；面板节点清理失败，请在面板联动页处理: {exc}"
                 result["message"] = (result.get("message") or "实例已删除") + panel_warning
         if setting:
+            setting.root_password_enc = None
             db.delete(setting)
         instance_cache.remove_instance((user.id, cred.id), region, name)
         _log(db, user.id, "delete_instance", region, name, "success", result.get("message"))

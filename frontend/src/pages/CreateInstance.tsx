@@ -415,7 +415,10 @@ export default function CreateInstancePage() {
               },
             ]}
           >
-            <Input.Password placeholder="留空则使用系统默认（密钥/随机密码）" autoComplete="new-password" />
+            <Input.Password
+              placeholder="留空则自动生成强密码，创建后可在实例详情页查看"
+              autoComplete="new-password"
+            />
           </Form.Item>
 
           <Form.Item
