@@ -208,6 +208,25 @@ class UdpAutoChangeSettingsTest(unittest.IsolatedAsyncioTestCase):
                     "cert_mode": "self",
                 },
             ),
+            patch.object(
+                instances.xiaov2board,
+                "get_template_launch_context",
+                return_value={
+                    "requirements": {
+                        "cert_mode": "self",
+                        "needs_domain": False,
+                        "needs_reality_sni": False,
+                        "has_fixed_reality_sni": False,
+                    },
+                    "health": {"has_errors": False, "issues": []},
+                    "profile": {
+                        "profile": "direct-generic",
+                        "transport": "udp",
+                        "listen_port": 24443,
+                        "cert_mode": "self",
+                    },
+                },
+            ),
             patch.object(instances.ls, "create_instance") as create_aws,
             patch.object(
                 instances.xiaov2board, "create_node_from_template"

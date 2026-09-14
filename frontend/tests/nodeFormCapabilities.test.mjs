@@ -41,6 +41,7 @@ const catalog = {
     }, fixed_listen_ip: '0.0.0.0', json_fields: ['tls_settings'], reality_sni_library: false, submit_defaults: { network: 'tcp' } },
     vless: { tls_modes: [0, 1, 2], networks: ['tcp', 'xhttp'], protocol_fields: {
       flow: field('protocol', 'optional', { when: { network: 'tcp' } }), encryption: field('protocol'),
+      trusted_x_forwarded_for: field('advanced', 'required', { when: { listen_ip: '127.0.0.1' }, json_field: 'network_settings', json_path: ['trusted_x_forwarded_for'], must_include: 'X-V2Node-Proxy' }),
     }, json_fields: ['tls_settings', 'network_settings', 'encryption_settings'], reality_sni_library: true, submit_defaults: {} },
     anytls: { tls_modes: [1, 2], networks: ['tcp', 'xhttp'], protocol_fields: { padding_scheme: field('protocol') },
       json_fields: ['tls_settings', 'network_settings', 'padding_scheme'], reality_sni_library: false, submit_defaults: {} },
@@ -79,5 +80,17 @@ test('capability interpreter contains no protocol matrix copy', () => {
   for (const protocol of ['shadowsocks', 'vmess', 'vless', 'trojan', 'tuic', 'hysteria2', 'anytls']) {
     assert.equal(source.includes(`'${protocol}'`), false)
     assert.equal(source.includes(`"${protocol}"`), false)
+  }
+})
+
+test('trusted forwarded marker is shown only for vless nginx cover', () => {
+  const nginx = mod.resolveNodeFormCapabilities(catalog, { protocol: 'vless', tls: 1, network: 'xhttp', certMode: 'http', mode: 'node', values: { listen_ip: '127.0.0.1' } })
+  assert.equal(nginx.fields.trusted_x_forwarded_for.state, 'required')
+  assert.equal(nginx.fields.trusted_x_forwarded_for.must_include, 'X-V2Node-Proxy')
+  const direct = mod.resolveNodeFormCapabilities(catalog, { protocol: 'vless', tls: 1, network: 'xhttp', certMode: 'http', mode: 'node', values: { listen_ip: '0.0.0.0' } })
+  assert.equal(direct.fields.trusted_x_forwarded_for, undefined)
+  for (const mode of ['node', 'template']) {
+    const hy2 = mod.resolveNodeFormCapabilities(catalog, { protocol: 'hysteria2', tls: 1, certMode: 'self', mode, values: { listen_ip: '127.0.0.1' } })
+    assert.equal(hy2.fields.trusted_x_forwarded_for, undefined)
   }
 })

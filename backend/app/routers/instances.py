@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.config import get_settings
 from app.deps import get_current_user
-from app.models import EntryPoint, InstanceSetting, OperationLog, User
+from app.models import EntryPoint, InstanceSetting, OperationLog, SniEntry, User
 from app.schemas import (
     ChangeIpResponse,
     CreateInstanceResponse,
@@ -30,7 +30,7 @@ from app.schemas import (
 from app.security import decrypt_secret, encrypt_secret
 from app.services import lightsail as ls
 from app.services import instance_cache
-from app.services import dnsmgr, notifications, xiaov2board
+from app.services import dnsmgr, notifications, sni_library, xiaov2board
 from app.services.ip_monitor import probe_tcp
 from app.services.entry_points import add_log as add_entry_log
 from app.services.entry_points import probe_target
@@ -139,6 +139,7 @@ async def _prepare_auto_deploy_plan(
     profile: dict | None = None,
     agent_config: tuple[str, str] | None = None,
     auto_change_ip: bool = False,
+    tls_settings_overrides: dict | None = None,
 ) -> _AutoDeployPlan:
     """Prepare and preflight the shared v2node unattended-deploy configuration."""
     api_host, server_token = agent_config or xiaov2board.agent_install_config()
@@ -237,12 +238,17 @@ async def _prepare_auto_deploy_plan(
     if using_existing_node:
         deployed_node_id = int(node_id)
     else:
+        template_create_kwargs = {
+            "name": instance_name,
+            "host": node_host,
+            "require_auto_deployable": True,
+        }
+        if tls_settings_overrides:
+            template_create_kwargs["tls_settings_overrides"] = tls_settings_overrides
         created_node = await asyncio.to_thread(
             xiaov2board.create_node_from_template,
             template_id,
-            name=instance_name,
-            host=node_host,
-            require_auto_deployable=True,
+            **template_create_kwargs,
         )
         deployed_node_id = int(created_node["id"])
         precreated_node_id = deployed_node_id
@@ -260,6 +266,28 @@ async def _prepare_auto_deploy_plan(
         created_node=created_node,
         precreated_node_id=precreated_node_id,
     )
+
+
+def _template_sni_entry(
+    db: Session, user_id: int, entry_id: int | None
+) -> SniEntry | None:
+    if entry_id is None:
+        return None
+    entry = (
+        db.query(SniEntry)
+        .filter(SniEntry.id == entry_id, SniEntry.user_id == user_id)
+        .first()
+    )
+    if entry is None:
+        raise HTTPException(status_code=400, detail="所选 SNI 不存在")
+    if not sni_library.is_qualified(entry):
+        raise HTTPException(status_code=400, detail="所选 SNI 尚未通过合格性校验")
+    if entry.bound_node_id is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"所选 SNI 已绑定 {entry.bound_node_type}#{entry.bound_node_id}",
+        )
+    return entry
 
 
 async def _create_instance_resource(
@@ -753,6 +781,57 @@ async def create_instance(
         and body.xiaov2board_node_type != "v2node"
     ):
         raise HTTPException(status_code=400, detail="自动部署只支持现有 v2node 节点")
+    template_context: dict | None = None
+    selected_template_sni: SniEntry | None = None
+    template_tls_overrides: dict[str, str] | None = None
+    template_hostname: str | None = None
+    if body.xiaov2board_template_id:
+        try:
+            template_context = await asyncio.to_thread(
+                xiaov2board.get_template_launch_context,
+                body.xiaov2board_template_id,
+                require_auto_deployable=body.auto_deploy_v2node,
+            )
+        except xiaov2board.Xiaov2boardError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        requirements = template_context["requirements"]
+        if requirements["needs_domain"]:
+            if not body.target_hostname:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"cert_mode={requirements['cert_mode']} 的模板需要填写实例域名",
+                )
+            try:
+                dns_target = await asyncio.to_thread(
+                    dnsmgr.split_fqdn, body.target_hostname
+                )
+            except dnsmgr.DnsmgrError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            template_hostname = str(dns_target["host"])
+            template_tls_overrides = {"server_name": template_hostname}
+        elif body.target_hostname:
+            raise HTTPException(
+                status_code=400,
+                detail="所选模板不需要实例域名",
+            )
+
+        selected_template_sni = _template_sni_entry(
+            db, user.id, body.xiaov2board_sni_id
+        )
+        if requirements["needs_reality_sni"] and selected_template_sni is None:
+            raise HTTPException(
+                status_code=400,
+                detail="所选 REALITY 模板没有固定 SNI，请选择一个未占用的合格 SNI",
+            )
+        if not requirements["needs_reality_sni"] and selected_template_sni is not None:
+            raise HTTPException(status_code=400, detail="所选模板不需要 SNI")
+        if selected_template_sni is not None:
+            template_tls_overrides = {
+                "dest": selected_template_sni.domain,
+                "server_name": selected_template_sni.domain,
+            }
+    elif body.xiaov2board_sni_id:
+        raise HTTPException(status_code=400, detail="只有从 REALITY 模板创建时才能选择 SNI")
     bound_setting = _validate_unique_node_binding(
         db,
         user.id,
@@ -787,8 +866,10 @@ async def create_instance(
                     enable_network_tuning=body.enable_network_tuning,
                     node_id=body.xiaov2board_node_id,
                     template_id=body.xiaov2board_template_id,
-                    requested_hostname=body.target_hostname,
+                    requested_hostname=template_hostname or body.target_hostname,
+                    profile=(template_context or {}).get("profile"),
                     auto_change_ip=body.auto_change_ip,
+                    tls_settings_overrides=template_tls_overrides,
                 )
                 v2node_deploy = auto_deploy_plan.deploy_config
                 auto_deploy_profile = auto_deploy_plan.profile
@@ -856,6 +937,23 @@ async def create_instance(
                     instance_name=body.instance_name,
                     plan=auto_deploy_plan,
                 )
+                if selected_template_sni is not None and created_node is not None:
+                    sni_library.bind_entry_to_node(
+                        db,
+                        selected_template_sni,
+                        node_id=int(created_node["id"]),
+                        node_type="v2node",
+                        takeover=False,
+                    )
+                    db.add(
+                        OperationLog(
+                            user_id=user.id,
+                            action="bind_sni_entry",
+                            target=selected_template_sni.domain,
+                            status="success",
+                            message=f"模板开通时绑定 v2node/{created_node['id']}",
+                        )
+                    )
                 if auto_deploy_profile and auto_deploy_profile.get("profile") == "nginx-cover":
                     if not target_hostname or dns_result is None:
                         raise RuntimeError("Nginx 掩护档目标主机名丢失")
@@ -916,12 +1014,42 @@ async def create_instance(
                 public_ip = raw.get("public_ip")
                 if not public_ip:
                     raise RuntimeError("AWS 尚未返回实例公网 IP")
+                node_host = public_ip
+                if template_hostname:
+                    await asyncio.to_thread(
+                        dnsmgr.ensure_record_points_to_ip,
+                        template_hostname,
+                        public_ip,
+                    )
+                    node_host = template_hostname
+                template_create_kwargs = {
+                    "name": body.instance_name,
+                    "host": node_host,
+                }
+                if template_tls_overrides:
+                    template_create_kwargs["tls_settings_overrides"] = template_tls_overrides
                 created_node = await asyncio.to_thread(
                     xiaov2board.create_node_from_template,
                     body.xiaov2board_template_id,
-                    name=body.instance_name,
-                    host=public_ip,
+                    **template_create_kwargs,
                 )
+                if selected_template_sni is not None:
+                    sni_library.bind_entry_to_node(
+                        db,
+                        selected_template_sni,
+                        node_id=int(created_node["id"]),
+                        node_type="v2node",
+                        takeover=False,
+                    )
+                    db.add(
+                        OperationLog(
+                            user_id=user.id,
+                            action="bind_sni_entry",
+                            target=selected_template_sni.domain,
+                            status="success",
+                            message=f"模板开通时绑定 v2node/{created_node['id']}",
+                        )
+                    )
                 setting.xiaov2board_node_id = int(created_node["id"])
                 setting.xiaov2board_node_type = "v2node"
                 panel_message = "，已从模板创建并绑定面板节点"

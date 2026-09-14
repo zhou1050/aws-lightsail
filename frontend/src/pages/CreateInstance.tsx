@@ -15,9 +15,10 @@ import {
 } from 'antd'
 import { useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import api, { CredentialItem, CredentialOut, getErrorMessage } from '../api/client'
+import api, { CredentialItem, CredentialOut, SniEntry, V2NodeConfigHealth, getErrorMessage } from '../api/client'
 import { useAuth } from '../auth/AuthContext'
 import { formatRegionOption } from '../utils/regions'
+import { availableTemplateSni, templateBlockReason, templateLaunchFields, templateOptions } from '../utils/nodeTemplates'
 
 interface Region {
   name: string
@@ -59,6 +60,14 @@ interface PanelNode {
   show?: number | boolean | null
   available_status?: number | null
   bound_instance?: { region: string; name: string } | null
+  is_template?: boolean
+  config_health?: V2NodeConfigHealth | null
+  template_requirements?: {
+    cert_mode?: string | null
+    needs_domain: boolean
+    needs_reality_sni: boolean
+    has_fixed_reality_sni?: boolean
+  } | null
 }
 
 /** 镜像下拉文案：必须带上版本，否则多个 Ubuntu/Debian 会显示成同一项 */
@@ -177,6 +186,7 @@ export default function CreateInstancePage() {
   const [bundles, setBundles] = useState<Bundle[]>([])
   const [blueprints, setBlueprints] = useState<Blueprint[]>([])
   const [panelNodes, setPanelNodes] = useState<PanelNode[]>([])
+  const [sniEntries, setSniEntries] = useState<SniEntry[]>([])
   const [loadingMeta, setLoadingMeta] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [selectedPlatform, setSelectedPlatform] = useState<string | undefined>()
@@ -185,9 +195,9 @@ export default function CreateInstancePage() {
   const autoDeployV2Node = Form.useWatch('auto_deploy_v2node', form)
   const navigate = useNavigate()
 
-  const templateNodes = panelNodes.filter(
-    (node) => node.type === 'v2node' && Array.isArray(node.tags) && node.tags.includes('template') && !node.show,
-  )
+  const templateNodes = panelNodes.filter((node) => node.type === 'v2node' && (node.is_template || (
+    Array.isArray(node.tags) && node.tags.includes('template') && !node.show
+  )))
   const bindablePanelNodes = panelNodes.filter(
     (node) => !(node.type === 'v2node' && Array.isArray(node.tags) && node.tags.includes('template')),
   )
@@ -196,8 +206,12 @@ export default function CreateInstancePage() {
     (node) => `${node.type}:${node.id}` === selectedNodeBinding,
   )
   const selectedAutoDeployNode = selectedTemplate || selectedBoundNode
-  const autoDeployReason = autoDeployBlockReason(selectedAutoDeployNode)
+  const autoDeployReason = selectedTemplate
+    ? templateBlockReason(selectedTemplate as Parameters<typeof templateBlockReason>[0])
+    : autoDeployBlockReason(selectedAutoDeployNode)
   const autoDeployableSelection = Boolean(selectedAutoDeployNode && !autoDeployReason)
+  const templateFields = templateLaunchFields(selectedTemplate as Parameters<typeof templateLaunchFields>[0])
+  const unoccupiedSni = availableTemplateSni(sniEntries)
   const nginxCoverSelected = Boolean(
     selectedAutoDeployNode?.listen_ip === '127.0.0.1'
     && Number(selectedAutoDeployNode?.tls) === 1,
@@ -223,10 +237,13 @@ export default function CreateInstancePage() {
 
   useEffect(() => {
     if (!user?.is_admin) return
-    void api
-      .get<{ nodes: PanelNode[] }>('/integrations/xiaov2board/nodes')
-      .then((res) => setPanelNodes(res.data.nodes || []))
-      .catch(() => setPanelNodes([]))
+    void Promise.all([
+      api.get<{ nodes: PanelNode[] }>('/integrations/xiaov2board/nodes'),
+      api.get<SniEntry[]>('/sni'),
+    ]).then(([nodeRes, sniRes]) => {
+      setPanelNodes(nodeRes.data.nodes || [])
+      setSniEntries(sniRes.data || [])
+    }).catch(() => { setPanelNodes([]); setSniEntries([]) })
   }, [user?.is_admin])
 
   const loadRegions = async (credentialId: number) => {
@@ -313,6 +330,7 @@ export default function CreateInstancePage() {
                 password_confirm: _confirm,
                 node_binding: nodeBinding,
                 node_template_id: nodeTemplateId,
+                template_sni_id: templateSniId,
                 ...payload
               } = values
               if (nodeBinding) {
@@ -321,6 +339,7 @@ export default function CreateInstancePage() {
                 payload.xiaov2board_node_id = Number(nodeId)
               }
               if (nodeTemplateId) payload.xiaov2board_template_id = Number(nodeTemplateId)
+              if (templateSniId) payload.xiaov2board_sni_id = Number(templateSniId)
               if (selectedPlatform) payload.platform = selectedPlatform
               // 未填写时不要传 password 字段，让后端走默认行为
               if (!payload.password) delete payload.password
@@ -546,25 +565,23 @@ export default function CreateInstancePage() {
             <Form.Item
               name="node_template_id"
               label="从 v2node 模板创建并绑定"
-              extra="可选。模板是在“节点管理”中手工建立的 tags 含 template、show=0 的节点；直连档使用公网 IP，Nginx 掩护档使用每台实例独立的真实域名。"
+              extra="可选。模板由“节点管理 → 保存为模板”创建；配置体检有错误的模板不能用于开机部署。"
             >
               <Select
                 allowClear
                 showSearch
                 optionFilterProp="label"
                 placeholder={templateNodes.length ? '可选：选择一个节点模板' : '暂无模板，请先到“节点管理”手工创建'}
-                options={templateNodes.map((node) => ({
-                  value: node.id,
-                  label: `${node.name || '模板'} · ${node.protocol || '-'} / ${node.network || '-'} / TLS ${node.tls ?? '-'} · 端口 ${node.port || '-'}`,
-                }))}
+                options={templateOptions(templateNodes as Parameters<typeof templateOptions>[0])}
                 onChange={(value) => {
                   if (value) {
                     form.setFieldValue('node_binding', undefined)
                     form.setFieldValue('takeover_bound_node', false)
                   }
                   form.setFieldValue('target_hostname', undefined)
+                  form.setFieldValue('template_sni_id', undefined)
                   const template = templateNodes.find((node) => node.id === Number(value))
-                  if (autoDeployBlockReason(template)) {
+                  if (template && templateBlockReason(template as Parameters<typeof templateBlockReason>[0])) {
                     form.setFieldValue('auto_deploy_v2node', false)
                   }
                 }}
@@ -583,7 +600,9 @@ export default function CreateInstancePage() {
                     ? selectedBoundNode
                       ? 'Nginx 掩护档迁移：沿用现有节点域名，更新 dnsmgr A 记录，再由开机脚本等待证书并配置本机 Nginx。'
                       : 'Nginx 掩护档：预建域名节点，更新 dnsmgr A 记录，再由开机脚本等待证书并配置本机 Nginx。'
-                    : '支持 XHTTP auto、XHTTP packet-up 和 TCP+Vision 三档 REALITY 直连。'
+                    : selectedTemplate
+                      ? `按模板部署 ${selectedTemplate.protocol || 'v2node'}，复用模板的监听端口、传输与证书模式。`
+                      : '复用现有节点 ID 与协议配置，在新实例上启动 v2node agent。'
                   : autoDeployReason
               }
               rules={[
@@ -607,11 +626,11 @@ export default function CreateInstancePage() {
               />
             </Form.Item>
           ) : null}
-          {user?.is_admin && autoDeployV2Node && nginxCoverSelected && selectedTemplateId ? (
+          {user?.is_admin && selectedTemplateId && templateFields.domain ? (
             <Form.Item
               name="target_hostname"
-              label="目标主机名"
-              extra="必须是 dnsmgr 已管理域名下、未被其他入口占用的独立 FQDN。面板节点将永久保留这个域名。"
+              label="实例域名"
+              extra="cert_mode=http/dns 的模板需要每台实例独享的 FQDN；创建后沿用现有 dnsmgr 流程自动指向新公网 IP。"
               rules={[
                 { required: true, message: '请输入该实例独享的目标主机名' },
                 {
@@ -623,17 +642,32 @@ export default function CreateInstancePage() {
               <Input placeholder="edge1.example.com" autoComplete="off" />
             </Form.Item>
           ) : null}
+          {user?.is_admin && selectedTemplateId && templateFields.sni ? (
+            <Form.Item
+              name="template_sni_id"
+              label="REALITY SNI"
+              extra="只显示 SNI 库中合格且尚未被节点占用的条目；选中后同时填充 dest 与 server_name，并建立绑定。"
+              rules={[{ required: true, message: '请选择一个未占用的合格 SNI' }]}
+            >
+              <Select
+                showSearch
+                optionFilterProp="label"
+                placeholder={unoccupiedSni.length ? '选择合格且未占用的 SNI' : '暂无合格且未占用的 SNI'}
+                options={unoccupiedSni.map((entry) => ({ value: entry.id, label: entry.domain }))}
+              />
+            </Form.Item>
+          ) : null}
           {selectedTemplateId ? (
             <Alert
               type="info"
               showIcon
               style={{ marginBottom: 24 }}
-              message={autoDeployV2Node ? '先创建节点并注入无人值守部署脚本' : '实例成功后再创建模板节点'}
+              message={autoDeployV2Node ? '先从模板创建节点并注入无人值守部署脚本' : '实例成功后再从模板创建节点'}
               description={
                 autoDeployV2Node
                   ? nginxCoverSelected
                     ? '实例启动后先安装 v2node、等待 DNS 与面板证书，再让 Nginx 仅绑定真实网卡的 443；回环 127.0.0.1:443 始终留给 v2node。'
-                    : '支持 XHTTP auto、XHTTP packet-up 和 TCP+Vision 三档 REALITY 直连配置；实例启动后会安装 v2node 并等待它监听 0.0.0.0:443。'
+                    : `实例启动后安装 v2node，并按模板中的 ${selectedTemplate?.protocol || '协议'}、端口和证书模式执行健康检查。`
                   : '节点失败只会显示警告，不会回滚或删除已经创建的 AWS 实例；面板生成的 Reality/后量子密钥不会由本系统读取或保存。'
               }
             />

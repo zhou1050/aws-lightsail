@@ -74,6 +74,7 @@ export default function NodesPage() {
   const selectedTls = Form.useWatch('tls', form)
   const selectedNetwork = Form.useWatch('network', form)
   const selectedObfs = Form.useWatch('obfs', form)
+  const selectedListenIp = Form.useWatch('listen_ip', form)
   const tlsText = Form.useWatch('tls_settings', form)
   Form.useWatch([], form)
 
@@ -82,8 +83,8 @@ export default function NodesPage() {
   const certMode = String(tlsValues.cert_mode || '')
   const capabilities = useMemo(() => catalog ? resolveNodeFormCapabilities(catalog, {
     protocol: selectedProtocol, tls: Number(selectedTls), network: selectedNetwork || undefined,
-    certMode, mode, values: { obfs: selectedObfs },
-  }) : null, [catalog, selectedProtocol, selectedTls, selectedNetwork, certMode, mode, selectedObfs])
+    certMode, mode, values: { obfs: selectedObfs, listen_ip: selectedListenIp },
+  }) : null, [catalog, selectedProtocol, selectedTls, selectedNetwork, certMode, mode, selectedObfs, selectedListenIp])
   const protocolCapability = catalog && selectedProtocol ? catalog.protocols[selectedProtocol] : undefined
   const realitySni = Number(selectedTls) === 2 && Boolean(protocolCapability?.reality_sni_library)
 
@@ -171,6 +172,16 @@ export default function NodesPage() {
     void loadSni(node); setModalOpen(true)
   }
 
+  const openCreateTemplate = () => {
+    openCreate()
+    setMode('template')
+  }
+
+  const openTemplate = (node: V2Node) => {
+    openEdit(node)
+    setMode('template')
+  }
+
   const applyPreset = (key?: string) => {
     setSelectedSniId(undefined); setSelectedPresetKey(key)
     const preset = nodePresets.find((item) => item.key === key)
@@ -198,6 +209,14 @@ export default function NodesPage() {
       const next = updateJsonPath(raw, item.field, item.path, item.value)
       if (raw !== next) form.setFieldValue(item.field, next)
     }
+    for (const definition of Object.values(capabilities.fields)) {
+      if (!definition.must_include) continue
+      const current = getJsonValue(definition)
+      const values = Array.isArray(current) ? current.map(String) : []
+      if (!values.includes(definition.must_include)) {
+        setJsonValue(definition, [...values, definition.must_include])
+      }
+    }
   }
   useEffect(() => { applyFixedDefaults() }, [capabilities])
 
@@ -211,6 +230,9 @@ export default function NodesPage() {
       zero_rtt_handshake: values.zero_rtt_handshake ? 1 : 0, show: values.show ? 1 : 0 }
     const allProtocolFields = new Set(Object.values(catalog.protocols).flatMap((item) => Object.keys(item.protocol_fields)))
     for (const field of allProtocolFields) if (!capabilities.fields[field]) payload[field] = null
+    for (const [field, definition] of Object.entries(capabilities.fields)) {
+      if (definition.json_field) delete payload[field]
+    }
     for (const field of allJsonFields) payload[field] = null
     for (const field of capabilities.jsonFields) {
       const raw = current[field]
@@ -220,8 +242,17 @@ export default function NodesPage() {
       }
     }
     if (mode === 'template') {
-      if (!payload.name) payload.name = '模板占位'
-      if (!payload.host) payload.host = '0.0.0.0'
+      payload.name = '__template__'
+      payload.host = '0.0.0.0'
+      payload.show = 0
+      payload.tags = Array.from(new Set([...(Array.isArray(payload.tags) ? payload.tags.map(String) : []), 'template']))
+      const settings = (payload.tls_settings && typeof payload.tls_settings === 'object')
+        ? { ...(payload.tls_settings as Record<string, unknown>) } : undefined
+      if (settings) {
+        delete settings.server_name
+        if (Number(payload.tls) === 2) delete settings.dest
+        payload.tls_settings = settings
+      }
     }
     for (const [key, value] of Object.entries(payload)) if (value === '' || value === undefined) delete payload[key]
     return payload
@@ -237,8 +268,17 @@ export default function NodesPage() {
         if (definition.state === 'required' && (value === undefined || value === null || value === '' || (Array.isArray(value) && !value.length))) {
           setActiveSection(definition.section); throw new Error(`请填写${labels[field] || field}`)
         }
+        if (definition.must_include && (!Array.isArray(value) || !value.map(String).includes(definition.must_include))) {
+          setActiveSection(definition.section); throw new Error(`${labels[field] || field} 必须包含 ${definition.must_include}`)
+        }
       }
       const payload = buildPayload(values)
+      if (mode === 'template') {
+        if (editing?.is_template) await api.put(`/integrations/xiaov2board/v2node-templates/${editing.id}`, payload)
+        else await api.post('/integrations/xiaov2board/v2node-templates', payload)
+        message.success(editing?.is_template ? '节点模板已更新' : '节点模板已保存')
+        setModalOpen(false); await load(); return
+      }
       const entry = mode === 'node' && realitySni && !manualSni ? sniEntries.find((item) => item.id === selectedSniId) : undefined
       if (mode === 'node' && realitySni && !manualSni && selectedSniId !== undefined && !entry) throw new Error('所选 SNI 已不在库中，请重新选择')
       await saveNodeWithSni(api, payload, editing?.id, entry, (node) => { setCreationUnresolved(node === null); if (node) setEditing(node) })
@@ -281,6 +321,8 @@ export default function NodesPage() {
     const label = <>{labels[field] || field}{required && <Typography.Text type="danger"> *</Typography.Text>}</>
     const value = definition.json_field ? getJsonValue(definition) : form.getFieldValue(field)
     const change = (next: unknown) => definition.json_field ? setJsonValue(definition, next) : form.setFieldValue(field, next)
+    if (definition.must_include) return <Form.Item label={label} extra={`必须包含 ${definition.must_include}`}><Select mode="tags" value={Array.isArray(value) ? value.map(String) : []}
+      onChange={change} /></Form.Item>
     if (field === 'allow_insecure') return <Form.Item label={label}><Input disabled value={String(definition.value ?? value ?? '')} /></Form.Item>
     if (field === 'cert_mode' || definition.options) return <Form.Item label={label}><Select disabled={fixed} value={value}
       options={(definition.options || []).map((item) => ({ value: item, label: String(item) }))} onChange={(next) => {
@@ -303,8 +345,8 @@ export default function NodesPage() {
 
   const basicSection = capabilities && <Row gutter={16}>
     <Col xs={24} md={8}><Form.Item name="group_id" label="用户组 ID" rules={[{ required: true, message: '至少填写一个用户组 ID' }]}><Select mode="tags" tokenSeparators={[',']} /></Form.Item></Col>
-    <Col xs={24} md={8}><Form.Item name="name" label="节点名称" rules={mode === 'node' ? [{ required: true }] : []}><Input placeholder={mode === 'template' ? '模板占位，开通实例时填写' : undefined} /></Form.Item></Col>
-    <Col xs={24} md={8}><Form.Item name="host" label="客户端 Host" rules={mode === 'node' ? [{ required: true }] : []}><Input placeholder={mode === 'template' ? '模板占位，开通实例时填写' : undefined} /></Form.Item></Col>
+    <Col xs={24} md={8}><Form.Item name="name" label="节点名称" rules={mode === 'node' ? [{ required: true }] : []}><Input disabled={mode === 'template'} placeholder={mode === 'template' ? '系统自动写入模板占位值' : undefined} /></Form.Item></Col>
+    <Col xs={24} md={8}><Form.Item name="host" label="客户端 Host" rules={mode === 'node' ? [{ required: true }] : []}><Input disabled={mode === 'template'} placeholder={mode === 'template' ? '系统自动写入 0.0.0.0' : undefined} /></Form.Item></Col>
     <Col xs={12} md={6}><Form.Item name="port" label="客户端端口 port" rules={[{ required: true }]}><InputNumber min={1} max={65535} style={{ width: '100%' }} /></Form.Item></Col>
     <Col xs={12} md={6}><Form.Item name="server_port" label="后端端口 server_port" rules={[{ required: true }]}><InputNumber min={1} max={65535} style={{ width: '100%' }} /></Form.Item></Col>
     <Col xs={12} md={6}><Form.Item name="protocol" label="协议" rules={[{ required: true }]}><Select options={capabilities.protocolOptions.map((value) => ({ value, label: value }))} onChange={applyProtocol} /></Form.Item></Col>
@@ -312,11 +354,13 @@ export default function NodesPage() {
   </Row>
 
   const realityBlock = capabilities && realitySni && <Card size="small" title="REALITY 伪装目标">
-    <Space style={{ marginBottom: 12 }}><Switch checked={manualSni} onChange={(manual) => { setManualSni(manual); setSelectedSniId(undefined) }} /><span>手工输入</span><Button size="small" loading={sniLoading} onClick={() => void loadSni()}>刷新 SNI 库</Button></Space>
-    {!manualSni ? <Form.Item label={`SNI 库${mode === 'node' ? ' *' : '（模板可留空）'}`}><Select showSearch allowClear loading={sniLoading} value={selectedSniId} optionFilterProp="label" placeholder="选择合格 SNI，将同时填充 dest 与 server_name" options={sniOptions(sniEntries, nodes, editing?.id)} onChange={chooseSni} /></Form.Item>
-      : <Row gutter={16}><Col span={12}>{structuredField('dest')}</Col><Col span={12}>{structuredField('server_name')}</Col></Row>}
-    {(manualSni || !selectedSniId) && <Alert type="warning" showIcon message="手工填写的伪装目标未纳入 SNI 库，不受合格性校验与定期复检保护" />}
-    <Collapse ghost size="small" items={[{ key: 'guide', label: '伪装目标怎么选？', children: <ul>{sniGuidance.map((item) => <li key={item}>{item}</li>)}</ul> }]} />
+    {mode === 'template' ? <Alert type="info" showIcon message="模板不固定 SNI" description="保存模板时会清空 dest 与 server_name；开通实例时从 SNI 库选择未占用的合格条目。" /> : <>
+      <Space style={{ marginBottom: 12 }}><Switch checked={manualSni} onChange={(manual) => { setManualSni(manual); setSelectedSniId(undefined) }} /><span>手工输入</span><Button size="small" loading={sniLoading} onClick={() => void loadSni()}>刷新 SNI 库</Button></Space>
+      {!manualSni ? <Form.Item label="SNI 库 *"><Select showSearch allowClear loading={sniLoading} value={selectedSniId} optionFilterProp="label" placeholder="选择合格 SNI，将同时填充 dest 与 server_name" options={sniOptions(sniEntries, nodes, editing?.id)} onChange={chooseSni} /></Form.Item>
+        : <Row gutter={16}><Col span={12}>{structuredField('dest')}</Col><Col span={12}>{structuredField('server_name')}</Col></Row>}
+      {(manualSni || !selectedSniId) && <Alert type="warning" showIcon message="手工填写的伪装目标未纳入 SNI 库，不受合格性校验与定期复检保护" />}
+      <Collapse ghost size="small" items={[{ key: 'guide', label: '伪装目标怎么选？', children: <ul>{sniGuidance.map((item) => <li key={item}>{item}</li>)}</ul> }]} />
+    </>}
   </Card>
 
   const securitySection = capabilities && <Space direction="vertical" style={{ width: '100%' }}><Row gutter={16}>
@@ -326,7 +370,7 @@ export default function NodesPage() {
       if (value === 1) form.setFieldValue('tls_settings', JSON.stringify({ cert_mode: 'self', allow_insecure: '1' }, null, 2))
       if (value === 2) form.setFieldValue('tls_settings', JSON.stringify({ dest: current.dest, server_name: current.server_name }, null, 2))
     }} /></Form.Item></Col>
-    {!realitySni && Object.entries(capabilities.fields).filter(([, def]) => def.section === 'security' && def.json_field).map(([field]) => <Col xs={24} md={8} key={field}>{structuredField(field)}</Col>)}
+    {!realitySni && Object.entries(capabilities.fields).filter(([field, def]) => def.section === 'security' && def.json_field && !(mode === 'template' && field === 'server_name')).map(([field]) => <Col xs={24} md={8} key={field}>{structuredField(field)}</Col>)}
   </Row>{Number(selectedTls) === 0 && <Alert type="info" showIcon message="此协议当前不使用 TLS 证书配置" />}{realityBlock}</Space>
 
   const transportSection = capabilities && <Row gutter={16}>
@@ -343,6 +387,7 @@ export default function NodesPage() {
     <Collapse items={[{ key: 'advanced', label: '高级参数', children: <Row gutter={16}>{['listen_ip', 'trusted_x_forwarded_for', 'route_id', 'parent_id', 'sort', 'tags', 'show'].filter((field) => capabilities.fields[field]).map((field) => <Col xs={24} md={8} key={field}>
       {field === 'show' ? <Form.Item name={field} label={labels[field]} valuePropName="checked"><Switch /></Form.Item>
         : field === 'tags' ? <Form.Item name={field} label={labels[field]}><Select mode="tags" /></Form.Item>
+        : field === 'trusted_x_forwarded_for' ? structuredField(field)
         : ['route_id', 'parent_id', 'sort'].includes(field) ? <Form.Item name={field} label={labels[field]}><InputNumber style={{ width: '100%' }} /></Form.Item>
         : <Form.Item name={field} label={labels[field]}><Input disabled={fieldState(capabilities, field) === 'fixed'} /></Form.Item>}
     </Col>)}</Row> }]} />
@@ -355,24 +400,41 @@ export default function NodesPage() {
   const sectionContent: Partial<Record<NodeFormSection, ReactNode>> = {
     basic: basicSection, security: securitySection, transport: transportSection, protocol: protocolSection, advanced: advancedSection,
   }
+  const ordinaryNodes = nodes.filter((node) => !node.is_template)
+  const templateNodes = nodes.filter((node) => node.is_template)
 
   return <Space direction="vertical" size="large" style={{ width: '100%' }}>
-    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}><div><Typography.Title level={3} style={{ margin: 0 }}>节点管理</Typography.Title><Typography.Text type="secondary">仅管理统一表中的 v2node，不操作旧协议节点表。</Typography.Text></div><Space wrap><Button onClick={() => void load()} loading={loading}>刷新</Button><Button type="primary" onClick={openCreate}>新增 v2node</Button></Space></div>
+    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}><div><Typography.Title level={3} style={{ margin: 0 }}>节点管理</Typography.Title><Typography.Text type="secondary">仅管理统一表中的 v2node，不操作旧协议节点表。</Typography.Text></div><Space wrap><Button onClick={() => void load()} loading={loading}>刷新</Button><Button onClick={openCreateTemplate}>保存为模板</Button><Button type="primary" onClick={openCreate}>新增 v2node</Button></Space></div>
     {batchResult && <Alert closable onClose={() => setBatchResult(null)} type={batchResult.failed.length ? 'warning' : 'success'} showIcon message={batchResult.message} description={<Space direction="vertical" size={2}>{batchResult.succeeded.length > 0 && <span>成功：{batchResult.succeeded.map((id) => `#${id}`).join('、')}</span>}{batchResult.failed.map((item) => <span key={item.id}>失败：#{item.id} — {item.error}</span>)}</Space>} />}
-    <Card><Space style={{ marginBottom: 16 }} wrap><Typography.Text>已选择 {selectedIds.length} 个节点</Typography.Text><Popconfirm title={`确认删除选中的 ${selectedIds.length} 个 v2node？`} disabled={!selectedIds.length} onConfirm={() => void batchDelete()}><Button danger disabled={!selectedIds.length} loading={acting === 'batch-delete'}>批量删除</Button></Popconfirm></Space>
-      <Table<V2Node> rowKey="id" loading={loading} dataSource={nodes} rowSelection={{ selectedRowKeys: selectedIds, onChange: (keys) => setSelectedIds(keys.map(Number)) }} pagination={{ pageSize: 20, showSizeChanger: true }} scroll={{ x: 1050 }} columns={[
+    <Tabs items={[{
+      key: 'nodes', label: `普通节点（${ordinaryNodes.length}）`, children: <Card><Space style={{ marginBottom: 16 }} wrap><Typography.Text>已选择 {selectedIds.length} 个节点</Typography.Text><Popconfirm title={`确认删除选中的 ${selectedIds.length} 个 v2node？`} disabled={!selectedIds.length} onConfirm={() => void batchDelete()}><Button danger disabled={!selectedIds.length} loading={acting === 'batch-delete'}>批量删除</Button></Popconfirm></Space>
+      <Table<V2Node> rowKey="id" loading={loading} dataSource={ordinaryNodes} rowSelection={{ selectedRowKeys: selectedIds, onChange: (keys) => setSelectedIds(keys.map(Number)) }} pagination={{ pageSize: 20, showSizeChanger: true }} scroll={{ x: 1050 }} columns={[
         { title: '名称', dataIndex: 'name', fixed: 'left', width: 170 }, { title: '协议', dataIndex: 'protocol', width: 110 }, { title: '客户端地址', width: 220, render: (_, node) => `${node.host}:${node.port}` }, { title: '后端端口', dataIndex: 'server_port', width: 100 }, { title: 'TLS', dataIndex: 'tls', width: 70 }, { title: '传输', dataIndex: 'network', width: 100, render: (value) => value || '协议内置' },
-        { title: '配置体检', width: 120, render: (_, node) => <Button type="link" size="small" onClick={() => setHealthNode(node)}><Tag color={node.config_health?.ok ? 'green' : 'orange'}>{node.config_health?.ok ? '通过' : `${node.config_health?.issues.length || 0} 项问题`}</Tag></Button> },
+        { title: '配置体检', width: 120, render: (_, node) => <Button type="link" size="small" onClick={() => setHealthNode(node)}><Tag color={node.config_health?.has_errors ? 'red' : node.config_health?.ok ? 'green' : 'orange'}>{node.config_health?.ok ? '通过' : `${node.config_health?.issues.length || 0} 项问题`}</Tag></Button> },
         { title: '状态', width: 90, render: (_, node) => <Tag color={Number(node.available_status || 0) > 0 ? 'green' : 'default'}>{Number(node.available_status || 0) > 0 ? '在线' : '离线'}</Tag> },
         { title: '操作', fixed: 'right', width: 190, render: (_, node) => <Space size="small"><Button type="link" size="small" onClick={() => openEdit(node)}>编辑</Button><Button type="link" size="small" loading={acting === `copy:${node.id}`} onClick={() => void copyNode(node)}>复制</Button><Popconfirm title={`确认删除 ${node.name}？`} onConfirm={() => void deleteNode(node)}><Button danger type="link" size="small" loading={acting === `delete:${node.id}`}>删除</Button></Popconfirm></Space> },
       ]} />
-    </Card>
-    <Modal title={editing ? `编辑 v2node #${editing.id}` : '新增 v2node'} open={modalOpen} width={1050} confirmLoading={saving} onCancel={() => setModalOpen(false)} onOk={() => form.submit()} okText={mode === 'template' ? '模板模式仅预览' : '保存'} okButtonProps={{ disabled: mode === 'template' }}>
+    </Card>,
+    }, {
+      key: 'templates', label: `节点模板（${templateNodes.length}）`, children: <Card>
+        <Alert type="info" showIcon style={{ marginBottom: 16 }} message="模板是开机部署的配置蓝本" description="修改模板不会影响已经开出来的节点；新节点复制的是开通当时的模板配置。" />
+        <Table<V2Node> rowKey="id" loading={loading} dataSource={templateNodes} pagination={{ pageSize: 20, showSizeChanger: true }} scroll={{ x: 900 }} columns={[
+          { title: '模板', width: 150, render: (_, node) => `模板 #${node.id}` },
+          { title: '协议', dataIndex: 'protocol', width: 110 },
+          { title: '证书模式', width: 110, render: (_, node) => node.template_requirements?.cert_mode || '不需要' },
+          { title: '需要域名', width: 100, render: (_, node) => node.template_requirements?.needs_domain ? '是' : '否' },
+          { title: '需要 REALITY SNI', width: 150, render: (_, node) => node.template_requirements?.needs_reality_sni ? '是（开通时选择）' : '否' },
+          { title: '配置体检', width: 150, render: (_, node) => <Button type="link" size="small" onClick={() => setHealthNode(node)}><Tag color={node.config_health?.has_errors ? 'red' : node.config_health?.ok ? 'green' : 'orange'}>{node.config_health?.ok ? '通过' : node.config_health?.has_errors ? `不可用：${node.config_health.issues.filter((item) => item.severity === 'error').length} 项错误` : `${node.config_health?.issues.length || 0} 项提示`}</Tag></Button> },
+          { title: '操作', fixed: 'right', width: 130, render: (_, node) => <Space size="small"><Button type="link" size="small" onClick={() => openTemplate(node)}>编辑</Button><Popconfirm title={`确认删除模板 #${node.id}？`} onConfirm={() => void deleteNode(node)}><Button danger type="link" size="small" loading={acting === `delete:${node.id}`}>删除</Button></Popconfirm></Space> },
+        ]} />
+      </Card>,
+    }]} />
+    <Modal title={editing ? `${mode === 'template' ? '编辑节点模板' : '编辑 v2node'} #${editing.id}` : mode === 'template' ? '保存为节点模板' : '新增 v2node'} open={modalOpen} width={1050} confirmLoading={saving} onCancel={() => setModalOpen(false)} onOk={() => form.submit()} okText={mode === 'template' ? editing?.is_template ? '更新模板' : '保存为模板' : '保存'}>
       <Spin spinning={!catalog}><Alert type="info" showIcon style={{ marginBottom: 16 }} message="Reality、后量子和 ECH 密钥由面板生成" description="本工具不会生成、保存或提交任何密钥材料。" />
-        <Segmented block value={mode} options={[{ value: 'node', label: '节点模式' }, { value: 'template', label: '模板模式（表单预览）' }]} onChange={(value) => { setMode(value as NodeFormMode); setActiveSection('basic') }} style={{ marginBottom: 16 }} />
-        {mode === 'template' && <Alert type="info" showIcon style={{ marginBottom: 16 }} message="模板模式只放宽占位字段" description="本轮不提供保存为模板或模板管理；名称、Host 与 REALITY SNI 可留到开通实例时再填。" />}
+        <Segmented block value={mode} options={[{ value: 'node', label: '节点模式' }, { value: 'template', label: '模板模式' }]} onChange={(value) => { setMode(value as NodeFormMode); setActiveSection('basic'); setSelectedSniId(undefined) }} style={{ marginBottom: 16 }} />
+        {mode === 'template' && <Alert type="info" showIcon style={{ marginBottom: 16 }} message="机器专属值由系统自动留空" description="保存时自动打 template 标签、关闭订阅显示，并用占位名称与 Host；域名与 REALITY SNI 留到开通实例时填写。修改模板不会影响已经开出来的节点。" />}
         <Form<NodeFormValues> form={form} layout="vertical" onFinish={(values) => void save(values)} onFinishFailed={({ errorFields }) => { if (catalog && capabilities && errorFields[0]) setActiveSection(tabForValidationPath(catalog, capabilities, errorFields[0].name)) }}>
-          <Form.Item label="从预设开始"><Select allowClear value={selectedPresetKey} placeholder="选择预设填充表单" options={nodePresets.map((preset) => ({ value: preset.key, label: preset.label }))} onChange={applyPreset} /></Form.Item>
+          <Form.Item label="从预设开始"><Select allowClear value={selectedPresetKey} placeholder="选择预设填充表单" options={nodePresets.map((preset) => ({ value: preset.key, label: `${preset.label}${preset.autoDeployable ? ' · 可用于开机部署（需先保存为模板）' : ''}` }))} onChange={applyPreset} /></Form.Item>
           {selectedPreset && <Alert showIcon type={selectedPreset.autoDeployable ? 'info' : 'warning'} style={{ marginBottom: 16 }} message={selectedPreset.label} description={<><div>{selectedPreset.description}</div><div>注意：{selectedPreset.caveat}</div></>} />}
           {capabilities && <Tabs activeKey={activeSection} onChange={(key) => setActiveSection(key as NodeFormSection)} items={capabilities.sections.map((section) => ({ key: section.key, label: section.label, children: sectionContent[section.key] }))} />}
         </Form>

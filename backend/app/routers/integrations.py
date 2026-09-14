@@ -309,6 +309,55 @@ def create_xiaov2board_v2node(
     return {"message": "v2node 已创建", **result}
 
 
+@router.post("/xiaov2board/v2node-templates")
+def create_xiaov2board_v2node_template(
+    body: V2NodeCreate,
+    user: User = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> dict:
+    try:
+        result = xiaov2board.create_template(**body.model_dump(exclude_none=True))
+    except xiaov2board.Xiaov2boardError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    db.add(
+        OperationLog(
+            user_id=user.id,
+            action="panel_v2node_create",
+            target=xiaov2board.TEMPLATE_PLACEHOLDER_NAME,
+            status="success",
+            message="已保存为 v2node 模板",
+        )
+    )
+    db.commit()
+    return {"message": "v2node 模板已创建", **result}
+
+
+@router.put("/xiaov2board/v2node-templates/{template_id}")
+def update_xiaov2board_v2node_template(
+    template_id: int,
+    body: V2NodeCreate,
+    user: User = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> dict:
+    try:
+        result = xiaov2board.update_template(
+            template_id, **body.model_dump(exclude_none=True)
+        )
+    except xiaov2board.Xiaov2boardError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    db.add(
+        OperationLog(
+            user_id=user.id,
+            action="panel_v2node_update",
+            target=f"v2node-template#{template_id}",
+            status="success",
+            message="已更新 v2node 模板",
+        )
+    )
+    db.commit()
+    return {"message": "v2node 模板已更新", **result}
+
+
 @router.patch("/xiaov2board/v2nodes/{node_id}")
 def update_xiaov2board_v2node(
     node_id: int,
@@ -511,18 +560,27 @@ def xiaov2board_nodes(
         )
         .all()
     }
-    nodes = [
-        {
-            **node,
-            "bound_instance": bindings.get((node.get("type"), node.get("id"))),
-            "config_health": (
-                xiaov2board.inspect_v2node_config(node)
-                if node.get("type") == "v2node"
-                else None
-            ),
-        }
-        for node in nodes
-    ]
+    enriched_nodes = []
+    for node in nodes:
+        is_template = node.get("type") == "v2node" and xiaov2board.is_template_node(node)
+        enriched_nodes.append(
+            {
+                **node,
+                "is_template": is_template,
+                "bound_instance": bindings.get((node.get("type"), node.get("id"))),
+                "config_health": (
+                    xiaov2board.inspect_v2node_config(
+                        node, template_mode=is_template
+                    )
+                    if node.get("type") == "v2node"
+                    else None
+                ),
+                "template_requirements": (
+                    xiaov2board.template_requirements(node) if is_template else None
+                ),
+            }
+        )
+    nodes = enriched_nodes
     return {"configured": True, "nodes": nodes}
 
 

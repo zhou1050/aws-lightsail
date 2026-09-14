@@ -30,8 +30,24 @@ class InstanceTemplateCreateTest(unittest.IsolatedAsyncioTestCase):
             instances, "encrypt_secret", return_value="encrypted-password"
         )
         self.encrypt_secret_patcher.start()
+        self.template_context_patcher = patch.object(
+            instances.xiaov2board,
+            "get_template_launch_context",
+            return_value={
+                "requirements": {
+                    "cert_mode": None,
+                    "needs_domain": False,
+                    "needs_reality_sni": False,
+                    "has_fixed_reality_sni": False,
+                },
+                "health": {"has_errors": False, "issues": []},
+                "profile": None,
+            },
+        )
+        self.template_context_patcher.start()
 
     def tearDown(self):
+        self.template_context_patcher.stop()
         self.encrypt_secret_patcher.stop()
 
     async def test_recommended_auto_deploy_precreates_node_then_syncs_public_ip(self):
@@ -151,6 +167,14 @@ class InstanceTemplateCreateTest(unittest.IsolatedAsyncioTestCase):
             "cert_file": "/etc/v2node/{domain}.cer",
             "key_file": "/etc/v2node/{domain}.key",
         }
+        instances.xiaov2board.get_template_launch_context.return_value = {
+            "requirements": {
+                "cert_mode": "http", "needs_domain": True,
+                "needs_reality_sni": False, "has_fixed_reality_sni": False,
+            },
+            "health": {"has_errors": False, "issues": []},
+            "profile": profile,
+        }
         with (
             patch.object(instances, "_keys", return_value=("ak", "sk", credential)),
             patch.object(instances, "_validate_unique_node_binding", return_value=None),
@@ -209,6 +233,7 @@ class InstanceTemplateCreateTest(unittest.IsolatedAsyncioTestCase):
             name="template-instance",
             host="edge-55.example.com",
             require_auto_deployable=True,
+            tls_settings_overrides={"server_name": "edge-55.example.com"},
         )
         deploy_config = aws_create.call_args.args[-2]
         self.assertIs(aws_create.call_args.args[-1], False)
@@ -538,6 +563,95 @@ class InstanceTemplateCreateTest(unittest.IsolatedAsyncioTestCase):
         build_user_data.assert_not_called()
         create_aws.assert_not_called()
         lock.release.assert_called_once()
+
+
+    async def test_http_template_requires_domain_before_aws_create(self):
+        user = SimpleNamespace(id=1, is_admin=True)
+        credential = SimpleNamespace(id=2, account_label="test")
+        db = MagicMock()
+        instances.xiaov2board.get_template_launch_context.return_value = {
+            "requirements": {
+                "cert_mode": "http", "needs_domain": True,
+                "needs_reality_sni": False, "has_fixed_reality_sni": False,
+            },
+            "health": {"has_errors": False, "issues": []}, "profile": None,
+        }
+        with (
+            patch.object(instances, "_keys", return_value=("ak", "sk", credential)),
+            patch.object(instances.ls, "create_instance") as create_aws,
+        ):
+            with self.assertRaises(HTTPException) as raised:
+                await instances.create_instance(_request(), user=user, db=db)
+        self.assertEqual(raised.exception.status_code, 400)
+        self.assertIn("需要填写实例域名", raised.exception.detail)
+        create_aws.assert_not_called()
+
+    async def test_reality_template_requires_sni_before_aws_create(self):
+        user = SimpleNamespace(id=1, is_admin=True)
+        credential = SimpleNamespace(id=2, account_label="test")
+        db = MagicMock()
+        instances.xiaov2board.get_template_launch_context.return_value = {
+            "requirements": {
+                "cert_mode": None, "needs_domain": False,
+                "needs_reality_sni": True, "has_fixed_reality_sni": False,
+            },
+            "health": {"has_errors": False, "issues": []}, "profile": None,
+        }
+        with (
+            patch.object(instances, "_keys", return_value=("ak", "sk", credential)),
+            patch.object(instances.ls, "create_instance") as create_aws,
+        ):
+            with self.assertRaises(HTTPException) as raised:
+                await instances.create_instance(_request(), user=user, db=db)
+        self.assertEqual(raised.exception.status_code, 400)
+        self.assertIn("选择一个未占用的合格 SNI", raised.exception.detail)
+        create_aws.assert_not_called()
+
+    async def test_selected_template_sni_is_copied_and_bound_to_new_node(self):
+        user = SimpleNamespace(id=1, is_admin=True, auto_stop_on_limit_default=False)
+        credential = SimpleNamespace(id=2, account_label="test")
+        entry = SimpleNamespace(id=5, domain="cover.example.com", bound_node_id=None)
+        setting = SimpleNamespace()
+        db = MagicMock()
+        lock = MagicMock()
+        lock.acquire.return_value = True
+        instances.xiaov2board.get_template_launch_context.return_value = {
+            "requirements": {
+                "cert_mode": None, "needs_domain": False,
+                "needs_reality_sni": True, "has_fixed_reality_sni": False,
+            },
+            "health": {"has_errors": False, "issues": []}, "profile": None,
+        }
+        with (
+            patch.object(instances, "_keys", return_value=("ak", "sk", credential)),
+            patch.object(instances, "_template_sni_entry", return_value=entry),
+            patch.object(instances, "_validate_unique_node_binding", return_value=None),
+            patch.object(instances, "instance_operation_lock", return_value=lock),
+            patch.object(instances.ls, "build_instance_user_data"),
+            patch.object(instances.ls, "create_instance", return_value={
+                "name": "template-instance", "region": "ap-northeast-1",
+                "static_ip_name": "template-instance-sip", "message": "实例已创建",
+            }),
+            patch.object(instances.ls, "get_instance", return_value={"public_ip": "203.0.113.90"}),
+            patch.object(instances, "get_setting", return_value=setting),
+            patch.object(instances, "_log"),
+            patch.object(instances.instance_cache, "drop"),
+            patch.object(instances.xiaov2board, "create_node_from_template", return_value={"id": 90}) as create_node,
+            patch.object(instances.sni_library, "bind_entry_to_node") as bind,
+        ):
+            await instances.create_instance(
+                _request(auto_change_ip=False, xiaov2board_sni_id=5), user=user, db=db
+            )
+
+        create_node.assert_called_once_with(
+            31, name="template-instance", host="203.0.113.90",
+            tls_settings_overrides={
+                "dest": "cover.example.com", "server_name": "cover.example.com",
+            },
+        )
+        bind.assert_called_once_with(
+            db, entry, node_id=90, node_type="v2node", takeover=False
+        )
 
 
 if __name__ == "__main__":

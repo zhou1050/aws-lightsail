@@ -705,7 +705,6 @@ _NODE_FORM_COMMON_FIELDS: dict[str, dict[str, Any]] = {
     "protocol": {"section": "basic", "state": "required"},
     "rate": {"section": "basic", "state": "required", "default": 1},
     "listen_ip": {"section": "advanced", "state": "optional", "default": "0.0.0.0"},
-    "trusted_x_forwarded_for": {"section": "advanced", "state": "optional"},
     "route_id": {"section": "advanced", "state": "optional"},
     "parent_id": {"section": "advanced", "state": "optional"},
     "sort": {"section": "advanced", "state": "optional", "default": 0},
@@ -843,6 +842,14 @@ def v2node_form_capability_catalog() -> dict[str, Any]:
             protocol_fields["obfs_password"]["state"] = "required"
         if protocol == "vless":
             protocol_fields["flow"]["when"] = {"network": "tcp"}
+            protocol_fields["trusted_x_forwarded_for"] = {
+                "section": "advanced",
+                "state": "required",
+                "when": {"listen_ip": "127.0.0.1"},
+                "json_field": "network_settings",
+                "json_path": ["trusted_x_forwarded_for"],
+                "must_include": "X-V2Node-Proxy",
+            }
         if protocol == "tuic":
             protocol_fields.update(
                 {
@@ -982,7 +989,9 @@ def _port_intervals(value: Any) -> list[tuple[int, int]]:
     return intervals
 
 
-def _protocol_config_issues(node: dict[str, Any]) -> list[dict[str, str]]:
+def _protocol_config_issues(
+    node: dict[str, Any], *, template_mode: bool = False
+) -> list[dict[str, str]]:
     """Check fields actually consumed by v2node, apart from panel-wide fields."""
     protocol = str(node.get("protocol") or "").strip().lower()
     rule = PROTOCOL_FIELD_MATRIX.get(protocol)
@@ -1124,7 +1133,7 @@ def _protocol_config_issues(node: dict[str, Any]) -> list[dict[str, str]]:
                     )
                 )
         else:
-            if _host_is_ip(node.get("host")):
+            if not template_mode and _host_is_ip(node.get("host")):
                 issues.append(
                     _config_issue(
                         "acme_requires_domain_host",
@@ -1133,7 +1142,10 @@ def _protocol_config_issues(node: dict[str, Any]) -> list[dict[str, str]]:
                         "请把 host 改为已解析到该实例公网 IP 的域名，再申请证书。",
                     )
                 )
-            if not _is_configured_value(tls_settings.get("server_name")):
+            if (
+                not template_mode
+                and not _is_configured_value(tls_settings.get("server_name"))
+            ):
                 issues.append(
                     _config_issue(
                         "missing_server_name",
@@ -1186,7 +1198,10 @@ def _protocol_config_issues(node: dict[str, Any]) -> list[dict[str, str]]:
         tls_settings = node.get("tls_settings")
         if not isinstance(tls_settings, dict):
             tls_settings = {}
-        if not _is_configured_value(tls_settings.get("server_name")):
+        if (
+            not template_mode
+            and not _is_configured_value(tls_settings.get("server_name"))
+        ):
             issues.append(
                 _config_issue(
                     "missing_reality_server_name",
@@ -1218,6 +1233,18 @@ def _protocol_config_issues(node: dict[str, Any]) -> list[dict[str, str]]:
                 severity="error",
             )
         )
+
+    if node.get("listen_ip") == "127.0.0.1" and protocol == "vless":
+        trusted = _trusted_forwarded_for(node)
+        if not isinstance(trusted, list) or "X-V2Node-Proxy" not in trusted:
+            issues.append(
+                _config_issue(
+                    "nginx_cover_requires_trusted_proxy",
+                    "network_settings.trusted_x_forwarded_for",
+                    "Nginx 掩护档必须信任本机反代标记 X-V2Node-Proxy。",
+                    "请把 network_settings.trusted_x_forwarded_for 设为包含 X-V2Node-Proxy 的数组。",
+                )
+            )
 
     client_port = str(node.get("port") or "")
     server_port = str(node.get("server_port") or "")
@@ -1253,10 +1280,12 @@ def _protocol_config_issues(node: dict[str, Any]) -> list[dict[str, str]]:
     return issues
 
 
-def inspect_v2node_config(node: dict[str, Any]) -> dict[str, Any]:
+def inspect_v2node_config(
+    node: dict[str, Any], *, template_mode: bool = False
+) -> dict[str, Any]:
     """Return a read-only, actionable health report for one unified v2node."""
     issues: list[dict[str, str]] = []
-    for field in (
+    panel_fields = (
         "group_id",
         "name",
         "host",
@@ -1267,7 +1296,10 @@ def inspect_v2node_config(node: dict[str, Any]) -> dict[str, Any]:
         "disable_sni",
         "zero_rtt_handshake",
         "rate",
-    ):
+    )
+    for field in panel_fields:
+        if template_mode and field in {"name", "host"}:
+            continue
         if not _is_configured_value(node.get(field)):
             issues.append(
                 _config_issue(
@@ -1277,11 +1309,98 @@ def inspect_v2node_config(node: dict[str, Any]) -> dict[str, Any]:
                     f"请在面板中补填 {field} 并重新保存节点。",
                 )
             )
-    issues.extend(_protocol_config_issues(node))
+    issues.extend(_protocol_config_issues(node, template_mode=template_mode))
+    has_errors = any(issue["severity"] == "error" for issue in issues)
     return {
         "ok": not issues,
-        "status": "healthy" if not issues else "warning",
+        "has_errors": has_errors,
+        "status": "error" if has_errors else "healthy" if not issues else "warning",
         "issues": issues,
+    }
+
+
+TEMPLATE_PLACEHOLDER_NAME = "__template__"
+TEMPLATE_PLACEHOLDER_HOST = "0.0.0.0"
+
+
+def is_template_node(node: dict[str, Any]) -> bool:
+    return "template" in _template_tags(node.get("tags")) and not bool(
+        node.get("show", 0)
+    )
+
+
+def template_requirements(node: dict[str, Any]) -> dict[str, Any]:
+    tls = int(node.get("tls") or 0)
+    protocol = str(node.get("protocol") or "").strip().lower()
+    tls_settings = node.get("tls_settings")
+    if not isinstance(tls_settings, dict):
+        tls_settings = {}
+    cert_mode = str(tls_settings.get("cert_mode") or "").strip().lower() or None
+    fixed_reality_sni = bool(
+        tls_settings.get("dest") and tls_settings.get("server_name")
+    )
+    return {
+        "cert_mode": cert_mode,
+        "needs_domain": tls == 1 and cert_mode in {"http", "dns"},
+        "needs_reality_sni": (
+            protocol == "vless" and tls == 2 and not fixed_reality_sni
+        ),
+        "has_fixed_reality_sni": fixed_reality_sni,
+    }
+
+
+def _template_fields(fields: dict[str, Any]) -> dict[str, Any]:
+    payload = dict(fields)
+    payload["name"] = TEMPLATE_PLACEHOLDER_NAME
+    payload["host"] = TEMPLATE_PLACEHOLDER_HOST
+    payload["show"] = 0
+    tags = _template_tags(payload.get("tags"))
+    payload["tags"] = [*tags, "template"] if "template" not in tags else tags
+    tls_settings = payload.get("tls_settings")
+    if isinstance(tls_settings, dict):
+        tls_settings = dict(tls_settings)
+        # Templates contain preferences, never a machine-specific domain or SNI.
+        tls_settings.pop("server_name", None)
+        if payload.get("tls") in {2, "2"}:
+            tls_settings.pop("dest", None)
+        payload["tls_settings"] = tls_settings
+    return payload
+
+
+def create_template(**fields: Any) -> dict[str, Any]:
+    """Save a template through the normal full-field v2node creation path."""
+    return create_node(**_template_fields(fields))
+
+
+def update_template(template_id: int, **fields: Any) -> dict[str, Any]:
+    """Update a template through the normal full-field merge/save path."""
+    return update_node(template_id, **_template_fields(fields))
+
+
+def get_template_launch_context(
+    template_id: int, *, require_auto_deployable: bool = False
+) -> dict[str, Any]:
+    config = runtime_config()
+    with httpx.Client(timeout=15, verify=config.verify_ssl) as client:
+        nodes = _with_auth_retry(
+            client, config, lambda auth_data: _nodes(client, auth_data, config)
+        )
+        template = _checked_template(nodes, template_id)
+    health = inspect_v2node_config(template, template_mode=True)
+    errors = [issue for issue in health["issues"] if issue["severity"] == "error"]
+    if errors:
+        raise Xiaov2boardError(
+            f"模板 #{template_id} 配置体检未通过: {errors[0]['message']} {errors[0]['fix']}"
+        )
+    profile = (
+        validate_auto_deploy_template(template, template_mode=True)
+        if require_auto_deployable
+        else None
+    )
+    return {
+        "requirements": template_requirements(template),
+        "health": health,
+        "profile": profile,
     }
 
 
@@ -1382,7 +1501,7 @@ def validate_nginx_cover_auto_deploy_template(node: dict[str, Any]) -> dict[str,
 
 
 def validate_generic_direct_auto_deploy_template(
-    node: dict[str, Any],
+    node: dict[str, Any], *, template_mode: bool = False
 ) -> dict[str, Any]:
     """Validate a direct v2node profile whose listener is managed by the panel."""
     protocol = str(node.get("protocol") or "").strip().lower()
@@ -1400,7 +1519,7 @@ def validate_generic_direct_auto_deploy_template(
 
     blocking_issues = [
         issue
-        for issue in _protocol_config_issues(node)
+        for issue in _protocol_config_issues(node, template_mode=template_mode)
         if issue["severity"] == "error"
     ]
     if blocking_issues:
@@ -1462,7 +1581,9 @@ def validate_generic_direct_auto_deploy_template(
     }
 
 
-def validate_auto_deploy_template(node: dict[str, Any]) -> dict[str, Any]:
+def validate_auto_deploy_template(
+    node: dict[str, Any], *, template_mode: bool = False
+) -> dict[str, Any]:
     """Validate any supported unattended profile and return deployment metadata."""
     if node.get("listen_ip") == "127.0.0.1":
         return validate_nginx_cover_auto_deploy_template(node)
@@ -1474,7 +1595,9 @@ def validate_auto_deploy_template(node: dict[str, Any]) -> dict[str, Any]:
             "cert_file": None,
             "key_file": None,
         }
-    return validate_generic_direct_auto_deploy_template(node)
+    return validate_generic_direct_auto_deploy_template(
+        node, template_mode=template_mode
+    )
 
 
 def _checked_template(nodes: list[dict[str, Any]], template_id: int) -> dict[str, Any]:
@@ -1536,6 +1659,7 @@ def create_node_from_template(
     host: str,
     port: int | None = None,
     require_auto_deployable: bool = False,
+    tls_settings_overrides: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Create a v2node from a hidden tagged node and reliably discover its new ID."""
     config = runtime_config()
@@ -1566,6 +1690,14 @@ def create_node_from_template(
             "tags": [tag for tag in tags if tag != "template"],
         }
     )
+    if tls_settings_overrides:
+        current_tls = fields.get("tls_settings")
+        if not isinstance(current_tls, dict):
+            current_tls = {}
+        fields["tls_settings"] = {
+            **current_tls,
+            **tls_settings_overrides,
+        }
     before_ids = _v2node_ids(before_nodes)
     created = create_node(**fields)
 

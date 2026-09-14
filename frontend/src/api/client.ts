@@ -224,6 +224,7 @@ export interface NodeFormFieldDefinition {
   when?: Record<string, unknown>
   json_field?: 'tls_settings' | 'network_settings'
   json_path?: string[]
+  must_include?: string
 }
 
 export interface NodeProtocolCapability {
@@ -263,7 +264,8 @@ export interface V2NodeConfigIssue {
 
 export interface V2NodeConfigHealth {
   ok: boolean
-  status: 'healthy' | 'warning'
+  has_errors: boolean
+  status: 'healthy' | 'warning' | 'error'
   issues: V2NodeConfigIssue[]
 }
 
@@ -305,6 +307,13 @@ export interface V2Node {
   last_check_at?: number | string | null
   enabled?: boolean
   config_health?: V2NodeConfigHealth | null
+  is_template?: boolean
+  template_requirements?: {
+    cert_mode?: string | null
+    needs_domain: boolean
+    needs_reality_sni: boolean
+    has_fixed_reality_sni: boolean
+  } | null
 }
 
 export interface V2NodeBatchDeleteResult {
