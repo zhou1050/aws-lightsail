@@ -134,6 +134,23 @@ class InstanceCreate(BaseModel):
     auto_change_ip: bool = False
 
 
+class InstanceReplaceRequest(BaseModel):
+    new_instance_name: str = Field(
+        min_length=2,
+        max_length=64,
+        pattern=r"^[a-zA-Z0-9][a-zA-Z0-9\-]*$",
+    )
+    bundle_id: str | None = Field(default=None, max_length=128)
+    target_region: str | None = Field(default=None, max_length=32)
+    enable_network_tuning: bool = True
+
+    @field_validator("bundle_id", "target_region")
+    @classmethod
+    def strip_optional_replace_fields(cls, value: str | None) -> str | None:
+        normalized = value.strip() if value is not None else ""
+        return normalized or None
+
+
 class InstanceSettingsUpdate(BaseModel):
     monthly_limit_gb: float | None = None
     auto_stop_on_limit: bool | None = None

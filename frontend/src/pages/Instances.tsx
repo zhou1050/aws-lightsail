@@ -52,9 +52,11 @@ export default function InstancesPage() {
   const [acting, setActing] = useState<string | null>(null)
   const [limitModal, setLimitModal] = useState<Instance | null>(null)
   const [deleteModal, setDeleteModal] = useState<Instance | null>(null)
+  const [replaceModal, setReplaceModal] = useState<Instance | null>(null)
   const [deletePanelAction, setDeletePanelAction] = useState<'keep' | 'disable' | 'delete'>('keep')
   const [panelNodes, setPanelNodes] = useState<PanelNode[]>([])
   const [limitForm] = Form.useForm()
+  const [replaceForm] = Form.useForm()
   const loadSequence = useRef(0)
 
   const loadCreds = async () => {
@@ -149,6 +151,48 @@ export default function InstancesPage() {
     } finally {
       setActing(null)
     }
+  }
+
+  const confirmReplace = async () => {
+    if (!replaceModal) return
+    const values = await replaceForm.validateFields()
+    const oldInstance = replaceModal
+    Modal.confirm({
+      title: '再次确认换机',
+      content: `确认创建 ${values.new_instance_name}、迁移节点并停止老实例 ${oldInstance.name}？`,
+      okText: '确认创建并迁移',
+      cancelText: '返回检查',
+      okButtonProps: { danger: true },
+      onOk: async () => {
+        const key = `${oldInstance.credential_id}/${oldInstance.region}/${oldInstance.name}:replace`
+        setActing(key)
+        try {
+          const payload = {
+            new_instance_name: values.new_instance_name,
+            bundle_id: values.bundle_id || null,
+            target_region: values.target_region || null,
+            enable_network_tuning: values.enable_network_tuning !== false,
+          }
+          const res = await api.post(
+            `/instances/${oldInstance.region}/${oldInstance.name}/replace`,
+            payload,
+            {
+              params: { credential_id: oldInstance.credential_id || undefined },
+              timeout: 300000,
+            },
+          )
+          message.success(res.data.message || '换机完成')
+          setReplaceModal(null)
+          replaceForm.resetFields()
+          await load(true)
+        } catch (err) {
+          message.error(getErrorMessage(err))
+          throw err
+        } finally {
+          setActing(null)
+        }
+      },
+    })
   }
 
   if (!user?.has_credentials) {
@@ -335,6 +379,29 @@ export default function InstancesPage() {
                     </Popconfirm>
                     <Button
                       size="small"
+                      loading={busy('replace')}
+                      disabled={
+                        row.xiaov2board_node_type !== 'v2node' || !row.xiaov2board_node_id
+                      }
+                      title={
+                        row.xiaov2board_node_type === 'v2node' && row.xiaov2board_node_id
+                          ? undefined
+                          : '只有已绑定 v2node 的实例可以换机'
+                      }
+                      onClick={() => {
+                        setReplaceModal(row)
+                        replaceForm.setFieldsValue({
+                          new_instance_name: `${row.name.slice(0, 60)}-new`,
+                          bundle_id: undefined,
+                          target_region: undefined,
+                          enable_network_tuning: true,
+                        })
+                      }}
+                    >
+                      换机
+                    </Button>
+                    <Button
+                      size="small"
                       onClick={() => {
                         setLimitModal(row)
                         limitForm.setFieldsValue({
@@ -417,6 +484,71 @@ export default function InstancesPage() {
             <Input.TextArea rows={2} />
           </Form.Item>
         </Form>
+      </Modal>
+
+      <Modal
+        title={replaceModal ? `一键换机 - ${replaceModal.name}` : '一键换机'}
+        open={!!replaceModal}
+        okText="下一步：再次确认"
+        okButtonProps={{ danger: true }}
+        onCancel={() => {
+          setReplaceModal(null)
+          replaceForm.resetFields()
+        }}
+        onOk={() => confirmReplace()}
+      >
+        {replaceModal ? (
+          <>
+            <Card size="small" style={{ marginBottom: 16 }}>
+              <Typography.Text strong>老机规格</Typography.Text>
+              <div>区域：{formatRegion(replaceModal.region)}</div>
+              <div>套餐：{replaceModal.bundle_id || '-'}</div>
+              <div>镜像：{replaceModal.blueprint_name || replaceModal.blueprint_id || '-'}</div>
+            </Card>
+            <Alert
+              type="warning"
+              showIcon
+              style={{ marginBottom: 16 }}
+              message="换机前请确认"
+              description={
+                <ul style={{ margin: '8px 0 0', paddingLeft: 20 }}>
+                  <li>新机会产生新的费用。</li>
+                  <li>老机只会被停止，不会删除；确认新机稳定后需你手动删除老机以释放静态 IP。</li>
+                  <li>客户端订阅中的节点地址会更新为新 IP。</li>
+                </ul>
+              }
+            />
+            <Form form={replaceForm} layout="vertical">
+              <Form.Item
+                name="new_instance_name"
+                label="新实例名称"
+                rules={[
+                  { required: true, message: '请输入新实例名称' },
+                  {
+                    pattern: /^[a-zA-Z0-9][a-zA-Z0-9-]*$/,
+                    message: '只能使用字母、数字和连字符，并以字母或数字开头',
+                  },
+                  { max: 64, message: '实例名称不能超过 64 个字符' },
+                ]}
+              >
+                <Input maxLength={64} />
+              </Form.Item>
+              <Form.Item name="target_region" label="目标区域（留空则与老机相同）">
+                <Input placeholder={replaceModal.region} />
+              </Form.Item>
+              <Form.Item name="bundle_id" label="新机套餐（留空则克隆老机）">
+                <Input placeholder={replaceModal.bundle_id || undefined} />
+              </Form.Item>
+              <Form.Item
+                name="enable_network_tuning"
+                label="启用网络调优"
+                valuePropName="checked"
+              >
+                <Switch />
+              </Form.Item>
+            </Form>
+          </>
+        ) : null}
       </Modal>
 
       <Modal
