@@ -1029,7 +1029,9 @@ def _protocol_config_issues(node: dict[str, Any]) -> list[dict[str, str]]:
                     "port_hopping_nat_required",
                     "port",
                     f"客户端端口 {client_port} 是范围，而服务端监听 {server_port}。",
-                    f"除直接命中的端口外，仍需在机器上配置 UDP NAT，把 {client_port} 转发到 {server_port}。",
+                    "由 NodeKeeper 开通并自动部署的实例已自动下发持久化 UDP NAT，无需处理；"
+                    f"手工搭建或外部节点仍需自行把 UDP {client_port} 转发到 {server_port}，"
+                    "否则只有恰好命中监听端口的连接可用。",
                     severity="warning",
                 )
             )
@@ -1221,11 +1223,27 @@ def validate_generic_direct_auto_deploy_template(
                 "必须是 self、http 或 dns"
             )
 
+    transport = "udp" if protocol in {"hysteria2", "tuic"} else "tcp"
+    client_port = str(node.get("port") or "").strip()
+    # A client-facing range means port hopping: the listener still binds one port,
+    # so the machine needs a NAT rule covering the whole range.
+    hopping_intervals = [
+        interval
+        for interval in _port_intervals(client_port)
+        if interval[0] != interval[1]
+    ]
+    if hopping_intervals and transport != "udp":
+        raise Xiaov2boardError(
+            "端口跳跃只适用于 hysteria2 / tuic 等 UDP 协议"
+        )
     return {
         "profile": "direct-generic",
         "listen_port": listen_port,
-        "transport": "udp" if protocol in {"hysteria2", "tuic"} else "tcp",
+        "transport": transport,
         "cert_mode": cert_mode,
+        "client_port": client_port,
+        "port_hopping": hopping_intervals,
+        "host": str(node.get("host") or "").strip(),
     }
 
 

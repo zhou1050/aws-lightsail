@@ -159,7 +159,13 @@ async def _prepare_auto_deploy_plan(
 
     target_hostname: str | None = None
     existing_dns_entry: EntryPoint | None = None
-    if profile.get("profile") == "nginx-cover":
+    # ACME (http/dns) cannot issue for a bare IP, so those profiles need a real
+    # domain whose A record we point at the instance once it has a public IP.
+    needs_domain = profile.get("profile") == "nginx-cover" or (
+        profile.get("profile") == "direct-generic"
+        and profile.get("cert_mode") in {"http", "dns"}
+    )
+    if needs_domain:
         if using_existing_node:
             hostname = str(profile.get("host") or "").strip()
             if not hostname:
@@ -168,7 +174,11 @@ async def _prepare_auto_deploy_plan(
                 )
         else:
             if not requested_hostname:
-                raise dnsmgr.DnsmgrError("Nginx 掩护档必须填写目标主机名")
+                raise dnsmgr.DnsmgrError(
+                    "Nginx 掩护档必须填写目标主机名"
+                    if profile.get("profile") == "nginx-cover"
+                    else f"cert_mode={profile.get('cert_mode')} 需要域名签发证书，请填写目标主机名"
+                )
             hostname = requested_hostname
         dns_target = await asyncio.to_thread(dnsmgr.split_fqdn, hostname)
         target_hostname = str(dns_target["host"])
@@ -188,7 +198,7 @@ async def _prepare_auto_deploy_plan(
     else:
         if requested_hostname:
             raise xiaov2board.Xiaov2boardError(
-                "目标主机名只用于 Nginx 掩护自动部署档"
+                "目标主机名只用于 Nginx 掩护档或 cert_mode=http/dns 的直连档"
             )
         node_host = "pending"
 
@@ -201,6 +211,9 @@ async def _prepare_auto_deploy_plan(
         "key_file": profile.get("key_file"),
         "listen_port": int(profile.get("listen_port") or 443),
         "transport": str(profile.get("transport") or "tcp"),
+        "port_hopping": tuple(
+            (int(start), int(end)) for start, end in (profile.get("port_hopping") or ())
+        ),
     }
     # Validate platform, script mode and the 16KB userData limit before mutation.
     await asyncio.to_thread(
@@ -303,15 +316,18 @@ async def _sync_auto_deployed_node(
     public_ip = raw.get("public_ip")
     if not public_ip:
         raise RuntimeError("AWS 尚未返回实例公网 IP")
-    if plan.profile.get("profile") == "nginx-cover":
-        if not plan.target_hostname:
-            raise RuntimeError("Nginx 掩护档目标主机名丢失")
+    # Domain-backed profiles (Nginx cover, and direct profiles issuing an ACME
+    # certificate) keep the node host as the stable domain; only the A record moves.
+    # Writing the raw IP here would break certificate issuance and client configs.
+    if plan.target_hostname:
         dns_result = await asyncio.to_thread(
             dnsmgr.ensure_record_points_to_ip,
             plan.target_hostname,
             public_ip,
         )
         return raw, dns_result
+    if plan.profile.get("profile") == "nginx-cover":
+        raise RuntimeError("Nginx 掩护档目标主机名丢失")
     await asyncio.to_thread(
         xiaov2board.sync_node_ip,
         "v2node",
@@ -1156,14 +1172,15 @@ async def replace_instance(
             rollback_errors: list[str] = []
             if panel_change_attempted:
                 try:
-                    if auto_deploy_plan.profile.get("profile") == "nginx-cover":
-                        if not auto_deploy_plan.target_hostname:
-                            raise RuntimeError("Nginx 掩护档目标主机名丢失")
+                    if auto_deploy_plan.target_hostname:
+                        # Domain-backed node: roll the A record back, never the host.
                         await asyncio.to_thread(
                             dnsmgr.ensure_record_points_to_ip,
                             auto_deploy_plan.target_hostname,
                             old_ip,
                         )
+                    elif auto_deploy_plan.profile.get("profile") == "nginx-cover":
+                        raise RuntimeError("Nginx 掩护档目标主机名丢失")
                     else:
                         await asyncio.to_thread(
                             xiaov2board.sync_node_ip,

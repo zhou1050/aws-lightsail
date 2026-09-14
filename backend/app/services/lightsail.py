@@ -46,6 +46,9 @@ class V2NodeDeployConfig:
     key_file: str | None = None
     listen_port: int = 443
     transport: str = "tcp"
+    # Client-facing port range for hysteria2/tuic port hopping, as (start, end) pairs.
+    # The listener still binds listen_port, so the box needs UDP NAT covering the range.
+    port_hopping: tuple[tuple[int, int], ...] = ()
 
 
 def make_client(access_key_id: str, secret_access_key: str, region: str = "us-east-1"):
@@ -661,6 +664,71 @@ def _nginx_cover_user_data(config: V2NodeDeployConfig) -> str:
     )
 
 
+def _direct_acme_dns_wait(config: V2NodeDeployConfig) -> str:
+    """Wait until the node FQDN resolves to this instance before v2node runs ACME.
+
+    Issuing a real certificate is what keeps a direct hysteria2/anytls node from
+    serving a self-signed certificate, which any active probe can spot instantly.
+    """
+    return (
+        "  echo \"[$(date -Is)] waiting for $V2NODE_FQDN to resolve to this instance\"\n"
+        "  DEBIAN_FRONTEND=noninteractive apt-get update -qq || true\n"
+        "  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq dnsutils >/dev/null || true\n"
+        "  acme_ip=''\n"
+        "  acme_resolved=''\n"
+        "  attempt=0\n"
+        "  while [ \"$attempt\" -lt 120 ]; do\n"
+        "    acme_ip=$(curl -fsS --max-time 3 http://169.254.169.254/latest/meta-data/public-ipv4 2>/dev/null || true)\n"
+        "    acme_resolved=$(dig +short A \"$V2NODE_FQDN\" 2>/dev/null | sed 's/\\.$//' | grep -Fx \"$acme_ip\" | head -n1)\n"
+        "    if [ -n \"$acme_ip\" ] && [ \"$acme_resolved\" = \"$acme_ip\" ]; then break; fi\n"
+        "    attempt=$((attempt + 1)); sleep 5\n"
+        "  done\n"
+        "  if [ -z \"$acme_resolved\" ]; then\n"
+        "    echo \"[$(date -Is)] $V2NODE_FQDN did not resolve to this instance; v2node will keep running but the certificate may fail\"\n"
+        "  else\n"
+        "    echo \"[$(date -Is)] $V2NODE_FQDN now resolves to $acme_ip\"\n"
+        "  fi\n"
+    )
+
+
+def _port_hopping_nat(config: V2NodeDeployConfig) -> str:
+    """Install reboot-persistent UDP NAT so the whole hopping range reaches the listener.
+
+    Hysteria2 port hopping only varies the client side; the server still binds one
+    port, so without this every hop that misses the listener simply times out.
+    """
+    ranges = " ".join(f"{start}:{end}" for start, end in config.port_hopping)
+    return (
+        "\n# UDP port-hopping NAT for hysteria2/tuic\n"
+        f"V2NODE_HOP_RANGES={shlex.quote(ranges)}\n"
+        "install_port_hopping_nat() {\n"
+        "  command -v iptables >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get install -y -qq iptables >/dev/null || return 1\n"
+        "  install -d -m 0755 /usr/local/sbin\n"
+        "  cat >/usr/local/sbin/lightsail-port-hopping <<EOF_HOP\n"
+        "#!/bin/bash\n"
+        "set -u\n"
+        f"RANGES={shlex.quote(ranges)}\n"
+        "TARGET=$V2NODE_LISTEN_PORT\n"
+        "for r in \\$RANGES; do\n"
+        "  iptables -t nat -C PREROUTING -p udp --dport \"\\$r\" -j REDIRECT --to-ports \"\\$TARGET\" 2>/dev/null \\\\\n"
+        "    || iptables -t nat -A PREROUTING -p udp --dport \"\\$r\" -j REDIRECT --to-ports \"\\$TARGET\"\n"
+        "done\n"
+        "EOF_HOP\n"
+        "  chmod 0750 /usr/local/sbin/lightsail-port-hopping\n"
+        "  cat >/etc/systemd/system/lightsail-port-hopping.service <<'EOF_HOPSVC'\n"
+        "[Unit]\nDescription=Lightsail hysteria2 port hopping NAT\nAfter=network-online.target\nWants=network-online.target\n\n"
+        "[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/usr/local/sbin/lightsail-port-hopping\n\n"
+        "[Install]\nWantedBy=multi-user.target\nEOF_HOPSVC\n"
+        "  systemctl daemon-reload\n"
+        "  systemctl enable --now lightsail-port-hopping.service >/dev/null 2>&1 || return 1\n"
+        "  echo \"[$(date -Is)] port-hopping NAT installed: UDP $V2NODE_HOP_RANGES -> $V2NODE_LISTEN_PORT\"\n"
+        "}\n"
+        "install_port_hopping_nat >>\"$V2NODE_DEPLOY_LOG\" 2>&1 || "
+        "echo \"[$(date -Is)] port-hopping NAT setup failed; only the exact listener port will accept clients\" "
+        ">>\"$V2NODE_DEPLOY_LOG\"\n"
+    )
+
+
 def _v2node_agent_user_data(config: V2NodeDeployConfig) -> str:
     if not config.api_host.strip() or int(config.node_id) < 1 or not config.api_key:
         raise LightsailError("v2node 自动部署参数不完整", code="InvalidUserData")
@@ -695,7 +763,26 @@ def _v2node_agent_user_data(config: V2NodeDeployConfig) -> str:
             "  done\n"
             "  echo \"[$(date -Is)] timed out waiting for v2node on $V2NODE_LISTEN_HOST:$V2NODE_LISTEN_PORT ($V2NODE_TRANSPORT)\"\n"
         )
+        # The router already refuses http/dns without a domain; if one is absent
+        # here, skip the wait rather than fail script generation outright.
+        if cert_mode in {"http", "dns"} and config.fqdn:
+            acme_variables = f"V2NODE_FQDN={shlex.quote(config.fqdn)}\n"
+            acme_wait = _direct_acme_dns_wait(config)
+        else:
+            acme_variables = ""
+            acme_wait = ""
+        if config.port_hopping:
+            if transport != "udp":
+                raise LightsailError(
+                    "端口跳跃只适用于 UDP 协议", code="InvalidUserData"
+                )
+            hopping_block = _port_hopping_nat(config)
+        else:
+            hopping_block = ""
     else:
+        acme_variables = ""
+        acme_wait = ""
+        hopping_block = ""
         listener_variables = ""
         http_precheck_condition = (
             '[ "$V2NODE_DEPLOY_PROFILE" = nginx-cover ] '
@@ -724,6 +811,7 @@ def _v2node_agent_user_data(config: V2NodeDeployConfig) -> str:
         f"{listener_variables}"
         f"V2NODE_DEPLOY_PROFILE={shlex.quote(config.profile)}\n"
         f"V2NODE_BOOT_CERT_MODE={shlex.quote(cert_mode)}\n"
+        f"{acme_variables}"
         "V2NODE_DEPLOY_LOG=/var/log/lightsail-v2node-deploy.log\n"
         "deploy_v2node_agent() {\n"
         f"  if {http_precheck_condition}; then\n"
@@ -732,6 +820,7 @@ def _v2node_agent_user_data(config: V2NodeDeployConfig) -> str:
         "      return 1\n"
         "    fi\n"
         "  fi\n"
+        f"{acme_wait}"
         "  echo \"[$(date -Is)] downloading official v2node installer\"\n"
         "  install -d -m 0700 /var/lib/lightsail-v2node\n"
         "  cd /var/lib/lightsail-v2node || return 1\n"
@@ -754,6 +843,7 @@ def _v2node_agent_user_data(config: V2NodeDeployConfig) -> str:
         "deploy_v2node_agent >>\"$V2NODE_DEPLOY_LOG\" 2>&1 || "
         "echo \"[$(date -Is)] unattended v2node deployment did not complete\" "
         ">>\"$V2NODE_DEPLOY_LOG\"\n"
+        f"{hopping_block}"
         "unset V2NODE_API_KEY\n"
         + (_nginx_cover_user_data(config) if config.profile == "nginx-cover" else "")
     )

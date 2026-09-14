@@ -167,7 +167,7 @@ export const nodePresets: NodePreset[] = [
     key: 'hysteria2-standard',
     label: 'Hysteria2 常规',
     description: '适合高丢包或移动网络；请按实例带宽填写上行与下行 Mbps。',
-    caveat: '证书模式前提：self 不需域名和 80 端口，但客户端必须开启 allowInsecure；http 需域名已解析到该机且 80 端口空闲；dns 需在面板配好 DNS provider 凭证。',
+    caveat: '⚠️ 自签证书隐蔽性弱：真实网站不会给出自签证书，主动探测一碰即露，建议仅自用测试。生产建议改用 http/dns 真实证书——把 host 改为域名后，NodeKeeper 开通实例时会自动建 DNS 记录并等待生效再签发。',
     autoDeployable: true,
     fields: {
       ...clearedProtocolFields,
@@ -186,7 +186,7 @@ export const nodePresets: NodePreset[] = [
     key: 'anytls-standard',
     label: 'AnyTLS 常规',
     description: '使用 AnyTLS 的通用 TLS 直连档，适合支持该协议的客户端。',
-    caveat: '默认 self 已设置 allow_insecure="1"，客户端必须放行自签证书；http 需域名已解析到该机且 80 端口空闲；dns 需在面板配好 DNS provider 凭证。',
+    caveat: '⚠️ 默认 self 已设 allow_insecure="1"，但自签证书隐蔽性弱，建议仅自用测试。生产建议改用 http/dns 真实证书——把 host 改为域名后，NodeKeeper 会自动建 DNS 记录并等待生效再签发。',
     autoDeployable: true,
     fields: {
       ...clearedProtocolFields,
