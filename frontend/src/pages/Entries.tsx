@@ -13,7 +13,7 @@ type EntryForm = {
   management_mode: 'direct' | 'dns'
   dnsmgr_domain_id?: number | null
   dnsmgr_record_id?: string | null
-  note?: string
+  note?: string | null
 }
 
 type DnsmgrDomain = { id: number; name: string; typename?: string }

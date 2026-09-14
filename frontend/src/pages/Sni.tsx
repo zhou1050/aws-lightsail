@@ -261,7 +261,7 @@ export default function SniPage() {
           size="small"
           value={row.cn_reachable == null ? 'unknown' : row.cn_reachable ? 'reachable' : 'blocked'}
           style={{ width: 110 }}
-          onChange={(value) => void setCnReachability(row.id, value)}
+          onChange={(value: 'unknown' | 'reachable' | 'blocked') => void setCnReachability(row.id, value)}
           options={[
             { value: 'unknown', label: '未验证' },
             { value: 'reachable', label: '可访问' },
