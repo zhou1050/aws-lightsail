@@ -47,6 +47,9 @@ class User(Base):
     entry_points: Mapped[list["EntryPoint"]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )
+    sni_entries: Mapped[list["SniEntry"]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
 
     @property
     def has_credentials(self) -> bool:
@@ -210,6 +213,41 @@ class EntryPoolConfig(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow
     )
+
+
+class SniEntry(Base):
+    __tablename__ = "sni_entries"
+    __table_args__ = (
+        UniqueConstraint(
+            "bound_node_type", "bound_node_id", name="uq_sni_bound_node"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    domain: Mapped[str] = mapped_column(String(253), unique=True, nullable=False, index=True)
+    note: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    tls13_ok: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    http2_ok: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    is_redirect: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    ocsp_stapling: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    reachable_from_host: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    latency_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
+    cert_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_checked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, index=True
+    )
+    cn_reachable: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=None)
+    cn_marked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    bound_node_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    bound_node_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    user: Mapped[User] = relationship(back_populates="sni_entries")
 
 
 class TrafficUsage(Base):

@@ -16,6 +16,7 @@ from app.services import lightsail as ls
 from app.services import notifications
 from app.services.ip_monitor import check_all_monitors
 from app.services.entry_points import cleanup_entry_logs, probe_all_entries
+from app.services.sni_library import recheck_all_sni_entries
 from app.services.traffic import (
     bytes_to_gb,
     current_year_month,
@@ -346,6 +347,15 @@ def start_scheduler() -> BackgroundScheduler:
         "interval",
         hours=24,
         id="operation_log_cleanup",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
+    scheduler.add_job(
+        recheck_all_sni_entries,
+        "interval",
+        hours=24,
+        id="sni_library_recheck",
         replace_existing=True,
         max_instances=1,
         coalesce=True,

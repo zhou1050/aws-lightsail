@@ -8,7 +8,7 @@ from sqlalchemy import text
 
 from app.config import get_settings
 from app.database import SessionLocal, init_db
-from app.routers import auth, catalog, credentials, entries, instances, integrations, logs, metrics, users
+from app.routers import auth, catalog, credentials, entries, instances, integrations, logs, metrics, sni, users
 from app.seed import seed_admin
 from app.services.collector import start_scheduler, stop_scheduler
 
@@ -71,6 +71,7 @@ app.include_router(entries.router, prefix="/api")
 app.include_router(integrations.router, prefix="/api")
 app.include_router(metrics.router, prefix="/api")
 app.include_router(logs.router, prefix="/api")
+app.include_router(sni.router, prefix="/api")
 
 
 @app.get("/api/health")

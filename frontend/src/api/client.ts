@@ -227,6 +227,28 @@ export interface V2NodeBatchDeleteResult {
   failed: { id: number; error: string }[]
 }
 
+export interface SniEntry {
+  id: number
+  user_id: number
+  domain: string
+  note?: string | null
+  tls13_ok: boolean | null
+  http2_ok: boolean | null
+  is_redirect: boolean | null
+  ocsp_stapling: boolean | null
+  reachable_from_host: boolean | null
+  latency_ms?: number | null
+  cert_expires_at?: string | null
+  last_checked_at?: string | null
+  cn_reachable: boolean | null
+  cn_marked_at?: string | null
+  bound_node_id?: number | null
+  bound_node_type?: string | null
+  automatic_ok: boolean
+  qualified: boolean
+  qualification_status: 'unverified' | 'cn_unverified' | 'qualified' | 'unqualified'
+}
+
 export interface TrafficSummary {
   year_month: string
   instances: {

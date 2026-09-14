@@ -550,6 +550,43 @@ class V2NodeBatchDelete(BaseModel):
         return list(dict.fromkeys(value))
 
 
+class SniEntryCreate(BaseModel):
+    domain: str = Field(min_length=1, max_length=253)
+    note: str | None = Field(default=None, max_length=255)
+
+
+class SniCnReachabilityUpdate(BaseModel):
+    cn_reachable: bool | None = None
+
+
+class SniBindingUpdate(BaseModel):
+    node_id: int = Field(ge=1)
+    node_type: Literal["v2node"] = "v2node"
+    takeover: bool = False
+
+
+class SniEntryOut(BaseModel):
+    id: int
+    user_id: int
+    domain: str
+    note: str | None = None
+    tls13_ok: bool | None = None
+    http2_ok: bool | None = None
+    is_redirect: bool | None = None
+    ocsp_stapling: bool | None = None
+    reachable_from_host: bool | None = None
+    latency_ms: float | None = None
+    cert_expires_at: datetime | None = None
+    last_checked_at: datetime | None = None
+    cn_reachable: bool | None = None
+    cn_marked_at: datetime | None = None
+    bound_node_id: int | None = None
+    bound_node_type: str | None = None
+    automatic_ok: bool = False
+    qualified: bool = False
+    qualification_status: Literal["unverified", "cn_unverified", "qualified", "unqualified"]
+
+
 class NotificationConfigUpdate(BaseModel):
     enabled: bool = False
     provider: str = Field(default="generic", pattern="^(generic|telegram|bark|wecom)$")
