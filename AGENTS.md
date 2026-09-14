@@ -205,6 +205,19 @@ Hysteria2/TUIC 的 `network` 只是保存接口兼容占位，面板 UI 不展�
 
 ### 面板交互
 
+- **更新节点必须保留面板生成的密钥字段。** Xiaov2board
+  `app/Http/Controllers/V1/Admin/Server/V2nodeController.php` 的 `save()` 在 `tls=2` 且提交体缺少
+  `private_key` 时会生成新密钥；它会整块替换 `tls_settings`，不会与旧值合并。因此更新必须以面板
+  原始读回值为底，保留 `private_key` / `public_key`、ECH 等面板生成字段，只覆盖用户实际修改项。
+  2026-09-14 的事故曾因此重置 #4、#6、#8、#14 的 REALITY 密钥，导致全部客户端断线；#8
+  公钥前缀由 `0aUV6Y3B` 变为 `cNptz78V`。新建节点仍不得提交密钥，继续由面板首次生成。
+
+- **REALITY 密钥和 SNI 无关，换 SNI 绝不能换密钥。** `dest` / `server_name` 负责伪装目标，
+  `private_key` / `public_key` 负责客户端认证；`short_id`、`fingerprint` 同样不因 SNI 改变。
+  XTLS 官方 `XTLS/Xray-examples/VLESS-TCP-XTLS-Vision-REALITY/config_server.jsonc` 把一把独立由
+  `xray x25519` 生成的 `privateKey` 与 `dest`、`serverNames` 分开配置，并允许同一私钥对应多个
+  `serverNames`。SNI 库绑定只应改 `tls_settings.dest` 与单数 `tls_settings.server_name`。
+
 - **永远不要写 `server_port`。** v2board 的节点有两个端口字段：`port` 是客户端连接端口，
   `server_port` 是后端本地监听端口，由 node agent 自己读取。入口切换只改 `host` + `port`。
   现有的 `sync_node_ip` 会把读回的节点整体回写但排除一个denylist，`server_port` 靠这个机制
