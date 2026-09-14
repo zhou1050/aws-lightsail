@@ -15,7 +15,7 @@ api.interceptors.request.use((config) => {
 
 api.interceptors.response.use(
   (res) => res,
-  (error: AxiosError<{ detail?: string | { msg: string }[] }>) => {
+  (error: AxiosError<{ detail?: string | { msg: string; loc?: Array<string | number> }[] }>) => {
     if (error.response?.status === 401) {
       const path = window.location.pathname
       if (path !== '/login') {
@@ -32,7 +32,10 @@ export function getErrorMessage(err: unknown, fallback = '请求失败'): string
   if (axios.isAxiosError(err)) {
     const detail = err.response?.data?.detail
     if (typeof detail === 'string') return detail
-    if (Array.isArray(detail)) return detail.map((d) => d.msg).join('; ')
+    if (Array.isArray(detail)) return detail.map((d) => {
+      const path = (d.loc || []).map(String).filter((part) => !['body', 'query'].includes(part)).join('.')
+      return path ? `${path}: ${d.msg}` : d.msg
+    }).join('; ')
     return err.message || fallback
   }
   if (err instanceof Error) return err.message
@@ -236,6 +239,7 @@ export interface NodeProtocolCapability {
   fixed_listen_ip?: string | null
   json_fields: Array<'tls_settings' | 'network_settings' | 'encryption_settings' | 'padding_scheme'>
   reality_sni_library: boolean
+  allows_port_range: boolean
   submit_defaults: Record<string, unknown>
 }
 
@@ -250,6 +254,7 @@ export interface NodeFormCapabilityCatalog {
   }>
   transport_rules: Record<string, Record<string, NodeFormFieldDefinition>>
   compatibility_defaults: Record<string, unknown>
+  submit_contract: { fields: string[]; binary_fields: string[] }
   nested_validation_sections: Record<string, NodeFormSection>
   protocols: Record<V2NodeProtocol, NodeProtocolCapability>
 }
@@ -274,7 +279,7 @@ export interface V2Node {
   type: 'v2node'
   name: string
   host: string
-  port: number
+  port: number | string
   server_port: number
   group_id: number[]
   protocol: V2NodeProtocol

@@ -17,7 +17,7 @@ const catalog = {
     ['protocol', '4. 协议特有'], ['advanced', '5. 高级'],
   ].map(([key, label]) => ({ key, label })),
   common_fields: {
-    group_id: field('basic', 'required'), name: field('basic', 'required', { template_state: 'optional' }),
+    group_id: field('basic', 'required'), name: field('basic', 'required'),
     host: field('basic', 'required', { template_state: 'optional' }), port: field('basic', 'required'),
     server_port: field('basic', 'required'), protocol: field('basic', 'required'), rate: field('basic', 'required'),
     listen_ip: field('advanced'),
@@ -38,13 +38,13 @@ const catalog = {
     hysteria2: { tls_modes: [1], networks: [], protocol_fields: {
       up_mbps: field('protocol', 'required'), down_mbps: field('protocol', 'required'), obfs: field('protocol'),
       obfs_password: field('protocol', 'required', { requires: 'obfs' }),
-    }, fixed_listen_ip: '0.0.0.0', json_fields: ['tls_settings'], reality_sni_library: false, submit_defaults: { network: 'tcp' } },
+    }, fixed_listen_ip: '0.0.0.0', json_fields: ['tls_settings'], reality_sni_library: false, allows_port_range: true, submit_defaults: { network: 'tcp' } },
     vless: { tls_modes: [0, 1, 2], networks: ['tcp', 'xhttp'], protocol_fields: {
       flow: field('protocol', 'optional', { when: { network: 'tcp' } }), encryption: field('protocol'),
       trusted_x_forwarded_for: field('advanced', 'required', { when: { listen_ip: '127.0.0.1' }, json_field: 'network_settings', json_path: ['trusted_x_forwarded_for'], must_include: 'X-V2Node-Proxy' }),
-    }, json_fields: ['tls_settings', 'network_settings', 'encryption_settings'], reality_sni_library: true, submit_defaults: {} },
+    }, json_fields: ['tls_settings', 'network_settings', 'encryption_settings'], reality_sni_library: true, allows_port_range: false, submit_defaults: {} },
     anytls: { tls_modes: [1, 2], networks: ['tcp', 'xhttp'], protocol_fields: { padding_scheme: field('protocol') },
-      json_fields: ['tls_settings', 'network_settings', 'padding_scheme'], reality_sni_library: false, submit_defaults: {} },
+      json_fields: ['tls_settings', 'network_settings', 'padding_scheme'], reality_sni_library: false, allows_port_range: false, submit_defaults: {} },
   },
 }
 
@@ -56,14 +56,14 @@ test('hysteria2 hides transport and every inapplicable field', () => {
   assert.equal(form.fields.down_mbps.state, 'required')
 })
 
-test('vless reality fields appear and are optional in template mode', () => {
+test('vless reality fields are optional but template name remains required', () => {
   const node = mod.resolveNodeFormCapabilities(catalog, { protocol: 'vless', tls: 2, network: 'xhttp', mode: 'node', values: {} })
   assert.equal(node.fields.dest.state, 'required')
   assert.equal(node.fields.server_name.state, 'required')
   const template = mod.resolveNodeFormCapabilities(catalog, { protocol: 'vless', tls: 2, network: 'xhttp', mode: 'template', values: {} })
   assert.equal(template.fields.dest.state, 'optional')
   assert.equal(template.fields.server_name.state, 'optional')
-  assert.equal(template.fields.name.state, 'optional')
+  assert.equal(template.fields.name.state, 'required')
   assert.equal(template.fields.host.state, 'optional')
 })
 

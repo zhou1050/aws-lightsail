@@ -47,13 +47,14 @@ interface PanelNode {
   type: string
   name?: string | null
   host?: string | null
-  port?: number | null
+  port?: number | string | null
   server_port?: number | null
   protocol?: string | null
   network?: string | null
   tls?: number | null
   listen_ip?: string | null
   flow?: string | null
+  trusted_x_forwarded_for?: string[] | null
   network_settings?: Record<string, unknown> | null
   tls_settings?: Record<string, unknown> | null
   tags?: string[] | null
@@ -107,7 +108,7 @@ function autoDeployBlockReason(node?: PanelNode): string | null {
     ) {
       return 'Nginx 掩护模板必须设置非根且字符安全的 network_settings.path。'
     }
-    const trusted = node.network_settings?.trusted_x_forwarded_for
+    const trusted = node.trusted_x_forwarded_for ?? node.network_settings?.trusted_x_forwarded_for
     if (!Array.isArray(trusted) || !trusted.includes('X-V2Node-Proxy')) {
       return 'Nginx 掩护模板的 trusted_x_forwarded_for 必须包含 X-V2Node-Proxy。'
     }

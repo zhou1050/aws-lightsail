@@ -1,7 +1,7 @@
 import type { V2NodeNetwork, V2NodeProtocol } from '../api/client'
 
 export interface NodePresetFields {
-  port: number
+  port: number | string
   server_port: number
   protocol: V2NodeProtocol
   tls: 0 | 1 | 2
@@ -23,6 +23,7 @@ export interface NodePresetFields {
   obfs?: string
   obfs_password?: string
   padding_scheme?: string
+  trusted_x_forwarded_for?: string[]
   tags?: string[]
   show?: 0 | 1
 }
@@ -51,6 +52,7 @@ const clearedProtocolFields = {
   obfs: '',
   obfs_password: '',
   padding_scheme: '',
+  trusted_x_forwarded_for: undefined,
 }
 
 const directDefaults = {
@@ -137,11 +139,11 @@ export const nodePresets: NodePreset[] = [
         {
           mode: 'packet-up',
           path: '/xhttp',
-          trusted_x_forwarded_for: ['X-V2Node-Proxy'],
         },
         null,
         2,
       ),
+      trusted_x_forwarded_for: ['X-V2Node-Proxy'],
       tags: ['template'],
       show: 0,
     },

@@ -11,12 +11,15 @@ import {
   fieldState, fixedJsonValues, generateObfsPassword, parseJsonObject, readJsonPath,
   resolveNodeFormCapabilities, tabForValidationPath, updateJsonPath, validationPathsFromError,
 } from '../utils/nodeFormCapabilities'
+import {
+  NODE_JSON_FIELDS, buildNodePayload, inapplicableNodeFieldResets, mergeNodeFormValues,
+  normalizeClientPort,
+} from '../utils/nodePayload'
 import { nodePresets } from '../utils/nodePresets'
 import { sniGuidance } from '../utils/sniGuidance'
 import { fillSni, saveNodeWithSni, sniOptions } from '../utils/nodeSni'
 
-const allJsonFields = ['tls_settings', 'network_settings', 'encryption_settings', 'padding_scheme'] as const
-type JsonField = (typeof allJsonFields)[number]
+type JsonField = (typeof NODE_JSON_FIELDS)[number]
 type NodeFormValues = Partial<Omit<V2Node, JsonField | 'group_id'>> & {
   group_id?: Array<number | string>
   tls_settings?: string
@@ -73,9 +76,9 @@ export default function NodesPage() {
   const selectedProtocol = Form.useWatch('protocol', form)
   const selectedTls = Form.useWatch('tls', form)
   const selectedNetwork = Form.useWatch('network', form)
-  const selectedObfs = Form.useWatch('obfs', form)
+  const selectedObfs = Form.useWatch('obfs', { form, preserve: true })
   const selectedListenIp = Form.useWatch('listen_ip', form)
-  const tlsText = Form.useWatch('tls_settings', form)
+  const tlsText = Form.useWatch('tls_settings', { form, preserve: true })
   Form.useWatch([], form)
 
   let tlsValues: Record<string, unknown> = {}
@@ -138,13 +141,17 @@ export default function NodesPage() {
     const tls = rule.tls_modes.includes(oldTls) ? oldTls : rule.tls_modes[0]
     const oldNetwork = form.getFieldValue('network')
     const network = rule.networks.includes(oldNetwork as never) ? oldNetwork : rule.networks[0]
-    form.setFieldsValue({ protocol: protocol as NodeFormValues['protocol'], tls: tls as NodeFormValues['tls'], network })
+    const nextForm = resolveNodeFormCapabilities(catalog, {
+      protocol, tls, network: network || undefined, mode,
+      certMode: tls === 1 ? 'self' : '', values: { listen_ip: rule.fixed_listen_ip || form.getFieldValue('listen_ip') },
+    })
+    form.setFieldsValue({
+      ...inapplicableNodeFieldResets(catalog, nextForm),
+      protocol: protocol as NodeFormValues['protocol'], tls: tls as NodeFormValues['tls'], network,
+    })
     if (!rule.networks.length) form.setFieldsValue({ network: undefined, network_settings: '' })
     if (rule.fixed_listen_ip) form.setFieldValue('listen_ip', rule.fixed_listen_ip)
-    if (tls === 1) {
-      const current = parseJsonObject(form.getFieldValue('tls_settings'), 'tls_settings')
-      if (!current.cert_mode) form.setFieldValue('tls_settings', JSON.stringify({ ...current, cert_mode: 'self', allow_insecure: '1' }, null, 2))
-    }
+    if (tls === 1) form.setFieldValue('tls_settings', JSON.stringify({ cert_mode: 'self', allow_insecure: '1' }, null, 2))
   }
 
   const openCreate = () => {
@@ -209,12 +216,13 @@ export default function NodesPage() {
       const next = updateJsonPath(raw, item.field, item.path, item.value)
       if (raw !== next) form.setFieldValue(item.field, next)
     }
-    for (const definition of Object.values(capabilities.fields)) {
+    for (const [field, definition] of Object.entries(capabilities.fields)) {
       if (!definition.must_include) continue
-      const current = getJsonValue(definition)
+      const current = definition.json_field ? getJsonValue(definition) : form.getFieldValue(field)
       const values = Array.isArray(current) ? current.map(String) : []
       if (!values.includes(definition.must_include)) {
-        setJsonValue(definition, [...values, definition.must_include])
+        if (definition.json_field) setJsonValue(definition, [...values, definition.must_include])
+        else form.setFieldValue(field, [...values, definition.must_include])
       }
     }
   }
@@ -224,38 +232,14 @@ export default function NodesPage() {
     if (!catalog || !capabilities) throw new Error('字段能力目录尚未加载')
     applyFixedDefaults()
     const current = form.getFieldsValue(true)
-    const payload: Record<string, unknown> = { ...current, ...values, ...catalog.compatibility_defaults,
-      ...protocolCapability?.submit_defaults,
-      group_id: (values.group_id || []).map(Number), disable_sni: values.disable_sni ? 1 : 0,
-      zero_rtt_handshake: values.zero_rtt_handshake ? 1 : 0, show: values.show ? 1 : 0 }
-    const allProtocolFields = new Set(Object.values(catalog.protocols).flatMap((item) => Object.keys(item.protocol_fields)))
-    for (const field of allProtocolFields) if (!capabilities.fields[field]) payload[field] = null
-    for (const [field, definition] of Object.entries(capabilities.fields)) {
-      if (definition.json_field) delete payload[field]
-    }
-    for (const field of allJsonFields) payload[field] = null
-    for (const field of capabilities.jsonFields) {
-      const raw = current[field]
-      if (typeof raw === 'string' && raw.trim()) {
-        try { payload[field] = JSON.parse(raw) }
-        catch { throw new Error(`${field}: 不是有效 JSON`) }
-      }
-    }
-    if (mode === 'template') {
-      payload.name = '__template__'
-      payload.host = '0.0.0.0'
-      payload.show = 0
-      payload.tags = Array.from(new Set([...(Array.isArray(payload.tags) ? payload.tags.map(String) : []), 'template']))
-      const settings = (payload.tls_settings && typeof payload.tls_settings === 'object')
-        ? { ...(payload.tls_settings as Record<string, unknown>) } : undefined
-      if (settings) {
-        delete settings.server_name
-        if (Number(payload.tls) === 2) delete settings.dest
-        payload.tls_settings = settings
-      }
-    }
-    for (const [key, value] of Object.entries(payload)) if (value === '' || value === undefined) delete payload[key]
-    return payload
+    return buildNodePayload({
+      ...mergeNodeFormValues(
+        selectedPreset?.fields,
+        values as Record<string, unknown>,
+        current,
+      ),
+      group_id: (current.group_id || values.group_id || []).map(Number),
+    }, catalog, capabilities, mode)
   }
 
   const save = async (values: NodeFormValues) => {
@@ -345,9 +329,12 @@ export default function NodesPage() {
 
   const basicSection = capabilities && <Row gutter={16}>
     <Col xs={24} md={8}><Form.Item name="group_id" label="用户组 ID" rules={[{ required: true, message: '至少填写一个用户组 ID' }]}><Select mode="tags" tokenSeparators={[',']} /></Form.Item></Col>
-    <Col xs={24} md={8}><Form.Item name="name" label="节点名称" rules={mode === 'node' ? [{ required: true }] : []}><Input disabled={mode === 'template'} placeholder={mode === 'template' ? '系统自动写入模板占位值' : undefined} /></Form.Item></Col>
+    <Col xs={24} md={8}><Form.Item name="name" label={mode === 'template' ? '模板名称' : '节点名称'} rules={[{ required: true }]}><Input placeholder={mode === 'template' ? '例如：HY2-真实证书-100M' : undefined} /></Form.Item></Col>
     <Col xs={24} md={8}><Form.Item name="host" label="客户端 Host" rules={mode === 'node' ? [{ required: true }] : []}><Input disabled={mode === 'template'} placeholder={mode === 'template' ? '系统自动写入 0.0.0.0' : undefined} /></Form.Item></Col>
-    <Col xs={12} md={6}><Form.Item name="port" label="客户端端口 port" rules={[{ required: true }]}><InputNumber min={1} max={65535} style={{ width: '100%' }} /></Form.Item></Col>
+    <Col xs={12} md={6}><Form.Item name="port" label="客户端端口 port" extra={protocolCapability?.allows_port_range ? '可填单端口或起-止范围；范围必须覆盖服务端口' : '当前协议只允许单端口'} rules={[{ required: true }, { validator: (_, value) => {
+      try { normalizeClientPort(value, Boolean(protocolCapability?.allows_port_range)); return Promise.resolve() }
+      catch (error) { return Promise.reject(error) }
+    } }]}><Input placeholder={protocolCapability?.allows_port_range ? '例如 52000-53000' : '例如 443'} /></Form.Item></Col>
     <Col xs={12} md={6}><Form.Item name="server_port" label="后端端口 server_port" rules={[{ required: true }]}><InputNumber min={1} max={65535} style={{ width: '100%' }} /></Form.Item></Col>
     <Col xs={12} md={6}><Form.Item name="protocol" label="协议" rules={[{ required: true }]}><Select options={capabilities.protocolOptions.map((value) => ({ value, label: value }))} onChange={applyProtocol} /></Form.Item></Col>
     <Col xs={12} md={6}><Form.Item name="rate" label="倍率 rate" rules={[{ required: true }]}><InputNumber min={0} step={0.1} style={{ width: '100%' }} /></Form.Item></Col>
@@ -419,7 +406,7 @@ export default function NodesPage() {
       key: 'templates', label: `节点模板（${templateNodes.length}）`, children: <Card>
         <Alert type="info" showIcon style={{ marginBottom: 16 }} message="模板是开机部署的配置蓝本" description="修改模板不会影响已经开出来的节点；新节点复制的是开通当时的模板配置。" />
         <Table<V2Node> rowKey="id" loading={loading} dataSource={templateNodes} pagination={{ pageSize: 20, showSizeChanger: true }} scroll={{ x: 900 }} columns={[
-          { title: '模板', width: 150, render: (_, node) => `模板 #${node.id}` },
+          { title: '模板', width: 180, render: (_, node) => `${node.name} (#${node.id})` },
           { title: '协议', dataIndex: 'protocol', width: 110 },
           { title: '证书模式', width: 110, render: (_, node) => node.template_requirements?.cert_mode || '不需要' },
           { title: '需要域名', width: 100, render: (_, node) => node.template_requirements?.needs_domain ? '是' : '否' },
@@ -432,11 +419,14 @@ export default function NodesPage() {
     <Modal title={editing ? `${mode === 'template' ? '编辑节点模板' : '编辑 v2node'} #${editing.id}` : mode === 'template' ? '保存为节点模板' : '新增 v2node'} open={modalOpen} width={1050} confirmLoading={saving} onCancel={() => setModalOpen(false)} onOk={() => form.submit()} okText={mode === 'template' ? editing?.is_template ? '更新模板' : '保存为模板' : '保存'}>
       <Spin spinning={!catalog}><Alert type="info" showIcon style={{ marginBottom: 16 }} message="Reality、后量子和 ECH 密钥由面板生成" description="本工具不会生成、保存或提交任何密钥材料。" />
         <Segmented block value={mode} options={[{ value: 'node', label: '节点模式' }, { value: 'template', label: '模板模式' }]} onChange={(value) => { setMode(value as NodeFormMode); setActiveSection('basic'); setSelectedSniId(undefined) }} style={{ marginBottom: 16 }} />
-        {mode === 'template' && <Alert type="info" showIcon style={{ marginBottom: 16 }} message="机器专属值由系统自动留空" description="保存时自动打 template 标签、关闭订阅显示，并用占位名称与 Host；域名与 REALITY SNI 留到开通实例时填写。修改模板不会影响已经开出来的节点。" />}
+        {mode === 'template' && <Alert type="info" showIcon style={{ marginBottom: 16 }} message="填写模板名称，机器地址由系统留空" description="保存时自动打 template 标签、关闭订阅显示并使用占位 Host；域名与 REALITY SNI 留到开通实例时填写。修改模板不会影响已经开出来的节点。" />}
         <Form<NodeFormValues> form={form} layout="vertical" onFinish={(values) => void save(values)} onFinishFailed={({ errorFields }) => { if (catalog && capabilities && errorFields[0]) setActiveSection(tabForValidationPath(catalog, capabilities, errorFields[0].name)) }}>
           <Form.Item label="从预设开始"><Select allowClear value={selectedPresetKey} placeholder="选择预设填充表单" options={nodePresets.map((preset) => ({ value: preset.key, label: `${preset.label}${preset.autoDeployable ? ' · 可用于开机部署（需先保存为模板）' : ''}` }))} onChange={applyPreset} /></Form.Item>
           {selectedPreset && <Alert showIcon type={selectedPreset.autoDeployable ? 'info' : 'warning'} style={{ marginBottom: 16 }} message={selectedPreset.label} description={<><div>{selectedPreset.description}</div><div>注意：{selectedPreset.caveat}</div></>} />}
-          {capabilities && <Tabs activeKey={activeSection} onChange={(key) => setActiveSection(key as NodeFormSection)} items={capabilities.sections.map((section) => ({ key: section.key, label: section.label, children: sectionContent[section.key] }))} />}
+          {capabilities && <Tabs activeKey={activeSection} onChange={(key) => setActiveSection(key as NodeFormSection)} items={capabilities.sections.map((section) => ({
+            key: section.key, label: section.label, children: sectionContent[section.key],
+            forceRender: section.key === 'advanced',
+          }))} />}
         </Form>
       </Spin>
     </Modal>

@@ -17,7 +17,7 @@ export function templateOptions(nodes: V2Node[]) {
     return {
       value: node.id,
       disabled: Boolean(reason),
-      label: `模板 #${node.id} · ${node.protocol || '-'} / ${node.network || '协议内置'} / TLS ${node.tls ?? '-'}${reason ? ` · 不可用：${reason}` : ''}`,
+      label: `${node.name} (#${node.id}) · ${node.protocol || '-'} / ${node.network || '协议内置'} / TLS ${node.tls ?? '-'}${reason ? ` · 不可用：${reason}` : ''}`,
     }
   })
 }
