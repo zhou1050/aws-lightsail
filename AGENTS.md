@@ -37,6 +37,53 @@ Xiaov2board 面板，并在节点被封锁或流量超限时自动自愈。
 | `http` | 域名已解析到该机 + 80 端口空闲 | HTTP-01 签发，自动续期 |
 | `dns` | 面板里配好 DNS provider 凭证 | DNS-01 签发，不占 80 端口，自动续期 |
 
+### v2node 七协议字段矩阵（以源码为准）
+
+下表区分“面板保存接口为兼容旧表而要求提交的字段”和“v2node agent 实际消费的字段”。
+面板 `/server/v2node/save` 会统一要求 `group_id`、`name`、`host`、`port`、`server_port`、
+`protocol`、`tls`、`network`、`disable_sni`、`zero_rtt_handshake`、`rate`；其中
+Hysteria2/TUIC 的 `network` 只是保存接口兼容占位，面板 UI 不展示，agent 也不读取，不能据此
+把它们误判成 TCP 协议。
+
+| 协议 | TLS | 实际传输 / `network_settings` | 必填或协议特有字段 | 明确不适用 |
+|---|---|---|---|---|
+| `shadowsocks` | 仅 `tls=0` | `network=tcp/http`；仅 HTTP 混淆读取 `network_settings` | `cipher` | `tls_settings`、`flow`、`encryption`、`udp_relay_mode`、`congestion_control`、`up_mbps/down_mbps`、`obfs`、`padding_scheme` |
+| `vmess` | `tls=0/1` | `tcp/ws/grpc/httpupgrade/xhttp`；非 TCP 传输需相应 `network_settings` | `network` | `cipher`、`flow`、`encryption`、TUIC/HY2/AnyTLS 特有字段 |
+| `vless` | `tls=0/1/2` | `tcp/ws/grpc/httpupgrade/xhttp`；非 TCP 传输需相应 `network_settings` | `network`；`flow` 仅 TCP/XTLS Vision；`encryption`/`encryption_settings` 仅 VLESS | `cipher`、TUIC/HY2/AnyTLS 特有字段 |
+| `trojan` | 面板强制 `tls=1` | `tcp/ws/grpc`；非 TCP 传输需相应 `network_settings` | `network` + 证书配置 | `cipher`、`flow`、`encryption`、TUIC/HY2/AnyTLS 特有字段 |
+| `tuic` | 面板强制 `tls=1` | 内置 QUIC，不读取 `network`/`network_settings` | `congestion_control`、`udp_relay_mode`；另支持 `zero_rtt_handshake`、`disable_sni` | `network`/`network_settings`（除保存接口占位）、`cipher`、`flow`、`encryption`、HY2/AnyTLS 特有字段 |
+| `hysteria2` | 面板强制 `tls=1` | 内置 Hysteria2/QUIC，不读取 `network`/`network_settings` | `up_mbps`、`down_mbps` 必须显式存在，`0` 表示使用 BBR；可选 `obfs`，设置后必须有 `obfs_password` | `network`/`network_settings`（除保存接口占位）、`cipher`、`flow`、`encryption`、`congestion_control`、`padding_scheme` |
+| `anytls` | 面板强制至少 `tls=1`，也支持 `tls=2` | `tcp/ws/grpc/httpupgrade/xhttp`；非 TCP 传输需相应 `network_settings` | `network`；可选 `padding_scheme` | `cipher`、`flow`、`encryption`、TUIC/HY2 特有字段 |
+
+证书与 REALITY 子字段：
+
+| 模式 | 必须/应当设置 | 不应残留 |
+|---|---|---|
+| `tls=1, cert_mode=self` | `cert_mode=self`；客户端配置由面板生成时必须有 `allow_insecure="1"`；`server_name` 可选 | REALITY 的 `dest`、`short_id`/`short_ids`、`xver`、公私钥等 |
+| `tls=1, cert_mode=http` | `server_name`，且 `host` 必须是已解析到实例的域名；80 端口空闲 | REALITY 字段、DNS provider 字段 |
+| `tls=1, cert_mode=dns` | `server_name`、`provider`、`dns_env`，且 `host` 必须是域名 | REALITY 字段 |
+| `tls=2`（REALITY） | 当前面板数据使用单数 `server_name`；另有 `dest`、`xver`、`short_id`，密钥由面板生成 | `cert_mode`/ACME provider 字段 |
+
+传输配置：`ws`/`httpupgrade` 至少需要 `path`，`grpc` 需要 `service_name`，`xhttp` 读取
+`path`/`host`/`mode`/`headers`，Shadowsocks 的 `http` 读取 HTTP 混淆配置；纯 `tcp` 通常无需
+`network_settings`。端口跳跃是客户端连接 `port` 范围与单个 `server_port` 的组合，范围必须覆盖
+服务端口，且机器上必须另配 UDP NAT 把跳跃端口转发到实际监听端口。
+
+**依据（固定到本次核对的上游提交）**：
+
+- Xiaov2board `99f8526eddb72a4e8f6cbccd58cc0656bb91fe88`：
+  `app/Http/Controllers/V1/Admin/Server/V2nodeController.php:13-54,218-233` 的 `save()` 校验、
+  协议 TLS 强制和 HY2/SS 默认值；`public/assets/admin/umi.js:104650-104780,106183-106590`
+  的 TLS 编辑器、节点表单显示条件与协议特有字段；
+  `app/Protocols/Singbox/Singbox.php:54-90,130-500` 的七协议客户端配置生成。
+- v2node `ad749f5220c800dc2dca65992d4b3f6864027855`：
+  `api/v2board/node.go:34-101,150-210` 的 `CommonNode`/`TlsSettings`；
+  `core/inbound.go:51-180,193-530` 的公共监听/TLS 与七协议 inbound 构造；
+  `node/cert.go:35-90` 的 `self/http/dns` 分支；`node/lego.go:70-91` 的 HTTP-01 80 端口和
+  DNS provider 处理；`node/task.go:35-52` 的证书续期范围。
+
+以后修改预设、自动部署或体检规则必须先回到这些源码核对，不能再按协议名称推断字段。
+
 ### 术语对照
 
 用户的习惯用词和代码/面板里的字段不完全一致，理解偏了会白做功：
@@ -53,14 +100,79 @@ Xiaov2board 面板，并在节点被封锁或流量超限时自动自愈。
 
 ---
 
-## 二、工作方式
+## 二、工作方式（标准化流程，必须遵守）
 
-1. **一次只做一个任务。** 任务描述里要求什么就做什么，**不要顺带实现其它阶段的功能**，
-   哪怕你觉得很简单、很相关。此前发生过一次交代一个任务、结果一口气做了三个的情况。
-2. **不要 push，不要合并到 main。** 工作分支是 `codex/performance-stability-regions`，
-   提交留在本地。
-3. 完成后按任务要求汇报：改动文件列表、测试结果、以及任务里点名要的验证结论。
-4. 不确定的事**先问再做**，尤其是涉及删除资源、改动既有行为、或本文件第三节列出的任何一条。
+以下每一条都对应一次真实发生过的问题，不是形式主义。
+
+### 开工前
+
+1. **完整读本文件**，尤其第三节「绝对不要做的事」和上面的协议字段矩阵。
+2. **先复述任务清单**：把本轮要做的事逐条编号列出来再动手。漏项几乎都是从「没列清单」
+   开始的——曾经一个四条的任务，第四条被静默跳过，直到人工核查才发现。
+3. 任务里若有「先确认再动手」的研究步骤（读源码、探测真实接口），**先做完并汇报结论**，
+   等确认后再写代码。
+
+### 开发中
+
+4. **只做清单里的条目，不多不少。** 不要顺带实现其它阶段的功能，哪怕你觉得简单、相关。
+   曾发生过交代一个任务、结果一口气做了三个的情况。
+5. **涉及外部系统（面板 / AWS / dnsmgr）的行为，以源码或真实调用为准，禁止推断。**
+   每条关于外部系统的断言都要能给出依据：源码文件与行号，或真实调用的输出。
+   **说不出依据的，标注为「未验证」，不要写成结论。** 协议字段靠推断已经造成过多次线上故障。
+6. **mock 不得掩盖外部系统的真实约束。** mock 掉面板的测试，其断言必须来自已验证的真实契约。
+   曾有一个测试断言「只提交指定字段」，把面板要求全字段必填这个事实反过来固化成了
+   「正确行为」，于是上百个测试全绿却挡不住线上 422。
+
+### 完成后（缺一不可，少一条就不算完成）
+
+7. `cd frontend && npm run build` 无 TypeScript 错误。
+8. 全量后端测试通过，**汇报具体数字**。
+9. **提交。** 按逻辑分成若干提交，不要一个巨型提交。**不允许留下未提交的改动**——
+   曾经积压到 21 个文件、1854 行横跨四轮工作，而线上跑的正是这些未提交的代码。
+10. **部署。** `docker compose build && docker compose up -d`，确认两个容器 Up、backend healthy。
+    **代码改了不部署等于没做**——前后端都是构建进镜像的，刷新浏览器看不到任何变化。
+11. **逐条对照任务清单自查**，在汇报里明确写出每一条是「已完成」还是「未做 + 原因」。
+    **不允许静默跳过任何一条。**
+12. 汇报必须包含任务点名要的验证输出（某个节点的实际检查结果、某个接口的真实返回等）。
+    拿不到就说明为什么拿不到，不要省略。
+
+### 汇报模板（照此填写，不要自由发挥）
+
+```
+任务清单自查
+  1. <任务第1条> —— 已完成 / 未做（原因：...）
+  2. <任务第2条> —— 已完成 / 未做（原因：...）
+  ...（任务里有几条就写几条，一条都不能省）
+
+改动文件
+  <逐个列出，每个一句话说明改了什么>
+
+提交
+  <hash> <说明>
+  ...
+  未提交改动：无 / <如有，说明为什么>
+
+测试与构建
+  后端全量：N/N 通过
+  前端 npm run build：通过 / 失败（原因）
+
+部署
+  docker compose ps 输出
+  健康检查返回
+
+任务点名要的验证输出
+  <原样贴出，拿不到就说明原因>
+
+外部系统断言的依据
+  <凡是关于面板/AWS/dnsmgr 行为的结论，列出源码位置或实测输出；没有断言则写「无」>
+```
+
+### 红线（触发任何一条，停下来问，不要自行决定）
+
+13. 需要删除或停止任何云服务器、数据库 volume、面板节点。
+14. 需要改动第三节列出的任何既定决策。
+15. 发现任务描述与代码现实冲突——**以代码为准，但先说明冲突，不要自行改写任务**。
+16. **不要 push，不要合并到 main。** 工作分支是 `codex/performance-stability-regions`。
 
 ---
 
