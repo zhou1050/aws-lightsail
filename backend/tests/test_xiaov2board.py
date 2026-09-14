@@ -7,6 +7,41 @@ import httpx
 from app.services import xiaov2board, xiaov2board_cache
 
 
+def _raw_reality_node(**overrides):
+    node = {
+        "id": 17,
+        "type": "v2node",
+        "group_id": [1],
+        "name": "Tokyo REALITY",
+        "host": "203.0.113.17",
+        "port": 443,
+        "server_port": 2443,
+        "protocol": "vless",
+        "tls": 2,
+        "network": "tcp",
+        "disable_sni": 0,
+        "zero_rtt_handshake": 0,
+        "rate": 1,
+        "show": 1,
+        "tls_settings": {
+            "dest": "old.example.com:443",
+            "server_name": "old.example.com",
+            "private_key": "panel-private-key",
+            "public_key": "panel-public-key",
+            "short_id": "11223344",
+            "fingerprint": "chrome",
+            "xver": 0,
+        },
+        "encryption_settings": {
+            "padding": "old",
+            "ech_key": "panel-ech-key",
+            "ech_config": "panel-ech-config",
+        },
+    }
+    node.update(overrides)
+    return node
+
+
 class Xiaov2boardTest(unittest.TestCase):
     def setUp(self):
         xiaov2board_cache.clear()
@@ -230,46 +265,141 @@ class Xiaov2boardTest(unittest.TestCase):
         runtime_config.return_value = xiaov2board.RuntimeConfig(
             True, "https://panel.example.com", "admin", "a@b.c", "pwd", True, "database"
         )
-        nodes.return_value = [
-            {
-                "id": 17,
-                "type": "v2node",
-                "group_id": [1],
-                "name": "旧名称",
-                "host": "203.0.113.17",
-                "port": 443,
-                "server_port": 2443,
-                "protocol": "vless",
-                "tls": 2,
-                "network": "tcp",
-                "disable_sni": 0,
-                "zero_rtt_handshake": 0,
-                "rate": 1,
-                "show": 1,
-                "tls_settings": {"dest": "old.example.com:443"},
-                "online": 3,
-                "available_status": 1,
-            }
-        ]
+        nodes.return_value = [{**_raw_reality_node(name="旧名称"), "online": 3, "available_status": 1}]
         client = MagicMock()
         client_cls.return_value.__enter__.return_value = client
         client.post.return_value.json.return_value = {"data": True}
 
-        result = xiaov2board.update_node(17, name="新名称", show=0)
+        result = xiaov2board.update_node(17, name="新名称", rate=1.5, show=0)
 
         payload = client.post.call_args.kwargs["json"]
         self.assertTrue(xiaov2board.V2NODE_REQUIRED_FIELDS.issubset(payload))
         self.assertEqual(payload["id"], 17)
         self.assertEqual(payload["name"], "新名称")
+        self.assertEqual(payload["rate"], 1.5)
         self.assertEqual(payload["show"], 0)
         self.assertEqual(payload["host"], "203.0.113.17")
         self.assertEqual(payload["port"], 443)
         self.assertEqual(payload["server_port"], 2443)
         self.assertEqual(payload["protocol"], "vless")
-        self.assertEqual(payload["tls_settings"], {"dest": "old.example.com:443"})
+        self.assertEqual(payload["tls_settings"]["private_key"], "panel-private-key")
+        self.assertEqual(payload["tls_settings"]["public_key"], "panel-public-key")
+        self.assertEqual(payload["tls_settings"]["short_id"], "11223344")
+        self.assertEqual(payload["tls_settings"]["fingerprint"], "chrome")
+        self.assertEqual(payload["encryption_settings"]["ech_key"], "panel-ech-key")
         self.assertNotIn("online", payload)
         self.assertNotIn("available_status", payload)
         self.assertTrue(result["updated"])
+
+    @patch("app.services.xiaov2board.runtime_config")
+    @patch("app.services.xiaov2board._auth", return_value="jwt")
+    @patch("app.services.xiaov2board._nodes")
+    @patch("app.services.xiaov2board.httpx.Client")
+    def test_reality_sni_update_preserves_panel_keys_and_unrelated_fields(
+        self, client_cls, nodes, _auth, runtime_config
+    ):
+        # Panel source: V2nodeController.php save() generates a new keypair when
+        # tls=2 and private_key is absent, so an update must echo raw panel keys.
+        runtime_config.return_value = xiaov2board.RuntimeConfig(
+            True, "https://panel.example.com", "admin", "a@b.c", "pwd", True, "database"
+        )
+        nodes.return_value = [_raw_reality_node()]
+        client = MagicMock()
+        client_cls.return_value.__enter__.return_value = client
+        client.post.return_value.json.return_value = {"data": True}
+
+        xiaov2board.update_node(
+            17,
+            tls_settings={
+                "dest": "new.example.com:443",
+                "server_name": "new.example.com",
+            },
+            encryption_settings={"padding": "new"},
+        )
+
+        tls = client.post.call_args.kwargs["json"]["tls_settings"]
+        self.assertEqual(tls["dest"], "new.example.com:443")
+        self.assertEqual(tls["server_name"], "new.example.com")
+        self.assertEqual(tls["private_key"], "panel-private-key")
+        self.assertEqual(tls["public_key"], "panel-public-key")
+        self.assertEqual(tls["short_id"], "11223344")
+        self.assertEqual(tls["fingerprint"], "chrome")
+        self.assertEqual(tls["xver"], 0)
+        encryption = client.post.call_args.kwargs["json"]["encryption_settings"]
+        self.assertEqual(encryption["padding"], "new")
+        self.assertEqual(encryption["ech_key"], "panel-ech-key")
+        self.assertEqual(encryption["ech_config"], "panel-ech-config")
+
+    @patch("app.services.xiaov2board.runtime_config")
+    @patch("app.services.xiaov2board._auth", return_value="jwt")
+    @patch("app.services.xiaov2board._nodes")
+    @patch("app.services.xiaov2board.httpx.Client")
+    def test_switch_from_tls1_to_reality_submits_no_keys(
+        self, client_cls, nodes, _auth, runtime_config
+    ):
+        runtime_config.return_value = xiaov2board.RuntimeConfig(
+            True, "https://panel.example.com", "admin", "a@b.c", "pwd", True, "database"
+        )
+        nodes.return_value = [_raw_reality_node(
+            protocol="hysteria2", tls=1,
+            tls_settings={"cert_mode": "self", "allow_insecure": "1"},
+        )]
+        client = MagicMock()
+        client_cls.return_value.__enter__.return_value = client
+        client.post.return_value.json.return_value = {"data": True}
+
+        xiaov2board.update_node(
+            17, protocol="vless", tls=2,
+            tls_settings={
+                "dest": "new.example.com:443",
+                "server_name": "new.example.com",
+                "private_key": "caller-must-not-supply-this",
+            },
+        )
+
+        tls = client.post.call_args.kwargs["json"]["tls_settings"]
+        self.assertEqual(tls, {
+            "dest": "new.example.com:443", "server_name": "new.example.com"
+        })
+        encryption = client.post.call_args.kwargs["json"]["encryption_settings"]
+        self.assertNotIn("ech_key", encryption)
+        self.assertNotIn("ech_config", encryption)
+
+    @patch("app.services.xiaov2board.runtime_config")
+    @patch("app.services.xiaov2board._auth", return_value="jwt")
+    @patch("app.services.xiaov2board._nodes")
+    @patch("app.services.xiaov2board.httpx.Client")
+    def test_switch_from_reality_to_tls1_removes_all_reality_fields(
+        self, client_cls, nodes, _auth, runtime_config
+    ):
+        runtime_config.return_value = xiaov2board.RuntimeConfig(
+            True, "https://panel.example.com", "admin", "a@b.c", "pwd", True, "database"
+        )
+        nodes.return_value = [_raw_reality_node()]
+        client = MagicMock()
+        client_cls.return_value.__enter__.return_value = client
+        client.post.return_value.json.return_value = {"data": True}
+
+        xiaov2board.update_node(
+            17, protocol="anytls", tls=1,
+            tls_settings={
+                "cert_mode": "self", "allow_insecure": "1",
+                "server_name": "tls.example.com",
+            },
+        )
+
+        tls = client.post.call_args.kwargs["json"]["tls_settings"]
+        self.assertEqual(tls, {
+            "cert_mode": "self", "allow_insecure": "1",
+            "server_name": "tls.example.com",
+        })
+        for field in (
+            "dest", "private_key", "public_key", "short_id", "fingerprint", "xver"
+        ):
+            self.assertNotIn(field, tls)
+        encryption = client.post.call_args.kwargs["json"]["encryption_settings"]
+        self.assertNotIn("ech_key", encryption)
+        self.assertNotIn("ech_config", encryption)
 
     @patch("app.services.xiaov2board.runtime_config")
     @patch("app.services.xiaov2board._auth", return_value="jwt")
@@ -337,8 +467,13 @@ class Xiaov2boardTest(unittest.TestCase):
                 "dest": "example.com:443",
                 "serverNames": ["example.com"],
                 "private_key": "panel-owned",
+                "public_key": "panel-owned-public",
             },
             "network_settings": {"mode": "auto"},
+            "encryption_settings": {
+                "padding": "enabled",
+                "ech_key": "panel-owned-ech",
+            },
             "tags": ["template", "reality"],
             "show": 0,
         }
@@ -367,7 +502,11 @@ class Xiaov2boardTest(unittest.TestCase):
         self.assertEqual(payload["tags"], ["reality"])
         self.assertEqual(payload["show"], 0)
         self.assertNotIn("id", payload)
+        # New nodes intentionally omit panel-generated keys. Per the panel's
+        # V2nodeController.php save(), tls=2 without private_key creates a new pair.
         self.assertNotIn("private_key", payload["tls_settings"])
+        self.assertNotIn("public_key", payload["tls_settings"])
+        self.assertNotIn("ech_key", payload["encryption_settings"])
 
     def test_reality_direct_auto_deploy_validation_accepts_three_profiles(self):
         base = {

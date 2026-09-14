@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import re
+from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any, Callable, TypeVar
 
@@ -75,6 +76,21 @@ V2NODE_OPTIONAL_FIELDS = frozenset(
 V2NODE_FIELDS = V2NODE_REQUIRED_FIELDS | V2NODE_OPTIONAL_FIELDS
 _GENERATED_KEY_NAMES = frozenset(
     {"privatekey", "publickey", "echkey", "echconfig", "keypair"}
+)
+_REALITY_ONLY_TLS_FIELD_NAMES = frozenset(
+    {
+        "dest",
+        "serverport",
+        "shortid",
+        "shortids",
+        "xver",
+        "fingerprint",
+        "mldsa65seed",
+        "mldsa65verify",
+    }
+)
+_CERTIFICATE_ONLY_TLS_FIELD_NAMES = frozenset(
+    {"certmode", "allowinsecure", "provider", "dnsenv", "certfile", "keyfile"}
 )
 
 
@@ -320,6 +336,41 @@ def _without_generated_keys(value: Any) -> Any:
     if isinstance(value, list):
         return [_without_generated_keys(item) for item in value]
     return value
+
+
+def _normalized_field_name(value: Any) -> str:
+    return "".join(char for char in str(value).lower() if char.isalnum())
+
+
+def _merge_settings_preserving_generated(
+    original: dict[str, Any] | None,
+    changes: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Deep-merge editable settings while keeping panel-owned keys byte-for-byte."""
+    result = deepcopy(original) if isinstance(original, dict) else {}
+    for key, value in (changes or {}).items():
+        if _normalized_field_name(key) in _GENERATED_KEY_NAMES:
+            # The panel's save() regenerates REALITY keys when private_key is
+            # absent. Updates may only echo the raw value read from the panel.
+            continue
+        if isinstance(value, dict) and isinstance(result.get(key), dict):
+            result[key] = _merge_settings_preserving_generated(result[key], value)
+        else:
+            result[key] = deepcopy(value)
+    return result
+
+
+def _without_named_fields(
+    value: dict[str, Any] | None, names: frozenset[str]
+) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        return {}
+    return {
+        key: deepcopy(item)
+        for key, item in value.items()
+        if _normalized_field_name(key) not in names
+        and _normalized_field_name(key) not in _GENERATED_KEY_NAMES
+    }
 
 
 def _public_node(item: dict[str, Any]) -> dict[str, Any]:
@@ -1758,7 +1809,42 @@ def update_node(node_id: int, **fields: Any) -> dict[str, Any]:
                 "内部保护：server_port 必须与面板读回的原值一致"
             )
         payload = _editable_payload(node, node_id)
+        original_tls = int(node.get("tls") or 0)
+        final_tls = int(updates.get("tls", original_tls) or 0)
+        incoming_tls = updates.pop("tls_settings", None)
+        incoming_encryption = updates.pop("encryption_settings", None)
         payload.update(updates)
+        if original_tls == 2 and final_tls == 2:
+            if incoming_tls is not None:
+                payload["tls_settings"] = _merge_settings_preserving_generated(
+                    node.get("tls_settings"), incoming_tls
+                )
+        elif original_tls != 2 and final_tls == 2:
+            # Entering REALITY: do not carry certificate-mode settings or accept
+            # caller-supplied keys. The panel must generate keys for this node.
+            payload["tls_settings"] = _without_named_fields(
+                incoming_tls, _CERTIFICATE_ONLY_TLS_FIELD_NAMES
+            )
+        elif original_tls == 2 and final_tls != 2:
+            # Leaving REALITY: never leak its authentication/handshake fields
+            # into a real-certificate or plaintext configuration.
+            payload["tls_settings"] = _without_named_fields(
+                incoming_tls, _REALITY_ONLY_TLS_FIELD_NAMES
+            )
+        elif incoming_tls is not None:
+            payload["tls_settings"] = _merge_settings_preserving_generated(
+                node.get("tls_settings"), incoming_tls
+            )
+        if original_tls != final_tls:
+            payload["encryption_settings"] = _without_generated_keys(
+                _merge_settings_preserving_generated(
+                    node.get("encryption_settings"), incoming_encryption
+                )
+            )
+        elif incoming_encryption is not None:
+            payload["encryption_settings"] = _merge_settings_preserving_generated(
+                node.get("encryption_settings"), incoming_encryption
+            )
         missing = sorted(
             field for field in V2NODE_REQUIRED_FIELDS if payload.get(field) is None
         )
