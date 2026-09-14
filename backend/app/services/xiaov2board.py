@@ -993,13 +993,14 @@ def _protocol_config_issues(node: dict[str, Any]) -> list[dict[str, str]]:
             )
         )
 
-    if node.get("listen_ip") == "127.0.0.1" and not _is_configured_value(trusted):
+    if node.get("listen_ip") == "127.0.0.1" and protocol in {"hysteria2", "tuic"}:
         issues.append(
             _config_issue(
-                "loopback_without_reverse_proxy",
+                "quic_loopback_listener",
                 "listen_ip",
-                "节点只监听 127.0.0.1，但配置中没有反代接入标记，公网客户端无法直连。",
-                "直连节点请把 listen_ip 改为 0.0.0.0；确有 Nginx 等反代时，请完成反代并配置 trusted_x_forwarded_for。",
+                f"{protocol} 使用 QUIC，却只监听 127.0.0.1，公网客户端无法连接；HTTP Nginx 掩护档不适用于该协议。",
+                "请把 listen_ip 改为 0.0.0.0，并确认对应 UDP 端口已放行。",
+                severity="error",
             )
         )
 

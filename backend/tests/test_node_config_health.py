@@ -159,11 +159,27 @@ class NodeProtocolMatrixTest(unittest.TestCase):
             _codes(_node("vless", trusted_x_forwarded_for=["X-V2Node-Proxy"])),
         )
 
-    def test_loopback_listener_without_reverse_proxy_is_unreachable(self):
-        self.assertIn(
-            "loopback_without_reverse_proxy",
-            _codes(_node("vless", listen_ip="127.0.0.1")),
-        )
+    def test_quic_loopback_listener_is_error_even_with_proxy_marker(self):
+        for protocol in ("hysteria2", "tuic"):
+            for trusted in (None, ["X-V2Node-Proxy"]):
+                with self.subTest(protocol=protocol, trusted=trusted):
+                    node = _node(protocol, listen_ip="127.0.0.1",
+                                 network_settings={"trusted_x_forwarded_for": trusted})
+                    before = copy.deepcopy(node)
+                    issues = xiaov2board.inspect_v2node_config(node)["issues"]
+                    errors = [issue for issue in issues if issue["field"] == "listen_ip"]
+                    self.assertEqual(len(errors), 1)
+                    self.assertEqual(errors[0]["severity"], "error")
+                    self.assertIn("0.0.0.0", errors[0]["fix"])
+                    self.assertEqual(node, before)
+
+    def test_tcp_loopback_listener_keeps_cover_profile_without_false_alarm(self):
+        for protocol in ("vless", "anytls"):
+            with self.subTest(protocol=protocol):
+                issues = xiaov2board.inspect_v2node_config(
+                    _node(protocol, listen_ip="127.0.0.1")
+                )["issues"]
+                self.assertFalse(any(issue["field"] == "listen_ip" for issue in issues))
 
         nginx_node = _node(
             "vless",
