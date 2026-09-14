@@ -77,10 +77,11 @@ function blueprintLabel(b: Blueprint): string {
 function autoDeployBlockReason(node?: PanelNode): string | null {
   if (!node) return '请先选择一个 v2node 节点或节点模板。'
   if (node.type !== 'v2node') return '自动部署只支持现有 v2node 节点或 v2node 模板。'
-  if (node.protocol !== 'vless') return '自动部署只支持 protocol=vless 的节点。'
-  if (node.listen_ip === '127.0.0.1' || Number(node.tls) === 1) {
+  const protocol = String(node.protocol || '').trim().toLowerCase()
+  if (protocol === 'ssr') return 'ssr 不在 v2node 协议表内，不支持自动部署。'
+  if (node.listen_ip === '127.0.0.1') {
+    if (protocol !== 'vless') return 'Nginx 掩护模板必须设置 protocol=vless。'
     if (Number(node.tls) !== 1) return 'Nginx 掩护模板必须设置 tls=1（真实证书）。'
-    if (node.listen_ip !== '127.0.0.1') return 'Nginx 掩护模板必须设置 listen_ip=127.0.0.1。'
     if (Number(node.port) !== 443 || Number(node.server_port) !== 443) {
       return 'Nginx 掩护模板的 port 和 server_port 都必须是 443。'
     }
@@ -107,40 +108,65 @@ function autoDeployBlockReason(node?: PanelNode): string | null {
     }
     return null
   }
-  if (Number(node.tls) !== 2) {
-    return 'REALITY 直连模板必须设置 tls=2。'
+  if (Number(node.tls) === 2) {
+    if (protocol !== 'vless') return '自动部署只支持 protocol=vless 的 REALITY 模板。'
+    if (node.listen_ip !== '0.0.0.0') {
+      return 'REALITY 直连模板必须设置 listen_ip=0.0.0.0。'
+    }
+    if (Number(node.port) !== 443 || Number(node.server_port) !== 443) {
+      return '模板的客户端 port 和后端 server_port 都必须是 443。'
+    }
+    const flow = String(node.flow || '').trim()
+    if (node.network === 'xhttp') {
+      if (flow) return 'XHTTP+REALITY 模板不能设置 flow。'
+      const mode = node.network_settings?.mode
+      if (mode !== 'auto' && mode !== 'packet-up') {
+        return 'XHTTP 模板的 network_settings.mode 必须是 auto 或 packet-up。'
+      }
+      return null
+    }
+    if (node.network === 'tcp') {
+      if (flow !== 'xtls-rprx-vision') {
+        return 'TCP+REALITY 模板必须设置 flow=xtls-rprx-vision。'
+      }
+      const header = node.network_settings?.header
+      if (
+        !header
+        || typeof header !== 'object'
+        || Array.isArray(header)
+        || (header as Record<string, unknown>).type !== 'none'
+      ) {
+        return 'TCP+REALITY+Vision 模板必须设置 network_settings.header.type=none。'
+      }
+      return null
+    }
+    return '自动部署只支持 XHTTP 或 TCP+Vision 的 REALITY 直连模板。'
+  }
+
+  const supportedProtocols = [
+    'shadowsocks', 'vmess', 'vless', 'trojan', 'tuic', 'hysteria2', 'anytls',
+  ]
+  if (!supportedProtocols.includes(protocol)) {
+    return '通用直连自动部署只支持 shadowsocks、vmess、vless、trojan、tuic、hysteria2、anytls。'
   }
   if (node.listen_ip !== '0.0.0.0') {
-    return 'REALITY 直连模板必须设置 listen_ip=0.0.0.0。'
+    return '通用直连模板必须设置 listen_ip=0.0.0.0。'
   }
-  if (Number(node.port) !== 443 || Number(node.server_port) !== 443) {
-    return '模板的客户端 port 和后端 server_port 都必须是 443。'
+  const listenPort = Number(node.server_port)
+  if (!Number.isInteger(listenPort) || listenPort < 1 || listenPort > 65535) {
+    return '通用直连模板的 server_port 必须在 1-65535 之间。'
   }
-  const flow = String(node.flow || '').trim()
-  if (node.network === 'xhttp') {
-    if (flow) return 'XHTTP+REALITY 模板不能设置 flow。'
-    const mode = node.network_settings?.mode
-    if (mode !== 'auto' && mode !== 'packet-up') {
-      return 'XHTTP 模板的 network_settings.mode 必须是 auto 或 packet-up。'
+  if (node.tls !== 0 && node.tls !== 1) return '通用直连模板的 tls 必须是 0 或 1。'
+  const tls = node.tls
+  const requiresCert = ['hysteria2', 'tuic', 'anytls'].includes(protocol)
+    || (tls === 1 && ['vmess', 'vless', 'trojan'].includes(protocol))
+  if (requiresCert) {
+    const certMode = String(node.tls_settings?.cert_mode || '').trim().toLowerCase()
+    if (!['self', 'http', 'dns'].includes(certMode)) {
+      return `${protocol} 通用直连模板的 tls_settings.cert_mode 必须是 self、http 或 dns。`
     }
-    return null
   }
-  if (node.network === 'tcp') {
-    if (flow !== 'xtls-rprx-vision') {
-      return 'TCP+REALITY 模板必须设置 flow=xtls-rprx-vision。'
-    }
-    const header = node.network_settings?.header
-    if (
-      !header
-      || typeof header !== 'object'
-      || Array.isArray(header)
-      || (header as Record<string, unknown>).type !== 'none'
-    ) {
-      return 'TCP+REALITY+Vision 模板必须设置 network_settings.header.type=none。'
-    }
-    return null
-  }
-  return '自动部署只支持 XHTTP 或 TCP+Vision 的 REALITY 直连模板。'
+  return null
 }
 
 export default function CreateInstancePage() {

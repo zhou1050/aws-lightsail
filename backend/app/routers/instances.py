@@ -158,6 +158,8 @@ async def _prepare_auto_deploy_plan(
         "xhttp_path": profile.get("xhttp_path"),
         "cert_file": profile.get("cert_file"),
         "key_file": profile.get("key_file"),
+        "listen_port": int(profile.get("listen_port") or 443),
+        "transport": str(profile.get("transport") or "tcp"),
     }
     # Validate platform, script mode and the 16KB userData limit before mutation.
     await asyncio.to_thread(

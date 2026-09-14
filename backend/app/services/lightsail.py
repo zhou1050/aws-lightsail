@@ -44,6 +44,8 @@ class V2NodeDeployConfig:
     xhttp_path: str | None = None
     cert_file: str | None = None
     key_file: str | None = None
+    listen_port: int = 443
+    transport: str = "tcp"
 
 
 def make_client(access_key_id: str, secret_access_key: str, region: str = "us-east-1"):
@@ -666,17 +668,65 @@ def _v2node_agent_user_data(config: V2NodeDeployConfig) -> str:
     api_key = shlex.quote(config.api_key)
     listen_host = "127.0.0.1" if config.profile == "nginx-cover" else "0.0.0.0"
     cert_mode = config.cert_mode or ""
+    if config.profile == "direct-generic":
+        listen_port = int(config.listen_port)
+        transport = config.transport
+        if not 1 <= listen_port <= 65535 or transport not in {"tcp", "udp"}:
+            raise LightsailError(
+                "v2node 通用直连部署参数无效", code="InvalidUserData"
+            )
+        listener_variables = (
+            f"V2NODE_LISTEN_PORT={listen_port}\n"
+            f"V2NODE_TRANSPORT={transport}\n"
+        )
+        http_precheck_condition = '[ "$V2NODE_BOOT_CERT_MODE" = http ]'
+        socket_check = "ss -H -lun" if transport == "udp" else "ss -H -ltn"
+        health_check = (
+            "  attempt=0\n"
+            "  while [ \"$attempt\" -lt 60 ]; do\n"
+            "    if systemctl is-active --quiet v2node 2>/dev/null "
+            f"&& {socket_check} 2>/dev/null | awk '{{print $4}}' | grep -Fqx "
+            "\"$V2NODE_LISTEN_HOST:$V2NODE_LISTEN_PORT\"; then\n"
+            "      echo \"[$(date -Is)] v2node is listening on $V2NODE_LISTEN_HOST:$V2NODE_LISTEN_PORT ($V2NODE_TRANSPORT)\"\n"
+            "      return 0\n"
+            "    fi\n"
+            "    attempt=$((attempt + 1))\n"
+            "    sleep 2\n"
+            "  done\n"
+            "  echo \"[$(date -Is)] timed out waiting for v2node on $V2NODE_LISTEN_HOST:$V2NODE_LISTEN_PORT ($V2NODE_TRANSPORT)\"\n"
+        )
+    else:
+        listener_variables = ""
+        http_precheck_condition = (
+            '[ "$V2NODE_DEPLOY_PROFILE" = nginx-cover ] '
+            '&& [ "$V2NODE_BOOT_CERT_MODE" = http ]'
+        )
+        health_check = (
+            "  attempt=0\n"
+            "  while [ \"$attempt\" -lt 60 ]; do\n"
+            "    if systemctl is-active --quiet v2node 2>/dev/null "
+            "&& ss -H -ltn 2>/dev/null | awk '{print $4}' | grep -Fqx "
+            "\"$V2NODE_LISTEN_HOST:443\"; then\n"
+            "      echo \"[$(date -Is)] v2node is listening on $V2NODE_LISTEN_HOST:443\"\n"
+            "      return 0\n"
+            "    fi\n"
+            "    attempt=$((attempt + 1))\n"
+            "    sleep 2\n"
+            "  done\n"
+            "  echo \"[$(date -Is)] timed out waiting for v2node on $V2NODE_LISTEN_HOST:443\"\n"
+        )
     return (
         "\n# unattended v2node agent deployment\n"
         f"V2NODE_API_HOST={api_host}\n"
         f"V2NODE_NODE_ID={int(config.node_id)}\n"
         f"V2NODE_API_KEY={api_key}\n"
         f"V2NODE_LISTEN_HOST={listen_host}\n"
+        f"{listener_variables}"
         f"V2NODE_DEPLOY_PROFILE={shlex.quote(config.profile)}\n"
         f"V2NODE_BOOT_CERT_MODE={shlex.quote(cert_mode)}\n"
         "V2NODE_DEPLOY_LOG=/var/log/lightsail-v2node-deploy.log\n"
         "deploy_v2node_agent() {\n"
-        "  if [ \"$V2NODE_DEPLOY_PROFILE\" = nginx-cover ] && [ \"$V2NODE_BOOT_CERT_MODE\" = http ]; then\n"
+        f"  if {http_precheck_condition}; then\n"
         "    if awk '$4==\"0A\" && $2 ~ /:0050$/ {found=1} END {exit !found}' /proc/net/tcp /proc/net/tcp6 2>/dev/null; then\n"
         "      echo \"[$(date -Is)] HTTP-01 requires free port 80 before v2node installation\"\n"
         "      return 1\n"
@@ -697,18 +747,7 @@ def _v2node_agent_user_data(config: V2NodeDeployConfig) -> str:
         "    echo \"[$(date -Is)] v2node installer failed\"\n"
         "    return 1\n"
         "  fi\n"
-        "  attempt=0\n"
-        "  while [ \"$attempt\" -lt 60 ]; do\n"
-        "    if systemctl is-active --quiet v2node 2>/dev/null "
-        "&& ss -H -ltn 2>/dev/null | awk '{print $4}' | grep -Fqx "
-        "\"$V2NODE_LISTEN_HOST:443\"; then\n"
-        "      echo \"[$(date -Is)] v2node is listening on $V2NODE_LISTEN_HOST:443\"\n"
-        "      return 0\n"
-        "    fi\n"
-        "    attempt=$((attempt + 1))\n"
-        "    sleep 2\n"
-        "  done\n"
-        "  echo \"[$(date -Is)] timed out waiting for v2node on $V2NODE_LISTEN_HOST:443\"\n"
+        f"{health_check}"
         "  systemctl status v2node --no-pager 2>/dev/null || true\n"
         "  return 1\n"
         "}\n"

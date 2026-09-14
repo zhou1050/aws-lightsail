@@ -626,17 +626,75 @@ def validate_nginx_cover_auto_deploy_template(node: dict[str, Any]) -> dict[str,
     }
 
 
+def validate_generic_direct_auto_deploy_template(
+    node: dict[str, Any],
+) -> dict[str, Any]:
+    """Validate a direct v2node profile whose listener is managed by the panel."""
+    protocol = str(node.get("protocol") or "").strip().lower()
+    if protocol == "ssr":
+        raise Xiaov2boardError(
+            "ssr 不在 v2node 协议表内，不支持自动部署"
+        )
+    if protocol not in V2NODE_PROTOCOLS:
+        raise Xiaov2boardError(
+            "通用直连自动部署只支持 shadowsocks、vmess、vless、trojan、"
+            "tuic、hysteria2、anytls"
+        )
+    if node.get("listen_ip") != "0.0.0.0":
+        raise Xiaov2boardError("通用直连模板必须设置 listen_ip=0.0.0.0")
+
+    try:
+        listen_port = int(node.get("server_port"))
+    except (TypeError, ValueError) as exc:
+        raise Xiaov2boardError(
+            "通用直连模板缺少有效的后端监听端口 server_port"
+        ) from exc
+    if not 1 <= listen_port <= 65535:
+        raise Xiaov2boardError(
+            "通用直连模板的后端监听端口 server_port 必须在 1-65535 之间"
+        )
+
+    tls = node.get("tls")
+    if tls not in {0, "0", 1, "1"}:
+        raise Xiaov2boardError("通用直连模板的 tls 必须是 0 或 1")
+    requires_cert = protocol in {"hysteria2", "tuic", "anytls"} or (
+        tls in {1, "1"} and protocol in {"vmess", "vless", "trojan"}
+    )
+    cert_mode: str | None = None
+    if requires_cert:
+        tls_settings = node.get("tls_settings")
+        if not isinstance(tls_settings, dict):
+            raise Xiaov2boardError(
+                f"{protocol} 通用直连模板需要 tls_settings.cert_mode"
+            )
+        cert_mode = str(tls_settings.get("cert_mode") or "").strip().lower()
+        if cert_mode not in {"self", "http", "dns"}:
+            raise Xiaov2boardError(
+                f"{protocol} 通用直连模板的 tls_settings.cert_mode "
+                "必须是 self、http 或 dns"
+            )
+
+    return {
+        "profile": "direct-generic",
+        "listen_port": listen_port,
+        "transport": "udp" if protocol in {"hysteria2", "tuic"} else "tcp",
+        "cert_mode": cert_mode,
+    }
+
+
 def validate_auto_deploy_template(node: dict[str, Any]) -> dict[str, Any]:
     """Validate any supported unattended profile and return deployment metadata."""
-    if node.get("listen_ip") == "127.0.0.1" or node.get("tls") in {1, "1"}:
+    if node.get("listen_ip") == "127.0.0.1":
         return validate_nginx_cover_auto_deploy_template(node)
-    return {
-        "profile": validate_reality_direct_auto_deploy_template(node),
-        "cert_mode": None,
-        "xhttp_path": None,
-        "cert_file": None,
-        "key_file": None,
-    }
+    if node.get("tls") in {2, "2"}:
+        return {
+            "profile": validate_reality_direct_auto_deploy_template(node),
+            "cert_mode": None,
+            "xhttp_path": None,
+            "cert_file": None,
+            "key_file": None,
+        }
+    return validate_generic_direct_auto_deploy_template(node)
 
 
 def _checked_template(nodes: list[dict[str, Any]], template_id: int) -> dict[str, Any]:
