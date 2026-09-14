@@ -100,6 +100,11 @@ Xiaov2board 面板，并在节点被封锁或流量超限时自动自愈。
   事后无法定位。正确做法见 `create_node_from_template`：读模板字段、去掉 id、覆盖
   name/host/port、剥掉 `template` 标签，然后走 `create_node`。
 
+- **REALITY 的伪装字段在 `tls_settings` 里，注意是单数 `server_name`。** 已对四个真实
+  REALITY 节点验证：面板实际使用 `tls_settings.dest` 和 `tls_settings.server_name`，
+  **没有任何节点返回复数的 `server_names`**（v2node 源码虽然两者都兼容，但当前面板数据用单数）。
+  写入时必须用 `**tls_settings` 展开保留其余字段，否则会抹掉 REALITY 密钥等配置。
+
 - **一台实例只绑一个节点。** `InstanceSetting.xiaov2board_node_id` / `xiaov2board_node_type`
   是单值字段，这是确认过的真实用法，不要重构成一对多。
 
