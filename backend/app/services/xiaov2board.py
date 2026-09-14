@@ -428,6 +428,18 @@ def get_node_status_from_nodes(
     }
 
 
+def get_node_protocol_from_nodes(
+    nodes: list[dict[str, Any]], node_type: str, node_id: int
+) -> str | None:
+    """Read one bound v2node protocol from an already fetched panel snapshot."""
+    node = _node_by_id(nodes, node_type, node_id)
+    if node is None:
+        raise Xiaov2boardError(f"找不到 Xiaov2board 节点 {node_type}#{node_id}")
+    if node.get("type") != "v2node":
+        return None
+    return str(node.get("protocol") or "").strip().lower() or None
+
+
 def _port_value_like(original: Any, port: int | str) -> int | str:
     if "-" in str(port):
         return str(port)

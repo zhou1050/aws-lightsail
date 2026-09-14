@@ -22,6 +22,7 @@ from app.services.traffic import get_credential_keys
 
 logger = logging.getLogger(__name__)
 _job_lock = Lock()
+_UDP_PANEL_ONLY_PROTOCOLS = frozenset({"hysteria2", "tuic"})
 
 
 def probe_tcp(host: str, port: int, timeout: float | None = None) -> dict:
@@ -448,6 +449,56 @@ def _check_one_impl(
         setting.monitor_status = "error"
         setting.monitor_message = "实例没有公网 IP"
         return
+
+    if setting.xiaov2board_node_id and setting.xiaov2board_node_type:
+        try:
+            node_protocol = xiaov2board.get_node_protocol_from_nodes(
+                panel_nodes,
+                setting.xiaov2board_node_type,
+                setting.xiaov2board_node_id,
+            )
+        except Exception:  # noqa: BLE001
+            node_protocol = None
+        if node_protocol in _UDP_PANEL_ONLY_PROTOCOLS:
+            try:
+                node_status = xiaov2board.get_node_status_from_nodes(
+                    panel_nodes,
+                    setting.xiaov2board_node_type,
+                    setting.xiaov2board_node_id,
+                )
+            except Exception as exc:  # noqa: BLE001
+                setting.monitor_status = "panel_unknown"
+                setting.monitor_failures = 0
+                setting.monitor_message = (
+                    f"UDP 协议无法 TCP 探测，仅依据面板心跳；读取心跳失败: {exc}"
+                )
+                return
+            setting.monitor_failures = 0
+            if node_status["online"]:
+                setting.monitor_status = "panel_only"
+                setting.monitor_message = (
+                    "UDP 协议无法 TCP 探测，仅依据面板心跳；节点心跳在线"
+                )
+                return
+            setting.monitor_status = "panel_down"
+            setting.monitor_message = (
+                "UDP 协议无法 TCP 探测，仅依据面板心跳；节点心跳离线，"
+                "只告警，不切换入口或更换 IP"
+            )
+            if previous_status != "panel_down":
+                notifications.send_notification(
+                    "node_down",
+                    "Xiaov2board UDP 节点心跳离线",
+                    f"{setting.region}/{setting.instance_name}: {setting.monitor_message}",
+                    {
+                        "region": setting.region,
+                        "name": setting.instance_name,
+                        "node_type": setting.xiaov2board_node_type,
+                        "node_id": setting.xiaov2board_node_id,
+                        "protocol": node_protocol,
+                    },
+                )
+            return
 
     active_entry = None
     if getattr(setting, "active_entry_id", None):

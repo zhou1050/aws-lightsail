@@ -34,6 +34,7 @@ import dayjs from 'dayjs'
 import { formatRegion } from '../utils/regions'
 import { useAuth } from '../auth/AuthContext'
 import { actionMeta, statusMeta } from '../utils/operationLogs'
+import { monitorStatusMeta } from '../utils/status'
 
 interface Xiaov2boardNode {
   id: number
@@ -41,6 +42,7 @@ interface Xiaov2boardNode {
   name?: string
   host?: string
   port?: number | string | null
+  protocol?: string | null
   available_status?: number
   last_check_at?: number | string | null
   upload_bytes?: number
@@ -69,8 +71,19 @@ export default function InstanceDetailPage() {
   const [rootPassword, setRootPassword] = useState<string | null | undefined>(undefined)
   const [loadingPassword, setLoadingPassword] = useState(false)
   const [recentOperations, setRecentOperations] = useState<OperationLog[]>([])
+  const selectedMonitorBinding = Form.useWatch('node_binding', monitorForm)
 
   const params = credentialId ? { credential_id: credentialId } : {}
+  const selectedMonitorNode = panelNodes.find(
+    (node) => `${node.type}:${node.id}` === selectedMonitorBinding,
+  )
+  const udpMonitorNode = ['hysteria2', 'tuic'].includes(
+    String(selectedMonitorNode?.protocol || '').trim().toLowerCase(),
+  )
+
+  useEffect(() => {
+    if (udpMonitorNode) monitorForm.setFieldValue('auto_change_ip', false)
+  }, [monitorForm, udpMonitorNode])
 
   const loadRecentOperations = async () => {
     try {
@@ -293,6 +306,10 @@ export default function InstanceDetailPage() {
       ? trafficDifferenceGb / Math.max(awsTrafficGb, panelTrafficGb)
       : 0
   const trafficDiverged = Boolean(boundNode) && trafficDifferenceGb >= 1 && trafficDifferenceRatio >= 0.3
+  const monitorMeta = monitorStatusMeta[inst.monitor_status || 'disabled'] || {
+    label: inst.monitor_status || '未知',
+    color: 'default',
+  }
 
   return (
     <Space direction="vertical" size="large" style={{ width: '100%' }}>
@@ -321,7 +338,7 @@ export default function InstanceDetailPage() {
             <Typography.Text type="secondary">公网 IP：{inst.public_ip || '-'}</Typography.Text>
           </Col>
           <Col xs={24} sm={12} lg={6}>
-            <Statistic title="TCP 探测" value={inst.monitor_status || 'disabled'} />
+            <Statistic title="连通性监控" value={monitorMeta.label} />
             <Typography.Text type="secondary">
               {inst.monitor_enabled ? `端口 ${inst.monitor_port} · 失败 ${inst.monitor_failures || 0} 次` : '未开启'}
             </Typography.Text>
@@ -519,19 +536,7 @@ export default function InstanceDetailPage() {
       <Card
         title="连通性监控与自动换 IP"
         extra={
-          <Tag
-            color={
-              inst.monitor_status === 'healthy'
-                ? 'green'
-                : inst.monitor_status === 'blocked' || inst.monitor_status === 'error'
-                  ? 'red'
-                  : inst.monitor_status === 'suspect'
-                    ? 'orange'
-                    : 'default'
-            }
-          >
-            {inst.monitor_status || 'disabled'}
-          </Tag>
+          <Tag color={monitorMeta.color}>{monitorMeta.label}</Tag>
         }
       >
         <Alert
@@ -591,7 +596,11 @@ export default function InstanceDetailPage() {
             name="auto_change_ip"
             label="达到阈值后自动换静态 IP"
             valuePropName="checked"
-            extra="默认关闭。TCP 连续失败但面板心跳仍在线时，先秒切健康入口；入口池耗尽才尝试 AWS 换 IP。两路都失败只告警。"
+            extra={
+              udpMonitorNode
+                ? 'Hysteria2/TUIC 是 UDP 协议，无法进行独立 TCP 探测；仅依据面板心跳时禁止自动切换入口或更换 IP。'
+                : '默认关闭。TCP 连续失败但面板心跳仍在线时，先秒切健康入口；入口池耗尽才尝试 AWS 换 IP。两路都失败只告警。'
+            }
             dependencies={["monitor_enabled", "node_binding"]}
             rules={[
               ({ getFieldValue }) => ({
@@ -603,7 +612,7 @@ export default function InstanceDetailPage() {
               }),
             ]}
           >
-            <Switch />
+            <Switch disabled={udpMonitorNode} />
           </Form.Item>
           {user?.is_admin ? (
             <Form.Item
@@ -618,7 +627,7 @@ export default function InstanceDetailPage() {
                 placeholder="选择节点（需先在服务器 .env 配置面板）"
                 options={panelNodes.map((node) => ({
                   value: `${node.type}:${node.id}`,
-                  label: `${node.available_status ? '在线' : '离线'} · ${node.name || '节点'} · ${node.type}#${node.id} · ${node.host || '-'}`,
+                  label: `${node.available_status ? '在线' : '离线'} · ${node.name || '节点'} · ${node.protocol || node.type} · ${node.type}#${node.id} · ${node.host || '-'}`,
                 }))}
                 dropdownRender={(menu) => (
                   <>

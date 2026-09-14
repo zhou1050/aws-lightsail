@@ -3,6 +3,7 @@ export type StatusMeta = { label: string; color: string }
 export const monitorStatusMeta: Record<string, StatusMeta> = {
   disabled: { label: '未开启', color: 'default' },
   healthy: { label: '正常', color: 'green' },
+  panel_only: { label: '仅面板心跳', color: 'green' },
   dns_propagating: { label: 'DNS 生效中', color: 'processing' },
   suspect: { label: '疑似异常', color: 'orange' },
   signal_mismatch: { label: '疑似封锁', color: 'orange' },
