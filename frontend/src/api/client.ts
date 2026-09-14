@@ -209,6 +209,50 @@ export type V2NodeProtocol =
 
 export type V2NodeNetwork = 'tcp' | 'ws' | 'grpc' | 'http' | 'httpupgrade' | 'xhttp'
 
+export type NodeFormMode = 'node' | 'template'
+export type NodeFormSection = 'basic' | 'security' | 'transport' | 'protocol' | 'advanced'
+export type NodeFieldState = 'required' | 'optional' | 'fixed'
+
+export interface NodeFormFieldDefinition {
+  section: NodeFormSection
+  state: NodeFieldState
+  template_state?: NodeFieldState
+  default?: unknown
+  value?: unknown
+  options?: Array<string | number>
+  requires?: string
+  when?: Record<string, unknown>
+  json_field?: 'tls_settings' | 'network_settings'
+  json_path?: string[]
+}
+
+export interface NodeProtocolCapability {
+  tls_modes: number[]
+  networks: V2NodeNetwork[]
+  required: string[]
+  special: string[]
+  protocol_fields: Record<string, NodeFormFieldDefinition>
+  fixed_listen_ip?: string | null
+  json_fields: Array<'tls_settings' | 'network_settings' | 'encryption_settings' | 'padding_scheme'>
+  reality_sni_library: boolean
+  submit_defaults: Record<string, unknown>
+}
+
+export interface NodeFormCapabilityCatalog {
+  version: number
+  default_protocol: V2NodeProtocol
+  sections: Array<{ key: NodeFormSection; label: string }>
+  common_fields: Record<string, NodeFormFieldDefinition>
+  security_rules: Record<string, {
+    fields: Record<string, NodeFormFieldDefinition>
+    variants?: Record<string, Record<string, NodeFormFieldDefinition>>
+  }>
+  transport_rules: Record<string, Record<string, NodeFormFieldDefinition>>
+  compatibility_defaults: Record<string, unknown>
+  nested_validation_sections: Record<string, NodeFormSection>
+  protocols: Record<V2NodeProtocol, NodeProtocolCapability>
+}
+
 export interface V2NodeConfigIssue {
   code: string
   field: string

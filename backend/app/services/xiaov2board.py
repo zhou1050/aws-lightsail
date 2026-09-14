@@ -688,6 +688,221 @@ PROTOCOL_FIELD_MATRIX: dict[str, dict[str, Any]] = {
     },
 }
 
+NODE_FORM_SECTIONS = (
+    {"key": "basic", "label": "1. 基础"},
+    {"key": "security", "label": "2. 安全与证书"},
+    {"key": "transport", "label": "3. 传输"},
+    {"key": "protocol", "label": "4. 协议特有"},
+    {"key": "advanced", "label": "5. 高级"},
+)
+
+_NODE_FORM_COMMON_FIELDS: dict[str, dict[str, Any]] = {
+    "group_id": {"section": "basic", "state": "required"},
+    "name": {"section": "basic", "state": "required", "template_state": "optional"},
+    "host": {"section": "basic", "state": "required", "template_state": "optional"},
+    "port": {"section": "basic", "state": "required", "default": 443},
+    "server_port": {"section": "basic", "state": "required", "default": 443},
+    "protocol": {"section": "basic", "state": "required"},
+    "rate": {"section": "basic", "state": "required", "default": 1},
+    "listen_ip": {"section": "advanced", "state": "optional", "default": "0.0.0.0"},
+    "trusted_x_forwarded_for": {"section": "advanced", "state": "optional"},
+    "route_id": {"section": "advanced", "state": "optional"},
+    "parent_id": {"section": "advanced", "state": "optional"},
+    "sort": {"section": "advanced", "state": "optional", "default": 0},
+    "tags": {"section": "advanced", "state": "optional"},
+    "show": {"section": "advanced", "state": "optional", "default": 1},
+}
+
+_NODE_FORM_SECURITY_RULES: dict[str, Any] = {
+    "0": {"fields": {}},
+    "1": {
+        "fields": {
+            "cert_mode": {
+                "section": "security",
+                "state": "required",
+                "options": ["self", "http", "dns"],
+                "default": "self",
+                "json_field": "tls_settings",
+                "json_path": ["cert_mode"],
+            }
+        },
+        "variants": {
+            "self": {
+                "allow_insecure": {
+                    "section": "security",
+                    "state": "fixed",
+                    "value": "1",
+                    "json_field": "tls_settings",
+                    "json_path": ["allow_insecure"],
+                }
+            },
+            "http": {
+                "server_name": {
+                    "section": "security",
+                    "state": "required",
+                    "template_state": "optional",
+                    "json_field": "tls_settings",
+                    "json_path": ["server_name"],
+                }
+            },
+            "dns": {
+                "server_name": {
+                    "section": "security",
+                    "state": "required",
+                    "template_state": "optional",
+                    "json_field": "tls_settings",
+                    "json_path": ["server_name"],
+                },
+                "provider": {
+                    "section": "security", "state": "required",
+                    "json_field": "tls_settings", "json_path": ["provider"],
+                },
+                "dns_env": {
+                    "section": "security", "state": "required",
+                    "json_field": "tls_settings", "json_path": ["dns_env"],
+                },
+            },
+        },
+    },
+    "2": {
+        "fields": {
+            "dest": {
+                "section": "security",
+                "state": "required",
+                "template_state": "optional",
+                "json_field": "tls_settings",
+                "json_path": ["dest"],
+            },
+            "server_name": {
+                "section": "security",
+                "state": "required",
+                "template_state": "optional",
+                "json_field": "tls_settings",
+                "json_path": ["server_name"],
+            },
+        }
+    },
+}
+
+_NODE_FORM_TRANSPORT_RULES: dict[str, Any] = {
+    "tcp": {},
+    "ws": {
+        "transport_path": {
+            "section": "transport", "state": "optional", "default": "/",
+            "json_field": "network_settings", "json_path": ["path"],
+        },
+    },
+    "grpc": {
+        "transport_service_name": {
+            "section": "transport", "state": "required",
+            "json_field": "network_settings", "json_path": ["service_name"],
+        },
+    },
+    "http": {
+        "transport_path": {
+            "section": "transport", "state": "optional", "default": "/",
+            "json_field": "network_settings", "json_path": ["path"],
+        },
+    },
+    "httpupgrade": {
+        "transport_path": {
+            "section": "transport", "state": "optional", "default": "/",
+            "json_field": "network_settings", "json_path": ["path"],
+        },
+    },
+    "xhttp": {
+        "transport_mode": {
+            "section": "transport", "state": "required", "default": "auto",
+            "options": ["auto", "packet-up"],
+            "json_field": "network_settings", "json_path": ["mode"],
+        },
+        "transport_path": {
+            "section": "transport", "state": "optional",
+            "json_field": "network_settings", "json_path": ["path"],
+        },
+        "transport_host": {
+            "section": "transport", "state": "optional",
+            "json_field": "network_settings", "json_path": ["host"],
+        },
+    },
+}
+
+
+def v2node_form_capability_catalog() -> dict[str, Any]:
+    """Build the UI capability catalog directly from the validated protocol matrix."""
+    protocols: dict[str, dict[str, Any]] = {}
+    for protocol, rule in PROTOCOL_FIELD_MATRIX.items():
+        protocol_fields: dict[str, dict[str, Any]] = {}
+        for field in rule["special"]:
+            protocol_fields[field] = {
+                "section": "protocol",
+                "state": "required" if field in rule["required"] else "optional",
+            }
+        if protocol == "hysteria2":
+            protocol_fields["obfs_password"]["requires"] = "obfs"
+            protocol_fields["obfs_password"]["state"] = "required"
+        if protocol == "vless":
+            protocol_fields["flow"]["when"] = {"network": "tcp"}
+        if protocol == "tuic":
+            protocol_fields.update(
+                {
+                    "disable_sni": {"section": "protocol", "state": "optional"},
+                    "zero_rtt_handshake": {
+                        "section": "protocol",
+                        "state": "optional",
+                    },
+                }
+            )
+        tls_modes = list(rule["tls"])
+        networks = list(rule["networks"])
+        protocols[protocol] = {
+            "tls_modes": tls_modes,
+            "networks": networks,
+            "required": list(rule["required"]),
+            "special": list(rule["special"]),
+            "protocol_fields": protocol_fields,
+            "fixed_listen_ip": (
+                "0.0.0.0" if protocol in {"hysteria2", "tuic"} else None
+            ),
+            "json_fields": [
+                field
+                for field, applicable in (
+                    ("tls_settings", any(mode > 0 for mode in tls_modes)),
+                    ("network_settings", bool(networks)),
+                    ("encryption_settings", protocol == "vless"),
+                    ("padding_scheme", protocol == "anytls"),
+                )
+                if applicable
+            ],
+            "reality_sni_library": protocol == "vless",
+            # The panel's /save schema still requires network for every v2node.
+            # QUIC protocols do not consume it, so the form hides it and sends
+            # this compatibility placeholder instead.
+            "submit_defaults": ({"network": "tcp"} if not networks else {}),
+        }
+    return {
+        "version": 1,
+        "default_protocol": "vless",
+        "sections": [dict(section) for section in NODE_FORM_SECTIONS],
+        "common_fields": {
+            field: dict(definition)
+            for field, definition in _NODE_FORM_COMMON_FIELDS.items()
+        },
+        "security_rules": _without_generated_keys(_NODE_FORM_SECURITY_RULES),
+        "transport_rules": _without_generated_keys(_NODE_FORM_TRANSPORT_RULES),
+        "compatibility_defaults": {
+            "disable_sni": 0,
+            "zero_rtt_handshake": 0,
+        },
+        "nested_validation_sections": {
+            "tls_settings": "security",
+            "network_settings": "transport",
+            "encryption_settings": "protocol",
+            "padding_scheme": "protocol",
+        },
+        "protocols": protocols,
+    }
+
 _PROTOCOL_SPECIAL_FIELDS = frozenset(
     {
         "flow",

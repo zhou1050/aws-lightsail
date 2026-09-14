@@ -524,3 +524,10 @@ def xiaov2board_nodes(
         for node in nodes
     ]
     return {"configured": True, "nodes": nodes}
+
+
+@router.get("/xiaov2board/v2node-form-capabilities")
+def xiaov2board_v2node_form_capabilities(
+    _: User = Depends(get_current_admin),
+) -> dict:
+    return xiaov2board.v2node_form_capability_catalog()
