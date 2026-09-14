@@ -12,6 +12,7 @@ import {
   DeploymentUnitOutlined,
   SafetyCertificateOutlined,
   LinkOutlined,
+  AuditOutlined,
 } from '@ant-design/icons'
 import { Layout, Menu, Typography, theme } from 'antd'
 import type { MenuProps } from 'antd'
@@ -46,6 +47,7 @@ export default function AppLayout() {
       { key: '/entries', icon: <GlobalOutlined />, label: <Link to="/entries">入口池</Link> },
       { key: '/logs', icon: <FileSearchOutlined />, label: <Link to="/logs">操作日志</Link> },
       { key: '/entry-logs', icon: <FileSearchOutlined />, label: <Link to="/entry-logs">探活日志</Link> },
+      { key: '/consistency', icon: <AuditOutlined />, label: <Link to="/consistency">配置一致性</Link> },
       ...(user?.is_admin
         ? [
             { key: '/external', icon: <LinkOutlined />, label: <Link to="/external">外部节点</Link> },

@@ -26,3 +26,8 @@ export const entryStatusMeta: Record<string, StatusMeta> = {
   unhealthy: { label: '不可达', color: 'red' },
   unknown: { label: '未知', color: 'default' },
 }
+
+export const consistencyStatusMeta: Record<string, StatusMeta> = {
+  unresolved: { label: '待处理', color: 'red' },
+  expected: { label: '符合预期', color: 'green' },
+}

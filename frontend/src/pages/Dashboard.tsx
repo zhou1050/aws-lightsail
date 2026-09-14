@@ -18,6 +18,7 @@ import api, {
   EntryPoint,
   EntryProbeLog,
   Instance,
+  ConsistencyIssueList,
   TrafficSummary,
   getErrorMessage,
 } from '../api/client'
@@ -65,11 +66,13 @@ export default function DashboardPage() {
   const [traffic, setTraffic] = useState<TrafficSummary | null>(null)
   const [entries, setEntries] = useState<EntryPoint[]>([])
   const [events, setEvents] = useState<EntryProbeLog[]>([])
+  const [consistency, setConsistency] = useState<ConsistencyIssueList | null>(null)
   const [attentionOpen, setAttentionOpen] = useState(false)
   const [loadingInstances, setLoadingInstances] = useState(true)
   const [loadingTraffic, setLoadingTraffic] = useState(true)
   const [loadingEntries, setLoadingEntries] = useState(true)
   const [loadingEvents, setLoadingEvents] = useState(true)
+  const [loadingConsistency, setLoadingConsistency] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
   const load = async (refresh = false) => {
@@ -77,6 +80,7 @@ export default function DashboardPage() {
     setLoadingTraffic(true)
     setLoadingEntries(true)
     setLoadingEvents(true)
+    setLoadingConsistency(true)
     setError(null)
     if (!user?.has_credentials) {
       setInstances([])
@@ -87,6 +91,7 @@ export default function DashboardPage() {
       setLoadingTraffic(false)
       setLoadingEntries(false)
       setLoadingEvents(false)
+      setLoadingConsistency(false)
       return
     }
 
@@ -113,6 +118,11 @@ export default function DashboardPage() {
         .then((res) => setEvents(res.data))
         .catch(reportError)
         .finally(() => setLoadingEvents(false)),
+      api
+        .get<ConsistencyIssueList>('/consistency')
+        .then((res) => setConsistency(res.data))
+        .catch(reportError)
+        .finally(() => setLoadingConsistency(false)),
     ]
     await Promise.allSettled(requests)
   }
@@ -169,7 +179,7 @@ export default function DashboardPage() {
         </Typography.Title>
         <Button
           onClick={() => void load(true)}
-          loading={loadingInstances || loadingTraffic || loadingEntries || loadingEvents}
+          loading={loadingInstances || loadingTraffic || loadingEntries || loadingEvents || loadingConsistency}
         >
           刷新
         </Button>
@@ -178,20 +188,32 @@ export default function DashboardPage() {
       {error && <Alert type="error" showIcon message={error} />}
 
       <Row gutter={[16, 16]} align="stretch">
-        <Col xs={24} sm={12} lg={8}>
+        <Col xs={24} sm={12} lg={6}>
           <Card loading={loadingInstances} style={{ height: '100%' }}>
             <Statistic title="实例总数" value={instances.length} />
           </Card>
         </Col>
-        <Col xs={24} sm={12} lg={8}>
+        <Col xs={24} sm={12} lg={6}>
           <Card loading={loadingInstances} style={{ height: '100%' }}>
             <Statistic title="运行中" value={running} valueStyle={{ color: '#3f8600' }} />
           </Card>
         </Col>
-        <Col xs={24} sm={12} lg={8}>
+        <Col xs={24} sm={12} lg={6}>
           <Card style={{ height: '100%' }}>
             <Statistic title="绑定凭证数" value={user.credential_count || 0} />
           </Card>
+        </Col>
+        <Col xs={24} sm={12} lg={6}>
+          <Link to="/consistency" style={{ color: 'inherit' }}>
+            <Card hoverable loading={loadingConsistency} style={{ height: '100%' }}>
+              <Statistic
+                title="配置一致性"
+                value={consistency?.unresolved_count || 0}
+                suffix="项待处理"
+                valueStyle={{ color: consistency?.unresolved_count ? '#cf1322' : '#3f8600' }}
+              />
+            </Card>
+          </Link>
         </Col>
         <Col xs={24} lg={16}>
           <Card

@@ -312,6 +312,45 @@ class OperationLogListOut(BaseModel):
     offset: int
 
 
+class ConsistencyIssueOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    user_id: int
+    issue_type: str
+    region: str | None = None
+    instance_name: str | None = None
+    node_type: str | None = None
+    node_id: int | None = None
+    entry_id: int | None = None
+    object_label: str
+    expected_value: str
+    actual_value: str
+    first_detected_at: datetime
+    last_confirmed_at: datetime
+    is_expected: bool
+    expected_note: str | None = None
+    expected_at: datetime | None = None
+
+
+class ConsistencyIssueListOut(BaseModel):
+    items: list[ConsistencyIssueOut]
+    total: int
+    unresolved_count: int
+
+
+class ConsistencyExpectedUpdate(BaseModel):
+    note: str = Field(min_length=1, max_length=512)
+
+    @field_validator("note")
+    @classmethod
+    def strip_note(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("备注不能为空")
+        return normalized
+
+
 class EntryPointBase(BaseModel):
     name: str = Field(min_length=1, max_length=128)
     host: str = Field(min_length=1, max_length=255)

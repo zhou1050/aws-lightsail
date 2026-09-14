@@ -44,6 +44,9 @@ class User(Base):
     operation_logs: Mapped[list["OperationLog"]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )
+    consistency_issues: Mapped[list["ConsistencyIssue"]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
     entry_points: Mapped[list["EntryPoint"]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )
@@ -297,6 +300,39 @@ class OperationLog(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     user: Mapped[User] = relationship(back_populates="operation_logs")
+
+
+class ConsistencyIssue(Base):
+    __tablename__ = "consistency_issues"
+    __table_args__ = (
+        UniqueConstraint("user_id", "issue_key", name="uq_consistency_issue_key"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    issue_key: Mapped[str] = mapped_column(String(255), nullable=False)
+    issue_type: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    region: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    instance_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    node_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    node_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    entry_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    object_label: Mapped[str] = mapped_column(String(255), nullable=False)
+    expected_value: Mapped[str] = mapped_column(Text, nullable=False)
+    actual_value: Mapped[str] = mapped_column(Text, nullable=False)
+    first_detected_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False, index=True
+    )
+    last_confirmed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+    is_expected: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    expected_note: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    expected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    user: Mapped[User] = relationship(back_populates="consistency_issues")
 
 
 class Xiaov2boardConfig(Base):

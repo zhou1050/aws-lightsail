@@ -14,6 +14,7 @@ from app.database import SessionLocal
 from app.models import AwsCredential, InstanceSetting, OperationLog, User
 from app.services import lightsail as ls
 from app.services import notifications
+from app.services.consistency import run_consistency_check
 from app.services.ip_monitor import check_all_monitors
 from app.services.entry_points import cleanup_entry_logs, probe_all_entries
 from app.services.sni_library import recheck_all_sni_entries
@@ -356,6 +357,15 @@ def start_scheduler() -> BackgroundScheduler:
         "interval",
         hours=24,
         id="sni_library_recheck",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
+    scheduler.add_job(
+        run_consistency_check,
+        "interval",
+        hours=1,
+        id="consistency_audit",
         replace_existing=True,
         max_instances=1,
         coalesce=True,

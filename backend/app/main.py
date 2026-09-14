@@ -11,6 +11,7 @@ from app.database import SessionLocal, init_db
 from app.routers import (
     auth,
     catalog,
+    consistency,
     credentials,
     entries,
     external_nodes,
@@ -85,6 +86,7 @@ app.include_router(integrations.router, prefix="/api")
 app.include_router(metrics.router, prefix="/api")
 app.include_router(logs.router, prefix="/api")
 app.include_router(sni.router, prefix="/api")
+app.include_router(consistency.router, prefix="/api")
 
 
 @app.get("/api/health")

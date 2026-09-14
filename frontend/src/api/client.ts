@@ -172,6 +172,31 @@ export interface OperationLogList {
   offset: number
 }
 
+export interface ConsistencyIssue {
+  id: number
+  user_id: number
+  issue_type: string
+  region?: string | null
+  instance_name?: string | null
+  node_type?: string | null
+  node_id?: number | null
+  entry_id?: number | null
+  object_label: string
+  expected_value: string
+  actual_value: string
+  first_detected_at: string
+  last_confirmed_at: string
+  is_expected: boolean
+  expected_note?: string | null
+  expected_at?: string | null
+}
+
+export interface ConsistencyIssueList {
+  items: ConsistencyIssue[]
+  total: number
+  unresolved_count: number
+}
+
 export type V2NodeProtocol =
   | 'shadowsocks'
   | 'vmess'
