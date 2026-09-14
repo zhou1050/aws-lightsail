@@ -249,6 +249,27 @@ export interface SniEntry {
   qualification_status: 'unverified' | 'cn_unverified' | 'qualified' | 'unqualified'
 }
 
+export interface ExternalNode {
+  id: number
+  name: string
+  region: string
+  external_host: string
+  note?: string | null
+  monitor_enabled: boolean
+  monitor_port: number
+  monitor_failure_threshold: number
+  monitor_status: string
+  monitor_failures: number
+  monitor_last_checked_at?: string | null
+  monitor_message?: string | null
+  xiaov2board_node_id?: number | null
+  xiaov2board_node_type?: string | null
+  active_entry_id?: number | null
+  auto_change_ip: false
+  traffic_applicable: false
+  created_at: string
+}
+
 export interface TrafficSummary {
   year_month: string
   instances: {

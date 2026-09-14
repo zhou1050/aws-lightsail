@@ -105,11 +105,12 @@ class InstanceSetting(Base):
     user_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    credential_id: Mapped[int] = mapped_column(
-        Integer, ForeignKey("aws_credentials.id", ondelete="CASCADE"), nullable=False, index=True
+    credential_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("aws_credentials.id", ondelete="CASCADE"), nullable=True, index=True
     )
     region: Mapped[str] = mapped_column(String(32), nullable=False)
     instance_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    external_host: Mapped[str | None] = mapped_column(String(255), nullable=True)
     monthly_limit_gb: Mapped[float | None] = mapped_column(Float, nullable=True)
     # 勾选后超限才自动关机；默认 False 仅告警
     auto_stop_on_limit: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
@@ -151,7 +152,7 @@ class InstanceSetting(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     user: Mapped[User] = relationship(back_populates="instance_settings")
-    credential: Mapped[AwsCredential] = relationship(back_populates="instance_settings")
+    credential: Mapped[AwsCredential | None] = relationship(back_populates="instance_settings")
     active_entry: Mapped["EntryPoint | None"] = relationship(
         back_populates="instance_settings", foreign_keys=[active_entry_id]
     )

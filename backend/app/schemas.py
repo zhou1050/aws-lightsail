@@ -169,6 +169,75 @@ class InstanceSettingsUpdate(BaseModel):
     )
 
 
+class ExternalNodeCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    region: str = Field(min_length=1, max_length=32)
+    external_host: str = Field(min_length=1, max_length=255)
+    note: str | None = Field(default=None, max_length=255)
+    monitor_enabled: bool = False
+    monitor_port: int = Field(default=443, ge=1, le=65535)
+    monitor_failure_threshold: int = Field(default=3, ge=2, le=10)
+    xiaov2board_node_id: int | None = Field(default=None, ge=1)
+    xiaov2board_node_type: Literal["v2node"] | None = None
+    active_entry_id: int | None = Field(default=None, ge=1)
+    takeover_bound_node: bool = False
+    auto_change_ip: bool = False
+
+    @field_validator("name", "region", "external_host")
+    @classmethod
+    def strip_required_external_fields(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("不能为空")
+        return normalized
+
+
+class ExternalNodeUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=128)
+    region: str | None = Field(default=None, min_length=1, max_length=32)
+    external_host: str | None = Field(default=None, min_length=1, max_length=255)
+    note: str | None = Field(default=None, max_length=255)
+    monitor_enabled: bool | None = None
+    monitor_port: int | None = Field(default=None, ge=1, le=65535)
+    monitor_failure_threshold: int | None = Field(default=None, ge=2, le=10)
+    xiaov2board_node_id: int | None = Field(default=None, ge=1)
+    xiaov2board_node_type: Literal["v2node"] | None = None
+    active_entry_id: int | None = Field(default=None, ge=1)
+    takeover_bound_node: bool = False
+    auto_change_ip: bool | None = None
+
+    @field_validator("name", "region", "external_host")
+    @classmethod
+    def strip_optional_external_fields(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("不能为空")
+        return normalized
+
+
+class ExternalNodeOut(BaseModel):
+    id: int
+    name: str
+    region: str
+    external_host: str
+    note: str | None = None
+    monitor_enabled: bool
+    monitor_port: int
+    monitor_failure_threshold: int
+    monitor_status: str
+    monitor_failures: int
+    monitor_last_checked_at: datetime | None = None
+    monitor_message: str | None = None
+    xiaov2board_node_id: int | None = None
+    xiaov2board_node_type: str | None = None
+    active_entry_id: int | None = None
+    auto_change_ip: bool = False
+    traffic_applicable: bool = False
+    created_at: datetime
+
+
 class InstanceTraffic(BaseModel):
     in_gb: float = 0
     out_gb: float = 0

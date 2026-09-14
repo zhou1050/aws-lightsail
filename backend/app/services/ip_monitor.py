@@ -116,6 +116,10 @@ def _rotate_with_rollback(
     old_panel_port: int | None = None,
     dns_entry: EntryPoint | None = None,
 ) -> bool:
+    if setting.credential_id is None:
+        setting.monitor_status = "external_alert"
+        setting.monitor_message = "外部节点不允许执行 AWS 自动换 IP"
+        return False
     lock = instance_operation_lock(user.id, cred.id, setting.region, setting.instance_name)
     if not lock.acquire(blocking=False):
         setting.monitor_status = "busy"
@@ -297,6 +301,8 @@ def _try_entry_failover(
     setting: InstanceSetting,
     current_entry: EntryPoint,
     now: datetime,
+    *,
+    allow_aws_fallback: bool = True,
 ) -> bool:
     last_change = _aware(getattr(setting, "entry_last_failover_at", None))
     cooldown_minutes = max(
@@ -389,7 +395,12 @@ def _try_entry_failover(
         # contract and would likely fail at the same panel-sync step after spending an IP.
         setting.monitor_status = "error"
         setting.monitor_message = (
-            "健康备用入口可达，但面板同步失败；本轮不触发 AWS 静态 IP 更换"
+            "健康备用入口可达，但面板同步失败；"
+            + (
+                "本轮不触发 AWS 静态 IP 更换"
+                if allow_aws_fallback
+                else "外部节点不会执行 AWS 换 IP"
+            )
         )
         add_entry_log(
             db,
@@ -405,7 +416,14 @@ def _try_entry_failover(
         current_entry.id,
         "all_unavailable",
         "error",
-        f"{setting.region}/{setting.instance_name} 没有可达的健康备用入口，将检查 AWS 换 IP 条件",
+        (
+            f"{setting.region}/{setting.instance_name} 没有可达的健康备用入口，"
+            + (
+                "将检查 AWS 换 IP 条件"
+                if allow_aws_fallback
+                else "外部节点只告警，不执行 AWS 换 IP"
+            )
+        ),
     )
     return False
 
@@ -418,37 +436,54 @@ def _check_one_impl(
     now = datetime.now(timezone.utc)
     previous_status = setting.monitor_status
     setting.monitor_last_checked_at = now
+    is_external = setting.credential_id is None
     user = db.query(User).filter(User.id == setting.user_id).first()
-    cred = (
-        db.query(AwsCredential)
-        .filter(
-            AwsCredential.id == setting.credential_id,
-            AwsCredential.user_id == setting.user_id,
+    if not user:
+        setting.monitor_status = "error"
+        setting.monitor_message = (
+            "用户不存在" if is_external else "用户或 AWS 凭证不存在"
         )
-        .first()
-    )
-    if not user or not cred:
-        setting.monitor_status = "error"
-        setting.monitor_message = "用户或 AWS 凭证不存在"
         return
-    try:
-        ak, sk = get_credential_keys(cred)
-        instance = ls.get_instance(ak, sk, setting.region, setting.instance_name)
-    except Exception as exc:  # noqa: BLE001
-        setting.monitor_status = "error"
-        setting.monitor_message = f"读取 AWS 实例状态失败: {exc}"
-        return
+    cred = None
+    ak = sk = None
+    instance = None
+    if is_external:
+        public_ip = str(getattr(setting, "external_host", "") or "").strip()
+        if not public_ip:
+            setting.monitor_status = "error"
+            setting.monitor_message = "外部节点没有探测地址"
+            return
+    else:
+        cred = (
+            db.query(AwsCredential)
+            .filter(
+                AwsCredential.id == setting.credential_id,
+                AwsCredential.user_id == setting.user_id,
+            )
+            .first()
+        )
+        if not cred:
+            setting.monitor_status = "error"
+            setting.monitor_message = "用户或 AWS 凭证不存在"
+            return
+        try:
+            ak, sk = get_credential_keys(cred)
+            instance = ls.get_instance(ak, sk, setting.region, setting.instance_name)
+        except Exception as exc:  # noqa: BLE001
+            setting.monitor_status = "error"
+            setting.monitor_message = f"读取 AWS 实例状态失败: {exc}"
+            return
 
-    if (instance.get("state") or "").lower() != "running":
-        setting.monitor_status = "paused"
-        setting.monitor_failures = 0
-        setting.monitor_message = f"实例状态为 {instance.get('state') or 'unknown'}，暂停探测"
-        return
-    public_ip = instance.get("public_ip")
-    if not public_ip:
-        setting.monitor_status = "error"
-        setting.monitor_message = "实例没有公网 IP"
-        return
+        if (instance.get("state") or "").lower() != "running":
+            setting.monitor_status = "paused"
+            setting.monitor_failures = 0
+            setting.monitor_message = f"实例状态为 {instance.get('state') or 'unknown'}，暂停探测"
+            return
+        public_ip = instance.get("public_ip")
+        if not public_ip:
+            setting.monitor_status = "error"
+            setting.monitor_message = "实例没有公网 IP"
+            return
 
     if setting.xiaov2board_node_id and setting.xiaov2board_node_type:
         try:
@@ -609,6 +644,42 @@ def _check_one_impl(
     # 故意保持非对称：入站 TCP 不通但节点仍能向面板心跳，才是单向封锁信号。
     setting.monitor_status = "signal_mismatch"
     setting.monitor_message = "TCP 连续失败但面板心跳在线，判断入口可能被单向封锁"
+    if is_external:
+        dns_managed = bool(
+            active_entry
+            and getattr(active_entry, "management_mode", "direct") == "dns"
+        )
+        if (
+            active_entry
+            and not dns_managed
+            and _try_entry_failover(
+                db, setting, active_entry, now, allow_aws_fallback=False
+            )
+        ):
+            return
+        if (
+            active_entry
+            and not dns_managed
+            and setting.monitor_status in {"entry_cooldown", "error"}
+        ):
+            return
+        setting.monitor_status = "external_alert"
+        setting.monitor_message = (
+            "外部节点 TCP 连续失败但面板心跳在线；只告警"
+            "并保留入口池切换能力，不执行 AWS 换 IP"
+        )
+        if previous_status != "external_alert":
+            notifications.send_notification(
+                "external_node_unreachable",
+                "外部节点入口疑似不可达",
+                f"{setting.region}/{setting.instance_name}: {setting.monitor_message}",
+                {
+                    "region": setting.region,
+                    "name": setting.instance_name,
+                    "external_host": public_ip,
+                },
+            )
+        return
     if not setting.auto_change_ip:
         return
 

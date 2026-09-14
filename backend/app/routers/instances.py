@@ -70,6 +70,42 @@ def _keys(user: User, credential_id: int | None = None):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+def _external_setting_for_aws_route(
+    db: Session,
+    user_id: int,
+    region: str,
+    name: str,
+    credential_id: int | None,
+) -> InstanceSetting | None:
+    if credential_id is not None:
+        return None
+    return (
+        db.query(InstanceSetting)
+        .filter(
+            InstanceSetting.user_id == user_id,
+            InstanceSetting.credential_id.is_(None),
+            InstanceSetting.region == region,
+            InstanceSetting.instance_name == name,
+        )
+        .first()
+    )
+
+
+def _reject_external_aws_operation(
+    db: Session,
+    user_id: int,
+    region: str,
+    name: str,
+    credential_id: int | None,
+    action: str,
+) -> None:
+    if _external_setting_for_aws_route(db, user_id, region, name, credential_id):
+        raise HTTPException(
+            status_code=400,
+            detail=f"外部节点只支持监控、告警和入口池切换，不能执行 AWS {action}",
+        )
+
+
 def _generate_instance_password(length: int = 20) -> str:
     """Generate a shell-friendly password containing all required character classes."""
     if length < 4:
@@ -970,6 +1006,9 @@ async def replace_instance(
     db: Session = Depends(get_db),
 ) -> CreateInstanceResponse:
     """Move one bound v2node to a newly created instance and stop the old one."""
+    _reject_external_aws_operation(
+        db, user.id, region, name, credential_id, "换机"
+    )
     ak, sk, cred = _keys(user, credential_id)
     target_region = body.target_region or region
     if target_region == region and body.new_instance_name == name:
@@ -1231,6 +1270,9 @@ async def _simple_op(
     fn,
     credential_id: int | None,
 ) -> OperationResult:
+    _reject_external_aws_operation(
+        db, user.id, region, name, credential_id, action
+    )
     ak, sk, cred = _keys(user, credential_id)
     lock = instance_operation_lock(user.id, cred.id, region, name)
     if not lock.acquire(blocking=False):
@@ -1265,6 +1307,9 @@ async def change_ip(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> ChangeIpResponse:
+    _reject_external_aws_operation(
+        db, user.id, region, name, credential_id, "换 IP"
+    )
     ak, sk, cred = _keys(user, credential_id)
     lock = instance_operation_lock(user.id, cred.id, region, name)
     if not lock.acquire(blocking=False):
@@ -1374,6 +1419,9 @@ async def delete_instance(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> OperationResult:
+    _reject_external_aws_operation(
+        db, user.id, region, name, credential_id, "删除"
+    )
     ak, sk, cred = _keys(user, credential_id)
     lock = instance_operation_lock(user.id, cred.id, region, name)
     if not lock.acquire(blocking=False):
@@ -1435,6 +1483,13 @@ async def update_settings(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> InstanceOut:
+    external_setting = _external_setting_for_aws_route(
+        db, user.id, region, name, credential_id
+    )
+    if external_setting is not None:
+        if body.auto_change_ip is True:
+            raise HTTPException(status_code=400, detail="外部节点不支持 AWS 自动换 IP")
+        raise HTTPException(status_code=400, detail="请在外部节点页面修改该节点")
     ak, sk, cred = _keys(user, credential_id)
     panel_fields = {"xiaov2board_node_id", "xiaov2board_node_type"}
     if panel_fields.intersection(body.model_fields_set) and not user.is_admin:

@@ -60,6 +60,97 @@ def _add_column_if_missing(table: str, column_def: str) -> None:
         conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column_def}"))
 
 
+def _make_instance_setting_credential_nullable() -> None:
+    """Rebuild this one SQLite table transactionally; SQLite has no ALTER COLUMN."""
+    columns = {column["name"]: column for column in inspect(engine).get_columns("instance_settings")}
+    credential = columns.get("credential_id")
+    if credential is None or credential.get("nullable"):
+        return
+
+    column_names = (
+        "id, user_id, credential_id, region, instance_name, external_host, "
+        "monthly_limit_gb, auto_stop_on_limit, traffic_alert_year_month, "
+        "traffic_alert_level, root_password_enc, note, monitor_enabled, "
+        "monitor_port, monitor_failure_threshold, monitor_cooldown_minutes, "
+        "auto_change_ip, monitor_status, monitor_failures, monitor_last_checked_at, "
+        "monitor_last_change_at, monitor_message, xiaov2board_node_id, "
+        "xiaov2board_node_type, active_entry_id, entry_failover_cooldown_minutes, "
+        "entry_failover_max_changes_per_day, entry_last_failover_at, created_at"
+    )
+    with engine.begin() as conn:
+        conn.execute(text("DROP TABLE IF EXISTS instance_settings_external_new"))
+        conn.execute(
+            text(
+                """
+                CREATE TABLE instance_settings_external_new (
+                    id INTEGER NOT NULL PRIMARY KEY,
+                    user_id INTEGER NOT NULL,
+                    credential_id INTEGER,
+                    region VARCHAR(32) NOT NULL,
+                    instance_name VARCHAR(128) NOT NULL,
+                    external_host VARCHAR(255),
+                    monthly_limit_gb FLOAT,
+                    auto_stop_on_limit BOOLEAN DEFAULT 0 NOT NULL,
+                    traffic_alert_year_month VARCHAR(7),
+                    traffic_alert_level INTEGER DEFAULT 0 NOT NULL,
+                    root_password_enc TEXT,
+                    note VARCHAR(255),
+                    monitor_enabled BOOLEAN DEFAULT 0 NOT NULL,
+                    monitor_port INTEGER DEFAULT 443 NOT NULL,
+                    monitor_failure_threshold INTEGER DEFAULT 3 NOT NULL,
+                    monitor_cooldown_minutes INTEGER DEFAULT 360 NOT NULL,
+                    auto_change_ip BOOLEAN DEFAULT 0 NOT NULL,
+                    monitor_status VARCHAR(32) DEFAULT 'disabled' NOT NULL,
+                    monitor_failures INTEGER DEFAULT 0 NOT NULL,
+                    monitor_last_checked_at DATETIME,
+                    monitor_last_change_at DATETIME,
+                    monitor_message VARCHAR(512),
+                    xiaov2board_node_id INTEGER,
+                    xiaov2board_node_type VARCHAR(32),
+                    active_entry_id INTEGER,
+                    entry_failover_cooldown_minutes INTEGER DEFAULT 10 NOT NULL,
+                    entry_failover_max_changes_per_day INTEGER DEFAULT 12 NOT NULL,
+                    entry_last_failover_at DATETIME,
+                    created_at DATETIME NOT NULL,
+                    FOREIGN KEY(user_id) REFERENCES users (id) ON DELETE CASCADE,
+                    FOREIGN KEY(credential_id) REFERENCES aws_credentials (id) ON DELETE CASCADE,
+                    FOREIGN KEY(active_entry_id) REFERENCES entry_points (id) ON DELETE SET NULL,
+                    UNIQUE (user_id, credential_id, region, instance_name)
+                )
+                """
+            )
+        )
+        before_count = conn.execute(text("SELECT COUNT(*) FROM instance_settings")).scalar_one()
+        conn.execute(
+            text(
+                f"""
+                INSERT INTO instance_settings_external_new ({column_names})
+                SELECT {column_names} FROM instance_settings
+                """
+            )
+        )
+        after_count = conn.execute(
+            text("SELECT COUNT(*) FROM instance_settings_external_new")
+        ).scalar_one()
+        if before_count != after_count:
+            raise RuntimeError(
+                f"instance_settings 重建行数不一致: {before_count} != {after_count}"
+            )
+        conn.execute(text("DROP TABLE instance_settings"))
+        conn.execute(
+            text("ALTER TABLE instance_settings_external_new RENAME TO instance_settings")
+        )
+        conn.execute(
+            text("CREATE INDEX ix_instance_settings_user_id ON instance_settings (user_id)")
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX ix_instance_settings_credential_id "
+                "ON instance_settings (credential_id)"
+            )
+        )
+
+
 def migrate_schema() -> None:
     """轻量 SQLite 迁移：补列；多 Key 结构变更时重建相关表（开发期可接受）。"""
     if not settings.database_url.startswith("sqlite"):
@@ -225,6 +316,8 @@ def migrate_schema() -> None:
             "instance_settings", "entry_failover_max_changes_per_day INTEGER DEFAULT 12 NOT NULL"
         )
         _add_column_if_missing("instance_settings", "entry_last_failover_at DATETIME")
+        _add_column_if_missing("instance_settings", "external_host VARCHAR(255)")
+        _make_instance_setting_credential_nullable()
 
     if "traffic_usage" in tables:
         cols = _sqlite_columns("traffic_usage")
