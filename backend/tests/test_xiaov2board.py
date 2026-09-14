@@ -177,6 +177,31 @@ class Xiaov2boardTest(unittest.TestCase):
         self.assertEqual(xiaov2board._port_value_like(8443, "50000-53000"), "50000-53000")
         xiaov2board._validate_port_value("50000-53000")
 
+    @patch("app.services.xiaov2board.runtime_config")
+    @patch("app.services.xiaov2board._auth", return_value="jwt")
+    @patch("app.services.xiaov2board._nodes")
+    @patch("app.services.xiaov2board.httpx.Client")
+    def test_edit_existing_hysteria_range_preserves_port_verbatim(
+        self, client_cls, nodes, _auth, runtime_config
+    ):
+        runtime_config.return_value = xiaov2board.RuntimeConfig(
+            True, "https://panel.example.com", "admin", "a@b.c", "pwd", True, "database"
+        )
+        nodes.return_value = [_raw_reality_node(
+            protocol="hysteria2",
+            tls=1,
+            port="50000-53000",
+            server_port=52000,
+            tls_settings={"cert_mode": "self", "allow_insecure": "1"},
+        )]
+        client = MagicMock()
+        client_cls.return_value.__enter__.return_value = client
+        client.post.return_value.json.return_value = {"data": True}
+
+        xiaov2board.update_node(17, name="HY2 renamed")
+
+        self.assertEqual(client.post.call_args.kwargs["json"]["port"], "50000-53000")
+
     def test_server_port_is_never_used_as_the_client_port(self):
         node = {
             "id": 7,

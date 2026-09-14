@@ -286,6 +286,37 @@ class ConsistencyTest(unittest.TestCase):
         )
         resolver.assert_called_once_with(11, "22")
 
+    def test_panel_port_range_matches_entry_port_inside_range(self):
+        entry = EntryPoint(
+            id=6,
+            user_id=1,
+            name="hy2-entry",
+            host="198.51.100.8",
+            service_port=52000,
+            management_mode="direct",
+        )
+        self.db.add(entry)
+        self.db.commit()
+        self._aws_setting(active_entry_id=6)
+
+        with (
+            patch.object(consistency, "get_credential_keys", return_value=("ak", "sk")),
+            patch.object(
+                consistency.ls,
+                "get_instance",
+                return_value={"public_ip": "198.51.100.8"},
+            ),
+            patch.object(consistency.notifications, "send_notification"),
+        ):
+            result = consistency.run_consistency_check(
+                db=self.db,
+                panel_nodes=[_panel_node(
+                    host="198.51.100.8", port="50000-53000", protocol="hysteria2"
+                )],
+            )
+
+        self.assertNotIn("panel_port_mismatch", result["by_type"])
+
     def test_missing_bound_panel_node_is_reported(self):
         self._aws_setting()
 

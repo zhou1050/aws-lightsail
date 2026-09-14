@@ -224,11 +224,12 @@ def collect_findings(
                         )
                     )
                 if entry is not None:
-                    try:
-                        panel_port = int(node.get("port"))
-                    except (TypeError, ValueError):
-                        panel_port = -1
-                    if panel_port != int(entry.service_port):
+                    panel_ports = xiaov2board._port_intervals(node.get("port"))
+                    port_matches = any(
+                        start <= int(entry.service_port) <= end
+                        for start, end in panel_ports
+                    )
+                    if not port_matches:
                         findings.append(
                             _finding(
                                 setting,

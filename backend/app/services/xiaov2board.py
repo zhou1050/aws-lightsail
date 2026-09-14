@@ -487,11 +487,14 @@ def _prepare_v2node_payload(
             not isinstance(payload[field], str) or not payload[field].strip()
         ):
             raise Xiaov2boardError(f"{field} 不能为空")
-    for field in ("port", "server_port"):
-        if field in payload:
-            value = payload[field]
-            if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 65535:
-                raise Xiaov2boardError(f"{field} 必须是 1-65535 的整数")
+    if "port" in payload:
+        _validate_port_value(payload["port"])
+        text = str(payload["port"]).strip()
+        payload["port"] = text if "-" in text else int(text)
+    if "server_port" in payload:
+        value = payload["server_port"]
+        if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 65535:
+            raise Xiaov2boardError("server_port 必须是 1-65535 的整数")
     if "protocol" in payload and payload["protocol"] not in V2NODE_PROTOCOLS:
         raise Xiaov2boardError("v2node protocol 不受支持")
     if "tls" in payload and payload["tls"] not in {0, 1, 2}:
@@ -601,6 +604,15 @@ def _validate_port_value(port: int | str) -> None:
         raise Xiaov2boardError("节点端口必须是 1-65535 的单端口或端口范围")
 
 
+def _validate_protocol_port(protocol: Any, port: Any) -> None:
+    _validate_port_value(port)
+    if "-" in str(port) and str(protocol or "").strip().lower() not in {
+        "hysteria2",
+        "tuic",
+    }:
+        raise Xiaov2boardError("客户端端口范围只允许用于 hysteria2 或 tuic")
+
+
 def sync_node_ip(
     node_type: str, node_id: int, new_ip: str, new_port: int | str | None = None
 ) -> dict[str, Any]:
@@ -651,7 +663,7 @@ def create_node(
     group_id: list[int],
     name: str,
     host: str,
-    port: int,
+    port: int | str,
     server_port: int,
     protocol: str,
     tls: int,
@@ -684,6 +696,7 @@ def create_node(
         },
         require_all=True,
     )
+    _validate_protocol_port(payload.get("protocol"), payload.get("port"))
     config = runtime_config()
     with httpx.Client(timeout=15, verify=config.verify_ssl) as client:
         _with_auth_retry(
@@ -760,7 +773,7 @@ NODE_FORM_SECTIONS = (
 
 _NODE_FORM_COMMON_FIELDS: dict[str, dict[str, Any]] = {
     "group_id": {"section": "basic", "state": "required"},
-    "name": {"section": "basic", "state": "required", "template_state": "optional"},
+    "name": {"section": "basic", "state": "required"},
     "host": {"section": "basic", "state": "required", "template_state": "optional"},
     "port": {"section": "basic", "state": "required", "default": 443},
     "server_port": {"section": "basic", "state": "required", "default": 443},
@@ -908,8 +921,6 @@ def v2node_form_capability_catalog() -> dict[str, Any]:
                 "section": "advanced",
                 "state": "required",
                 "when": {"listen_ip": "127.0.0.1"},
-                "json_field": "network_settings",
-                "json_path": ["trusted_x_forwarded_for"],
                 "must_include": "X-V2Node-Proxy",
             }
         if protocol == "tuic":
@@ -944,6 +955,7 @@ def v2node_form_capability_catalog() -> dict[str, Any]:
                 if applicable
             ],
             "reality_sni_library": protocol == "vless",
+            "allows_port_range": protocol in {"hysteria2", "tuic"},
             # The panel's /save schema still requires network for every v2node.
             # QUIC protocols do not consume it, so the form hides it and sends
             # this compatibility placeholder instead.
@@ -1302,9 +1314,9 @@ def _protocol_config_issues(
             issues.append(
                 _config_issue(
                     "nginx_cover_requires_trusted_proxy",
-                    "network_settings.trusted_x_forwarded_for",
+                    "trusted_x_forwarded_for",
                     "Nginx 掩护档必须信任本机反代标记 X-V2Node-Proxy。",
-                    "请把 network_settings.trusted_x_forwarded_for 设为包含 X-V2Node-Proxy 的数组。",
+                    "请把 trusted_x_forwarded_for 设为包含 X-V2Node-Proxy 的数组。",
                 )
             )
 
@@ -1360,7 +1372,7 @@ def inspect_v2node_config(
         "rate",
     )
     for field in panel_fields:
-        if template_mode and field in {"name", "host"}:
+        if template_mode and field == "host":
             continue
         if not _is_configured_value(node.get(field)):
             issues.append(
@@ -1381,7 +1393,6 @@ def inspect_v2node_config(
     }
 
 
-TEMPLATE_PLACEHOLDER_NAME = "__template__"
 TEMPLATE_PLACEHOLDER_HOST = "0.0.0.0"
 
 
@@ -1413,7 +1424,6 @@ def template_requirements(node: dict[str, Any]) -> dict[str, Any]:
 
 def _template_fields(fields: dict[str, Any]) -> dict[str, Any]:
     payload = dict(fields)
-    payload["name"] = TEMPLATE_PLACEHOLDER_NAME
     payload["host"] = TEMPLATE_PLACEHOLDER_HOST
     payload["show"] = 0
     tags = _template_tags(payload.get("tags"))
@@ -1542,7 +1552,7 @@ def validate_nginx_cover_auto_deploy_template(node: dict[str, Any]) -> dict[str,
         raise Xiaov2boardError(
             "Nginx 掩护模板的 network_settings.path 必须是非根、安全路径"
         )
-    trusted = network_settings.get("trusted_x_forwarded_for")
+    trusted = _trusted_forwarded_for(node)
     if not isinstance(trusted, list) or "X-V2Node-Proxy" not in trusted:
         raise Xiaov2boardError(
             "Nginx 掩护模板的 trusted_x_forwarded_for 必须包含 X-V2Node-Proxy"
@@ -1719,7 +1729,7 @@ def create_node_from_template(
     *,
     name: str,
     host: str,
-    port: int | None = None,
+    port: int | str | None = None,
     require_auto_deployable: bool = False,
     tls_settings_overrides: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -1735,10 +1745,11 @@ def create_node_from_template(
     if require_auto_deployable:
         deployment = validate_auto_deploy_template(template)
 
+    target_port = port if port is not None else template.get("port")
     try:
-        target_port = int(port if port is not None else template.get("port"))
-    except (TypeError, ValueError) as exc:
-        raise Xiaov2boardError("模板缺少有效的客户端连接端口 port") from exc
+        _validate_protocol_port(template.get("protocol"), target_port)
+    except Xiaov2boardError as exc:
+        raise Xiaov2boardError(f"模板缺少有效的客户端连接端口 port: {exc}") from exc
     fields = {
         field: _without_generated_keys(template[field])
         for field in V2NODE_FIELDS
@@ -1870,6 +1881,7 @@ def update_node(node_id: int, **fields: Any) -> dict[str, Any]:
             payload["encryption_settings"] = _without_generated_keys(
                 incoming_encryption or {}
             )
+        _validate_protocol_port(payload.get("protocol"), payload.get("port"))
         missing = sorted(
             field for field in V2NODE_REQUIRED_FIELDS if payload.get(field) is None
         )

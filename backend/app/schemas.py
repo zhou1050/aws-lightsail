@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class TokenResponse(BaseModel):
@@ -599,6 +599,30 @@ V2NodeProtocol = Literal[
     "shadowsocks", "vmess", "vless", "trojan", "tuic", "hysteria2", "anytls"
 ]
 V2NodeNetwork = Literal["tcp", "ws", "grpc", "http", "httpupgrade", "xhttp"]
+V2NodePort = int | str
+
+
+def _normalize_v2node_port(value: Any) -> int | str | None:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise ValueError("port 必须是 1-65535 的单端口或起-止范围")
+    if isinstance(value, int):
+        if 1 <= value <= 65535:
+            return value
+        raise ValueError("port 必须是 1-65535 的单端口或起-止范围")
+    if not isinstance(value, str):
+        raise ValueError("port 必须是 1-65535 的单端口或起-止范围")
+    text = value.strip()
+    parts = text.split("-")
+    if len(parts) not in {1, 2} or not all(part.isdigit() for part in parts):
+        raise ValueError("port 必须是 1-65535 的单端口或起-止范围")
+    ports = [int(part) for part in parts]
+    if any(port < 1 or port > 65535 for port in ports) or (
+        len(ports) == 2 and ports[0] > ports[1]
+    ):
+        raise ValueError("port 必须是 1-65535 的单端口或起-止范围")
+    return ports[0] if len(ports) == 1 else f"{ports[0]}-{ports[1]}"
 
 
 class V2NodeFields(BaseModel):
@@ -607,7 +631,7 @@ class V2NodeFields(BaseModel):
     group_id: list[int] | None = None
     name: str | None = Field(default=None, min_length=1, max_length=255)
     host: str | None = Field(default=None, min_length=1, max_length=255)
-    port: int | None = Field(default=None, ge=1, le=65535)
+    port: V2NodePort | None = None
     server_port: int | None = Field(default=None, ge=1, le=65535)
     protocol: V2NodeProtocol | None = None
     tls: Literal[0, 1, 2] | None = None
@@ -621,6 +645,7 @@ class V2NodeFields(BaseModel):
     tls_settings: dict[str, Any] | None = None
     flow: str | None = None
     network_settings: dict[str, Any] | None = None
+    trusted_x_forwarded_for: list[str] | None = None
     encryption: str | None = None
     encryption_settings: dict[str, Any] | None = None
     udp_relay_mode: str | None = None
@@ -642,12 +667,28 @@ class V2NodeFields(BaseModel):
             raise ValueError("group_id 必须是非空的正整数数组")
         return value
 
+    @field_validator("port", mode="before")
+    @classmethod
+    def validate_client_port(cls, value: Any) -> int | str | None:
+        return _normalize_v2node_port(value)
+
+    @model_validator(mode="after")
+    def validate_port_range_protocol(self) -> "V2NodeFields":
+        if (
+            isinstance(self.port, str)
+            and "-" in self.port
+            and self.protocol is not None
+            and self.protocol not in {"hysteria2", "tuic"}
+        ):
+            raise ValueError("客户端端口范围只允许用于 hysteria2 或 tuic")
+        return self
+
 
 class V2NodeCreate(V2NodeFields):
     group_id: list[int]
     name: str = Field(min_length=1, max_length=255)
     host: str = Field(min_length=1, max_length=255)
-    port: int = Field(ge=1, le=65535)
+    port: V2NodePort
     server_port: int = Field(ge=1, le=65535)
     protocol: V2NodeProtocol
     tls: Literal[0, 1, 2]
@@ -659,6 +700,30 @@ class V2NodeCreate(V2NodeFields):
 
 class V2NodeUpdate(V2NodeFields):
     pass
+
+
+def v2node_create_submit_contract() -> dict[str, list[str]]:
+    """Expose the accepted and 0/1 fields from the actual request schema."""
+    schema = V2NodeCreate.model_json_schema()
+
+    def enum_values(fragment: Any) -> set[Any]:
+        if not isinstance(fragment, dict):
+            return set()
+        values = set(fragment.get("enum") or [])
+        for key in ("anyOf", "oneOf", "allOf"):
+            for item in fragment.get(key) or []:
+                values.update(enum_values(item))
+        return values
+
+    properties = schema.get("properties") or {}
+    return {
+        "fields": list(V2NodeCreate.model_fields),
+        "binary_fields": [
+            name
+            for name, definition in properties.items()
+            if enum_values(definition) == {0, 1}
+        ],
+    }
 
 
 class V2NodeBatchDelete(BaseModel):

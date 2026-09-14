@@ -24,6 +24,7 @@ from app.schemas import (
     V2NodeUpdate,
     Xiaov2boardConfigOut,
     Xiaov2boardConfigUpdate,
+    v2node_create_submit_contract,
 )
 from app.security import encrypt_secret
 from app.services import dnsmgr, notifications, xiaov2board
@@ -323,7 +324,7 @@ def create_xiaov2board_v2node_template(
         OperationLog(
             user_id=user.id,
             action="panel_v2node_create",
-            target=xiaov2board.TEMPLATE_PLACEHOLDER_NAME,
+            target=body.name,
             status="success",
             message="已保存为 v2node 模板",
         )
@@ -588,4 +589,7 @@ def xiaov2board_nodes(
 def xiaov2board_v2node_form_capabilities(
     _: User = Depends(get_current_admin),
 ) -> dict:
-    return xiaov2board.v2node_form_capability_catalog()
+    return {
+        **xiaov2board.v2node_form_capability_catalog(),
+        "submit_contract": v2node_create_submit_contract(),
+    }

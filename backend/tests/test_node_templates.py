@@ -35,7 +35,7 @@ def _hy2(**overrides):
 
 
 class NodeTemplateTest(unittest.TestCase):
-    def test_save_as_template_forces_hidden_tag_and_placeholders(self):
+    def test_save_as_template_keeps_name_and_forces_hidden_tag_and_host_placeholder(self):
         fields = _hy2()
         fields.pop("id")
         fields.pop("type")
@@ -44,15 +44,15 @@ class NodeTemplateTest(unittest.TestCase):
 
         payload = create.call_args.kwargs
         self.assertEqual(result, {"created": True})
-        self.assertEqual(payload["name"], xiaov2board.TEMPLATE_PLACEHOLDER_NAME)
+        self.assertEqual(payload["name"], "ignored")
         self.assertEqual(payload["host"], xiaov2board.TEMPLATE_PLACEHOLDER_HOST)
         self.assertEqual(payload["show"], 0)
         self.assertEqual(payload["tags"], ["fast", "template"])
         self.assertNotIn("server_name", payload["tls_settings"])
         self.assertEqual(payload["tls_settings"]["allow_insecure"], "1")
 
-    def test_template_health_ignores_placeholder_host_and_name(self):
-        template = _hy2(name="__template__", host="0.0.0.0", show=0, tags=["template"])
+    def test_template_health_ignores_only_placeholder_host(self):
+        template = _hy2(name="HY2 100M", host="0.0.0.0", show=0, tags=["template"])
         report = xiaov2board.inspect_v2node_config(template, template_mode=True)
         error_fields = {
             issue["field"] for issue in report["issues"] if issue["severity"] == "error"
@@ -62,9 +62,36 @@ class NodeTemplateTest(unittest.TestCase):
         self.assertNotIn("tls_settings.server_name", error_fields)
         self.assertFalse(report["has_errors"], report["issues"])
 
+        missing_name = xiaov2board.inspect_v2node_config(
+            {**template, "name": ""}, template_mode=True
+        )
+        self.assertIn(
+            "name",
+            {
+                issue["field"]
+                for issue in missing_name["issues"]
+                if issue["severity"] == "error"
+            },
+        )
+
+    def test_two_templates_keep_their_distinct_user_supplied_names(self):
+        first = _hy2(name="HY2-真实证书-100M")
+        second = _hy2(name="HY2-自签-50M")
+        for fields in (first, second):
+            fields.pop("id")
+            fields.pop("type")
+        with patch.object(xiaov2board, "create_node", return_value={"created": True}) as create:
+            xiaov2board.create_template(**first)
+            xiaov2board.create_template(**second)
+
+        self.assertEqual(
+            [call.kwargs["name"] for call in create.call_args_list],
+            ["HY2-真实证书-100M", "HY2-自签-50M"],
+        )
+
     def test_http_template_placeholder_is_auto_deployable(self):
         template = _hy2(
-            name="__template__",
+            name="HY2 HTTP",
             host="0.0.0.0",
             show=0,
             tags=["template"],
@@ -79,6 +106,7 @@ class NodeTemplateTest(unittest.TestCase):
         self.assertEqual(capability["when"], {"listen_ip": "127.0.0.1"})
         self.assertEqual(capability["state"], "required")
         self.assertEqual(capability["must_include"], "X-V2Node-Proxy")
+        self.assertNotIn("json_field", capability)
         for protocol in ("hysteria2", "tuic"):
             self.assertNotIn(
                 "trusted_x_forwarded_for",
