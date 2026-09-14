@@ -223,6 +223,26 @@ class InstanceCredentialsOut(BaseModel):
     root_password: str | None = None
 
 
+class OperationLogOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    user_id: int
+    action: str
+    region: str | None = None
+    target: str | None = None
+    status: str
+    message: str | None = None
+    created_at: datetime
+
+
+class OperationLogListOut(BaseModel):
+    items: list[OperationLogOut]
+    total: int
+    limit: int
+    offset: int
+
+
 class EntryPointBase(BaseModel):
     name: str = Field(min_length=1, max_length=128)
     host: str = Field(min_length=1, max_length=255)

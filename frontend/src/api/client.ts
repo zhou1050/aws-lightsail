@@ -154,6 +154,24 @@ export interface EntryProbeLog {
   created_at: string
 }
 
+export interface OperationLog {
+  id: number
+  user_id: number
+  action: string
+  region?: string | null
+  target?: string | null
+  status: string
+  message?: string | null
+  created_at: string
+}
+
+export interface OperationLogList {
+  items: OperationLog[]
+  total: number
+  limit: number
+  offset: number
+}
+
 export type V2NodeProtocol =
   | 'shadowsocks'
   | 'vmess'

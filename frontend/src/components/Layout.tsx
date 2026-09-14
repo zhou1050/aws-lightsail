@@ -42,6 +42,7 @@ export default function AppLayout() {
     label: '入口与探活',
     children: [
       { key: '/entries', icon: <GlobalOutlined />, label: <Link to="/entries">入口池</Link> },
+      { key: '/logs', icon: <FileSearchOutlined />, label: <Link to="/logs">操作日志</Link> },
       { key: '/entry-logs', icon: <FileSearchOutlined />, label: <Link to="/entry-logs">探活日志</Link> },
     ],
   }

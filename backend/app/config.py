@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     ip_probe_timeout_seconds: int = 5
     ip_monitor_max_changes_per_day: int = 1
     entry_log_retention_hours: int = 72
+    operation_log_retention_days: int = 90
     xiaov2board_url: str = ""
     xiaov2board_admin_path: str = ""
     xiaov2board_email: str = ""

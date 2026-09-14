@@ -409,7 +409,7 @@ def _try_entry_failover(
     return False
 
 
-def _check_one(
+def _check_one_impl(
     db: Session,
     setting: InstanceSetting,
     panel_nodes: list[dict],
@@ -600,6 +600,33 @@ def _check_one(
         active_entry.host if active_entry and not dns_managed else None,
         active_entry.service_port if active_entry and not dns_managed else None,
         dns_entry=active_entry if dns_managed else None,
+    )
+
+
+def _check_one(
+    db: Session,
+    setting: InstanceSetting,
+    panel_nodes: list[dict],
+) -> None:
+    previous_status = setting.monitor_status
+    _check_one_impl(db, setting, panel_nodes)
+    current_status = setting.monitor_status
+    if current_status == previous_status:
+        return
+    failures = int(setting.monitor_failures or 0)
+    probe_message = setting.monitor_message or "本轮无探测消息"
+    db.add(
+        OperationLog(
+            user_id=setting.user_id,
+            action="monitor_status_change",
+            region=setting.region,
+            target=setting.instance_name,
+            status=current_status,
+            message=(
+                f"{previous_status or 'unknown'} → {current_status}；"
+                f"连续失败 {failures}；{probe_message}"
+            ),
+        )
     )
 
 

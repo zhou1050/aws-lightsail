@@ -11,6 +11,7 @@ import {
   Space,
   Spin,
   Switch,
+  Table,
   Tag,
   Typography,
   Statistic,
@@ -28,10 +29,11 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
-import api, { EntryPoint, Instance, getErrorMessage } from '../api/client'
+import api, { EntryPoint, Instance, OperationLog, OperationLogList, getErrorMessage } from '../api/client'
 import dayjs from 'dayjs'
 import { formatRegion } from '../utils/regions'
 import { useAuth } from '../auth/AuthContext'
+import { actionMeta, statusMeta } from '../utils/operationLogs'
 
 interface Xiaov2boardNode {
   id: number
@@ -66,8 +68,20 @@ export default function InstanceDetailPage() {
   const [savingEntry, setSavingEntry] = useState(false)
   const [rootPassword, setRootPassword] = useState<string | null | undefined>(undefined)
   const [loadingPassword, setLoadingPassword] = useState(false)
+  const [recentOperations, setRecentOperations] = useState<OperationLog[]>([])
 
   const params = credentialId ? { credential_id: credentialId } : {}
+
+  const loadRecentOperations = async () => {
+    try {
+      const res = await api.get<OperationLogList>('/logs/operations', {
+        params: { target: name, region, limit: 20, offset: 0 },
+      })
+      setRecentOperations(res.data.items)
+    } catch {
+      setRecentOperations([])
+    }
+  }
 
   const load = async () => {
     setLoading(true)
@@ -91,6 +105,7 @@ export default function InstanceDetailPage() {
       const mode = res.data.active_entry_id ? String(res.data.active_entry_id) : 'instance'
       setEntryMode(mode)
       entryForm.setFieldsValue({ entry_mode: mode })
+      void loadRecentOperations()
     } catch (err) {
       message.error(getErrorMessage(err))
     } finally {
@@ -526,6 +541,11 @@ export default function InstanceDetailPage() {
           message="检测含义"
           description="管理机探测当前入口；未绑定入口时继续探测实例公网 IP。TCP 连续失败但面板心跳在线才判断为单向封锁并触发切换；两路都失败表示服务故障，只告警。"
         />
+        <Typography.Paragraph type="secondary">
+          开机自动部署的详细日志保存在机器本地{' '}
+          <Typography.Text code>/var/log/lightsail-v2node-deploy.log</Typography.Text>
+          ，平台侧不收集。
+        </Typography.Paragraph>
         {inst.monitor_message ? (
           <Typography.Paragraph type="secondary">
             最近结果：{inst.monitor_message}
@@ -620,6 +640,42 @@ export default function InstanceDetailPage() {
             </Button>
           </Space>
         </Form>
+      </Card>
+
+      <Card title="最近操作">
+        <Table<OperationLog>
+          rowKey="id"
+          size="small"
+          dataSource={recentOperations}
+          pagination={false}
+          locale={{ emptyText: '暂无操作记录' }}
+          columns={[
+            {
+              title: '时间',
+              width: 170,
+              render: (_, row) => dayjs(row.created_at).format('YYYY-MM-DD HH:mm:ss'),
+            },
+            {
+              title: '动作',
+              dataIndex: 'action',
+              width: 150,
+              render: (value: string) => {
+                const meta = actionMeta(value)
+                return <Tag color={meta.color}>{meta.label}</Tag>
+              },
+            },
+            {
+              title: '状态',
+              dataIndex: 'status',
+              width: 120,
+              render: (value: string) => {
+                const meta = statusMeta(value)
+                return <Tag color={meta.color}>{meta.label}</Tag>
+              },
+            },
+            { title: '消息', dataIndex: 'message', render: (value) => value || '-' },
+          ]}
+        />
       </Card>
     </Space>
   )

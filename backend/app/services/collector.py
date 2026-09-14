@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from threading import Lock
 
 from apscheduler.schedulers.background import BackgroundScheduler
@@ -282,6 +282,23 @@ def sync_all_users() -> None:
         _sync_lock.release()
 
 
+def cleanup_operation_logs(now: datetime | None = None) -> int:
+    """Delete operation history older than the configured retention period."""
+    retention_days = max(1, int(get_settings().operation_log_retention_days or 90))
+    cutoff = (now or datetime.now(timezone.utc)) - timedelta(days=retention_days)
+    db = SessionLocal()
+    try:
+        deleted = (
+            db.query(OperationLog)
+            .filter(OperationLog.created_at < cutoff)
+            .delete(synchronize_session=False)
+        )
+        db.commit()
+        return int(deleted or 0)
+    finally:
+        db.close()
+
+
 def start_scheduler() -> BackgroundScheduler:
     global _scheduler
     if _scheduler is not None:
@@ -320,6 +337,15 @@ def start_scheduler() -> BackgroundScheduler:
         "interval",
         hours=1,
         id="entry_log_cleanup",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
+    scheduler.add_job(
+        cleanup_operation_logs,
+        "interval",
+        hours=24,
+        id="operation_log_cleanup",
         replace_existing=True,
         max_instances=1,
         coalesce=True,

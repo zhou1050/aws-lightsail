@@ -15,6 +15,7 @@ const UsersPage = lazy(() => import('./pages/Users'))
 const IntegrationsPage = lazy(() => import('./pages/Integrations'))
 const EntriesPage = lazy(() => import('./pages/Entries'))
 const EntryLogsPage = lazy(() => import('./pages/EntryLogs'))
+const LogsPage = lazy(() => import('./pages/Logs'))
 const NodesPage = lazy(() => import('./pages/Nodes'))
 
 function PrivateRoute({ children, adminOnly = false }: { children: ReactNode; adminOnly?: boolean }) {
@@ -59,6 +60,7 @@ export default function App() {
           <Route path="credentials" element={<CredentialsPage />} />
           <Route path="entries" element={<EntriesPage />} />
           <Route path="entry-logs" element={<EntryLogsPage />} />
+          <Route path="logs" element={<LogsPage />} />
           <Route
             path="nodes"
             element={
