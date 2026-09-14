@@ -13,6 +13,7 @@ from app.models import (
     InstanceSetting,
     SniEntry,
     User,
+    Xiaov2boardConfig,
 )
 from app.routers import consistency as consistency_router
 from app.schemas import ConsistencyExpectedUpdate
@@ -87,6 +88,21 @@ class ConsistencyTest(unittest.TestCase):
                 now=datetime(2026, 9, 14, tzinfo=timezone.utc),
             )
 
+    def _set_orphan_exclude_tags(self, value):
+        self.db.add(
+            Xiaov2boardConfig(
+                id=1,
+                enabled=True,
+                base_url="https://panel.example.com",
+                admin_path="admin",
+                email="admin@example.com",
+                password_enc="encrypted-password",
+                verify_ssl=True,
+                orphan_exclude_tags=value,
+            )
+        )
+        self.db.commit()
+
     def test_panel_host_mismatch_is_reported_and_match_is_not(self):
         self._aws_setting()
 
@@ -139,6 +155,41 @@ class ConsistencyTest(unittest.TestCase):
         self.assertEqual(result["by_type"], {"orphan_panel_node": 1})
         issue = self.db.query(ConsistencyIssue).one()
         self.assertEqual(issue.node_id, 8)
+
+    def test_orphan_exclude_tags_only_skip_matching_nodes(self):
+        self._set_orphan_exclude_tags("relay, ForwardX")
+
+        result = consistency.run_consistency_check(
+            db=self.db,
+            panel_nodes=[
+                _panel_node(node_id=8, tags=["relay"]),
+                _panel_node(node_id=9, tags="other,forwardx"),
+                _panel_node(node_id=10, tags=["external"]),
+            ],
+        )
+
+        self.assertEqual(result["by_type"], {"orphan_panel_node": 1})
+        self.assertEqual(self.db.query(ConsistencyIssue).one().node_id, 10)
+
+    def test_empty_orphan_exclude_tags_check_every_non_template_node(self):
+        self._set_orphan_exclude_tags("")
+
+        result = consistency.run_consistency_check(
+            db=self.db,
+            panel_nodes=[_panel_node(node_id=8, tags=["relay"])],
+        )
+
+        self.assertEqual(result["by_type"], {"orphan_panel_node": 1})
+
+    def test_orphan_exclude_tags_do_not_affect_other_checks(self):
+        self._set_orphan_exclude_tags("relay")
+        self._aws_setting()
+
+        result = self._run_aws(
+            [_panel_node(node_id=7, host="203.0.113.9", tags=["relay"])]
+        )
+
+        self.assertEqual(result["by_type"], {"panel_host_mismatch": 1})
 
     def test_expected_mark_suppresses_repeat_until_actual_value_changes(self):
         self._aws_setting()

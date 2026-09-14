@@ -366,6 +366,10 @@ def migrate_schema() -> None:
 
     if "xiaov2board_config" in tables:
         _add_column_if_missing("xiaov2board_config", "server_token_enc TEXT")
+        _add_column_if_missing(
+            "xiaov2board_config",
+            "orphan_exclude_tags VARCHAR(512) DEFAULT 'relay' NOT NULL",
+        )
 
     if "entry_points" in tables:
         _add_column_if_missing(

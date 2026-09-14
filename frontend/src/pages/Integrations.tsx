@@ -26,6 +26,7 @@ interface PanelConfig {
   password_set: boolean
   server_token_set: boolean
   verify_ssl: boolean
+  orphan_exclude_tags: string
   source: 'database' | 'environment' | 'none'
   updated_at?: string | null
 }
@@ -87,6 +88,7 @@ export default function IntegrationsPage() {
       password: '',
       server_token: '',
       verify_ssl: next.verify_ssl,
+      orphan_exclude_tags: next.orphan_exclude_tags,
     })
   }
 
@@ -316,6 +318,13 @@ export default function IntegrationsPage() {
               placeholder={config?.server_token_set ? '留空保留当前 Token' : '请输入 Server Token'}
               autoComplete="new-password"
             />
+          </Form.Item>
+          <Form.Item
+            name="orphan_exclude_tags"
+            label="孤儿节点排除标签"
+            extra="多个标签用逗号分隔。带任一标签的面板节点不参与孤儿检查；留空表示全部参与。标签需在面板中手工添加。"
+          >
+            <Input placeholder="relay" autoComplete="off" />
           </Form.Item>
           <Form.Item
             name="verify_ssl"

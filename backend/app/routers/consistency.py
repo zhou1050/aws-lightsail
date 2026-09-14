@@ -11,6 +11,7 @@ from app.schemas import (
     ConsistencyIssueListOut,
     ConsistencyIssueOut,
 )
+from app.services.consistency import orphan_exclude_tags
 
 router = APIRouter(prefix="/consistency", tags=["consistency"])
 
@@ -38,6 +39,7 @@ def list_consistency_issues(
         items=items,
         total=total,
         unresolved_count=unresolved_count,
+        orphan_exclude_tags=sorted(orphan_exclude_tags(db)),
     )
 
 
@@ -58,4 +60,3 @@ def mark_consistency_issue_expected(
     db.commit()
     db.refresh(issue)
     return ConsistencyIssueOut.model_validate(issue)
-

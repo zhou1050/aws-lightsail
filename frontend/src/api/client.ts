@@ -195,6 +195,7 @@ export interface ConsistencyIssueList {
   items: ConsistencyIssue[]
   total: number
   unresolved_count: number
+  orphan_exclude_tags: string[]
 }
 
 export type V2NodeProtocol =

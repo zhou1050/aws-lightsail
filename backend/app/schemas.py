@@ -337,6 +337,7 @@ class ConsistencyIssueListOut(BaseModel):
     items: list[ConsistencyIssueOut]
     total: int
     unresolved_count: int
+    orphan_exclude_tags: list[str]
 
 
 class ConsistencyExpectedUpdate(BaseModel):
@@ -491,6 +492,7 @@ class Xiaov2boardConfigUpdate(BaseModel):
     password: str | None = Field(default=None, min_length=1, max_length=1024)
     server_token: str | None = Field(default=None, min_length=1, max_length=2048)
     verify_ssl: bool = True
+    orphan_exclude_tags: str = Field(default="relay", max_length=512)
 
     @field_validator("base_url")
     @classmethod
@@ -528,6 +530,16 @@ class Xiaov2boardConfigUpdate(BaseModel):
             raise ValueError("Server Token 不能为空")
         return normalized
 
+    @field_validator("orphan_exclude_tags")
+    @classmethod
+    def normalize_orphan_exclude_tags(cls, value: str) -> str:
+        tags: list[str] = []
+        for item in value.replace("，", ",").split(","):
+            tag = item.strip()
+            if tag and tag not in tags:
+                tags.append(tag)
+        return ",".join(tags)
+
 
 class Xiaov2boardConfigOut(BaseModel):
     configured: bool
@@ -538,6 +550,7 @@ class Xiaov2boardConfigOut(BaseModel):
     password_set: bool
     server_token_set: bool
     verify_ssl: bool
+    orphan_exclude_tags: str
     source: str
     updated_at: datetime | None = None
 

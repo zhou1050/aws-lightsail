@@ -348,6 +348,9 @@ class Xiaov2boardConfig(Base):
     password_enc: Mapped[str] = mapped_column(Text, nullable=False)
     server_token_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
     verify_ssl: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    orphan_exclude_tags: Mapped[str] = mapped_column(
+        String(512), default="relay", nullable=False
+    )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow
     )

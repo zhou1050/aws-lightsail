@@ -43,6 +43,7 @@ def _public_config(db: Session) -> Xiaov2boardConfigOut:
             password_set=bool(row.password_enc),
             server_token_set=bool(getattr(row, "server_token_enc", None)),
             verify_ssl=bool(row.verify_ssl),
+            orphan_exclude_tags=getattr(row, "orphan_exclude_tags", "relay") or "",
             source="database",
             updated_at=row.updated_at,
         )
@@ -57,6 +58,7 @@ def _public_config(db: Session) -> Xiaov2boardConfigOut:
         password_set=password_set,
         server_token_set=False,
         verify_ssl=settings.xiaov2board_verify_ssl,
+        orphan_exclude_tags="relay",
         source="environment" if any(
             (
                 settings.xiaov2board_url,
@@ -115,6 +117,7 @@ def save_xiaov2board_config(
             password_enc=password_enc,
             server_token_enc=server_token_enc,
             verify_ssl=body.verify_ssl,
+            orphan_exclude_tags=body.orphan_exclude_tags,
         )
     else:
         row.enabled = body.enabled
@@ -124,6 +127,7 @@ def save_xiaov2board_config(
         row.password_enc = password_enc
         row.server_token_enc = server_token_enc
         row.verify_ssl = body.verify_ssl
+        row.orphan_exclude_tags = body.orphan_exclude_tags
         row.updated_at = datetime.now(timezone.utc)
     db.add(row)
     db.add(

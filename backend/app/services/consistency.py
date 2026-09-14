@@ -19,6 +19,7 @@ from app.models import (
     InstanceSetting,
     SniEntry,
     User,
+    Xiaov2boardConfig,
 )
 from app.services import dnsmgr, lightsail as ls, notifications, xiaov2board
 from app.services.traffic import get_credential_keys
@@ -56,15 +57,31 @@ def _node_key(node_type: Any, node_id: Any) -> tuple[str, int] | None:
         return None
 
 
-def _is_template_node(node: dict[str, Any]) -> bool:
+def _node_tags(node: dict[str, Any]) -> set[str]:
     tags = node.get("tags")
     if isinstance(tags, str):
-        tag_values = {item.strip() for item in tags.split(",") if item.strip()}
+        return {
+            item.strip().lower()
+            for item in tags.replace("，", ",").split(",")
+            if item.strip()
+        }
     elif isinstance(tags, list):
-        tag_values = {str(item).strip() for item in tags if str(item).strip()}
-    else:
-        tag_values = set()
-    return "template" in tag_values and not bool(node.get("show", 0))
+        return {str(item).strip().lower() for item in tags if str(item).strip()}
+    return set()
+
+
+def _is_template_node(node: dict[str, Any]) -> bool:
+    return "template" in _node_tags(node) and not bool(node.get("show", 0))
+
+
+def orphan_exclude_tags(db: Session) -> set[str]:
+    row = db.query(Xiaov2boardConfig).filter(Xiaov2boardConfig.id == 1).first()
+    configured = getattr(row, "orphan_exclude_tags", "relay") if row else "relay"
+    return {
+        item.strip().lower()
+        for item in str(configured or "").replace("，", ",").split(",")
+        if item.strip()
+    }
 
 
 def _finding(
@@ -99,6 +116,7 @@ def collect_findings(
     panel_nodes: list[dict[str, Any]],
     *,
     dns_resolver: Callable[[int, str | int], dict[str, Any]] = dnsmgr.resolve_binding,
+    excluded_orphan_tags: set[str] | None = None,
 ) -> tuple[list[ConsistencyFinding], set[str]]:
     """Build findings without mutating panel, DNS, AWS or local binding records."""
     settings = db.query(InstanceSetting).all()
@@ -120,6 +138,7 @@ def collect_findings(
     }
     credential_keys: dict[int, tuple[str, str]] = {}
     findings: list[ConsistencyFinding] = []
+    excluded_tags = {tag.lower() for tag in (excluded_orphan_tags or set())}
     complete_types = {
         "panel_host_mismatch",
         "panel_port_mismatch",
@@ -267,7 +286,12 @@ def collect_findings(
     )
     if admin is not None:
         for node_key, node in panel_by_key.items():
-            if node_key[0] != "v2node" or node_key in bound_keys or _is_template_node(node):
+            if (
+                node_key[0] != "v2node"
+                or node_key in bound_keys
+                or _is_template_node(node)
+                or bool(_node_tags(node) & excluded_tags)
+            ):
                 continue
             node_type, node_id = node_key
             findings.append(
@@ -348,7 +372,10 @@ def run_consistency_check(
     try:
         snapshot = panel_nodes if panel_nodes is not None else xiaov2board.list_nodes()
         findings, complete_types = collect_findings(
-            session, snapshot, dns_resolver=dns_resolver
+            session,
+            snapshot,
+            dns_resolver=dns_resolver,
+            excluded_orphan_tags=orphan_exclude_tags(session),
         )
         finding_by_key = {
             (finding.user_id, finding.issue_key): finding for finding in findings
@@ -416,4 +443,3 @@ def run_consistency_check(
         if owns_db:
             session.close()
         _run_lock.release()
-

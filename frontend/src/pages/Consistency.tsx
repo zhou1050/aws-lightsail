@@ -19,6 +19,7 @@ export default function ConsistencyPage() {
     items: [],
     total: 0,
     unresolved_count: 0,
+    orphan_exclude_tags: [],
   })
   const [loading, setLoading] = useState(false)
   const [marking, setMarking] = useState<ConsistencyIssue | null>(null)
@@ -75,7 +76,16 @@ export default function ConsistencyPage() {
         showIcon
         type="info"
         message={`当前 ${result.unresolved_count} 条待处理，${result.total} 条已记录`}
-        description="巡检每小时运行一次，只报告配置漂移，绝不会自动修改面板、DNS、实例或本地绑定。"
+        description={
+          <Space direction="vertical" size={2}>
+            <span>巡检每小时运行一次，只报告配置漂移，绝不会自动修改面板、DNS、实例或本地绑定。</span>
+            <span>
+              {result.orphan_exclude_tags.length > 0
+                ? `带有 ${result.orphan_exclude_tags.join('、')} 标签的面板节点不参与孤儿检查。`
+                : '当前未配置孤儿排除标签，所有非模板面板节点都参与孤儿检查。'}
+            </span>
+          </Space>
+        }
       />
       <Table<ConsistencyIssue>
         rowKey="id"
