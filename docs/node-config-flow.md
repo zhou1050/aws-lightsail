@@ -11,9 +11,8 @@
 字段归属的唯一依据是 `AGENTS.md` 的「v2node 七协议字段矩阵」，那份对着
 Xiaov2board 与 v2node 的源码 commit 逐条核过。**本文不引入任何未经核对的字段。**
 
-> ⚠️ 参考实现 `/root/aws-lightsail-backups/3x-ui` 只能借鉴**结构**，不能借鉴字段。
-> 它是 Xray 的面板，hysteria 用的是 `version`/`udpIdleTimeout`/`masquerade`；
-> v2node 用的是 `up_mbps`/`down_mbps`/`obfs`，两套实现不一样。
+> ⚠️ 参考实现 `/root/aws-lightsail-backups/3x-ui` 只能借鉴**配置逻辑**，不能借鉴实现。
+> 两个项目本质不同，具体区别和可学/不可学的清单见第六节。
 
 ---
 
@@ -160,3 +159,38 @@ Xiaov2board 与 v2node 的源码 commit 逐条核过。**本文不引入任何�
    不要只弹一长串报错。
 7. **自动填充**：选 `self` 自动带 `allow_insecure="1"`；设了 `obfs` 要求密码并提供一键生成；
    端口默认 `443`。**绝不生成任何密钥材料**——REALITY、后量子、ECH 的密钥一律由面板生成。
+
+---
+
+## 六、与 3x-ui 的区别：学配置逻辑，不学实现
+
+3x-ui 的表单组织值得学，但两个项目**本质不同**，照搬会出错。
+
+**最根本的一条：3x-ui 是「代理配置生成器」，NodeKeeper 是「面板记录编辑器」。**
+3x-ui 表单里的值就是最终的 Xray 配置，保存后直接推给代理核心；
+NodeKeeper 表单里的值只是写进 Xiaov2board 的一条节点记录，
+中间还隔着面板的保存校验和 v2node 的翻译，才变成机器上真正运行的配置。
+
+| 维度 | 3x-ui | NodeKeeper | 对表单的影响 |
+|---|---|---|---|
+| 本质 | 保存即推送给 Xray（`internal/xray/api.go:134` 的 `AddInbound`） | 只写面板记录，v2node agent 自己去面板拉配置 | 必须满足面板 `/save` 的全字段必填约束，包括 hysteria2 / tuic 那个不起作用的 `network` 占位——3x-ui 永远不会遇到这种事 |
+| 代理核心 | Xray | v2node，字段集不同 | 字段一律以矩阵为准。例如 3x-ui 的 hysteria 是 `version`/`masquerade`，v2node 是 `up_mbps`/`obfs` |
+| 密钥 | 表单里一键生成 REALITY、ML-DSA、ECH 密钥（`useSecurityActions.ts` 第 50、69、190 行） | 由面板生成，本项目不碰 | **不能照抄「生成密钥」按钮** |
+| 用户 | 客户端挂在 inbound 上（`pages/inbounds/clients/AttachClientsModal.tsx` 等） | 用户和订阅全部由面板管理 | 节点表单里不该出现任何用户或 UUID 字段 |
+| 伪装目标 | 即时扫描器，扫完挑一个 | SNI 库：持久保存、一个域名只绑一个节点、定期复检 | 用我们自己的 SNI 选择器 |
+| 管理范围 | 单机代理 | 多台云服务器：开机、自动部署、自愈、换机 | 节点表单要和「开通实例」「自动部署档」联动 |
+
+### 可以学的（配置逻辑）
+
+- 能力判定写成纯函数，接收最小字段切片（`lib/xray/protocol-capabilities.ts`）
+- 按协议、传输、安全分区，每块一个组件（`pages/inbounds/form/{protocols,security,transport}/`）
+- 嵌套渐进披露，后一层只在前一层选定后出现（`protocols/hysteria.tsx` 的 masquerade）
+- 校验失败自动跳到出错字段所在分区（`InboundFormModal.tsx` 的 `tabForValidationPath()`）
+- 固定值显示但禁用，不适用才隐藏
+
+### 不能学的（实现）
+
+- 任何字段定义
+- 在表单里生成密钥
+- 在节点上管理用户
+- 表单值直接当最终配置用
