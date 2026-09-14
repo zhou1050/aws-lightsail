@@ -658,6 +658,23 @@ def get_auto_deploy_template_profile(template_id: int) -> dict[str, Any]:
     return validate_auto_deploy_template(template)
 
 
+def get_auto_deploy_node_profile(node_id: int) -> dict[str, Any]:
+    """Read and validate one live v2node without applying template-only rules."""
+    config = runtime_config()
+    with httpx.Client(timeout=15, verify=config.verify_ssl) as client:
+        auth_data = _auth(client, config)
+        node = _node_by_id(_nodes(client, auth_data, config), "v2node", int(node_id))
+    if node is None:
+        raise Xiaov2boardError(f"找不到 v2node 节点 #{node_id}")
+    try:
+        profile = validate_auto_deploy_template(node)
+    except Xiaov2boardError as exc:
+        raise Xiaov2boardError(
+            f"v2node 节点 #{node_id} 不满足自动部署要求: {exc}"
+        ) from exc
+    return {**profile, "host": node.get("host")}
+
+
 def _v2node_ids(nodes: list[dict[str, Any]]) -> set[int]:
     result: set[int] = set()
     for node in nodes:

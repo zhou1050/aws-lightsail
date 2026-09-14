@@ -6,7 +6,14 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.database import get_db
 from app.deps import get_current_admin
-from app.models import DnsmgrConfig, NotificationConfig, OperationLog, User, Xiaov2boardConfig
+from app.models import (
+    DnsmgrConfig,
+    InstanceSetting,
+    NotificationConfig,
+    OperationLog,
+    User,
+    Xiaov2boardConfig,
+)
 from app.schemas import (
     DnsmgrConfigOut,
     DnsmgrConfigUpdate,
@@ -480,9 +487,28 @@ def test_notification_config(_: User = Depends(get_current_admin)) -> dict:
 
 
 @router.get("/xiaov2board/nodes")
-def xiaov2board_nodes(_: User = Depends(get_current_admin)) -> dict:
+def xiaov2board_nodes(
+    user: User = Depends(get_current_admin), db: Session = Depends(get_db)
+) -> dict:
     try:
         nodes = xiaov2board.list_nodes()
     except xiaov2board.Xiaov2boardError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    bindings = {
+        (setting.xiaov2board_node_type, setting.xiaov2board_node_id): {
+            "region": setting.region,
+            "name": setting.instance_name,
+        }
+        for setting in db.query(InstanceSetting)
+        .filter(
+            InstanceSetting.user_id == user.id,
+            InstanceSetting.xiaov2board_node_type.is_not(None),
+            InstanceSetting.xiaov2board_node_id.is_not(None),
+        )
+        .all()
+    }
+    nodes = [
+        {**node, "bound_instance": bindings.get((node.get("type"), node.get("id")))}
+        for node in nodes
+    ]
     return {"configured": True, "nodes": nodes}

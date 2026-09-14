@@ -183,6 +183,10 @@ def migrate_schema() -> None:
             _add_column_if_missing(
                 "instance_settings", "auto_stop_on_limit BOOLEAN DEFAULT 0 NOT NULL"
             )
+        _add_column_if_missing("instance_settings", "traffic_alert_year_month VARCHAR(7)")
+        _add_column_if_missing(
+            "instance_settings", "traffic_alert_level INTEGER DEFAULT 0 NOT NULL"
+        )
         _add_column_if_missing(
             "instance_settings", "monitor_enabled BOOLEAN DEFAULT 0 NOT NULL"
         )

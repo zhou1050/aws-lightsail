@@ -80,11 +80,12 @@ def _validate_unique_node_binding(
     node_type: str | None,
     node_id: int | None,
     current_setting_id: int | None = None,
-) -> None:
+    takeover_bound_node: bool = False,
+) -> InstanceSetting | None:
     if bool(node_type) != bool(node_id):
         raise HTTPException(status_code=400, detail="面板节点类型和节点 ID 必须同时设置")
     if not node_type or not node_id:
-        return
+        return None
     query = db.query(InstanceSetting).filter(
         InstanceSetting.user_id == user_id,
         InstanceSetting.xiaov2board_node_type == node_type,
@@ -93,11 +94,12 @@ def _validate_unique_node_binding(
     if current_setting_id is not None:
         query = query.filter(InstanceSetting.id != current_setting_id)
     bound = query.first()
-    if bound:
+    if bound and not takeover_bound_node:
         raise HTTPException(
             status_code=409,
             detail=f"该面板节点已绑定实例 {bound.region}/{bound.instance_name}",
         )
+    return bound
 
 
 def _to_out(
@@ -332,9 +334,6 @@ async def create_instance(
     db: Session = Depends(get_db),
 ) -> CreateInstanceResponse:
     ak, sk, cred = _keys(user, body.credential_id)
-    _validate_unique_node_binding(
-        db, user.id, body.xiaov2board_node_type, body.xiaov2board_node_id
-    )
     if body.xiaov2board_template_id and (
         body.xiaov2board_node_id or body.xiaov2board_node_type
     ):
@@ -350,31 +349,63 @@ async def create_instance(
         raise HTTPException(status_code=400, detail="开启自动换 IP 前必须先开启定时探测")
     if body.auto_change_ip and not has_panel_linkage:
         raise HTTPException(status_code=400, detail="双信号自动换 IP 要求绑定节点或选择节点模板")
-    if body.auto_deploy_v2node and not body.xiaov2board_template_id:
-        raise HTTPException(status_code=400, detail="自动部署 v2node 前必须选择节点模板")
+    if body.auto_deploy_v2node and not (
+        body.xiaov2board_template_id or body.xiaov2board_node_id
+    ):
+        raise HTTPException(status_code=400, detail="自动部署 v2node 前必须选择节点模板或现有节点")
+    if (
+        body.auto_deploy_v2node
+        and body.xiaov2board_node_id
+        and body.xiaov2board_node_type != "v2node"
+    ):
+        raise HTTPException(status_code=400, detail="自动部署只支持现有 v2node 节点")
+    bound_setting = _validate_unique_node_binding(
+        db,
+        user.id,
+        body.xiaov2board_node_type,
+        body.xiaov2board_node_id,
+        takeover_bound_node=body.takeover_bound_node,
+    )
     lock = instance_operation_lock(user.id, cred.id, body.region, body.instance_name)
     if not lock.acquire(blocking=False):
         raise HTTPException(status_code=409, detail="该实例正在执行其他操作，请稍后")
     precreated_node_id: int | None = None
+    created_node: dict | None = None
     v2node_deploy: ls.V2NodeDeployConfig | None = None
     auto_deploy_profile: dict | None = None
     target_hostname: str | None = None
+    existing_dns_entry: EntryPoint | None = None
     try:
         if body.auto_deploy_v2node:
             try:
                 api_host, server_token = xiaov2board.agent_install_config()
-                auto_deploy_profile = await asyncio.to_thread(
-                    xiaov2board.get_auto_deploy_template_profile,
-                    body.xiaov2board_template_id,
-                )
+                using_existing_node = body.xiaov2board_node_id is not None
+                if using_existing_node:
+                    auto_deploy_profile = await asyncio.to_thread(
+                        xiaov2board.get_auto_deploy_node_profile,
+                        body.xiaov2board_node_id,
+                    )
+                else:
+                    auto_deploy_profile = await asyncio.to_thread(
+                        xiaov2board.get_auto_deploy_template_profile,
+                        body.xiaov2board_template_id,
+                    )
                 if auto_deploy_profile.get("profile") == "nginx-cover":
-                    if not body.target_hostname:
-                        raise dnsmgr.DnsmgrError("Nginx 掩护档必须填写目标主机名")
+                    if using_existing_node:
+                        requested_hostname = str(auto_deploy_profile.get("host") or "").strip()
+                        if not requested_hostname:
+                            raise xiaov2board.Xiaov2boardError(
+                                f"v2node 节点 #{body.xiaov2board_node_id} 的 host 不能为空"
+                            )
+                    else:
+                        if not body.target_hostname:
+                            raise dnsmgr.DnsmgrError("Nginx 掩护档必须填写目标主机名")
+                        requested_hostname = body.target_hostname
                     dns_target = await asyncio.to_thread(
-                        dnsmgr.split_fqdn, body.target_hostname
+                        dnsmgr.split_fqdn, requested_hostname
                     )
                     target_hostname = str(dns_target["host"])
-                    existing_entry = (
+                    existing_dns_entry = (
                         db.query(EntryPoint)
                         .filter(
                             EntryPoint.user_id == user.id,
@@ -382,7 +413,7 @@ async def create_instance(
                         )
                         .first()
                     )
-                    if existing_entry is not None:
+                    if existing_dns_entry is not None and not using_existing_node:
                         raise dnsmgr.DnsmgrError(
                             f"目标主机名 {target_hostname} 已被入口占用，请为实例使用独立 FQDN"
                         )
@@ -409,23 +440,36 @@ async def create_instance(
                     body.startup_script_mode,
                     body.platform,
                     body.blueprint_id,
-                    ls.V2NodeDeployConfig(api_host, 1, server_token, **deploy_kwargs),
+                    ls.V2NodeDeployConfig(
+                        api_host,
+                        int(body.xiaov2board_node_id or 1),
+                        server_token,
+                        **deploy_kwargs,
+                    ),
                     body.enable_network_tuning,
                 )
-                created_node = await asyncio.to_thread(
-                    xiaov2board.create_node_from_template,
-                    body.xiaov2board_template_id,
-                    name=body.instance_name,
-                    host=node_host,
-                    require_auto_deployable=True,
-                )
-                precreated_node_id = int(created_node["id"])
-                v2node_deploy = ls.V2NodeDeployConfig(
-                    api_host=api_host,
-                    node_id=precreated_node_id,
-                    api_key=server_token,
-                    **deploy_kwargs,
-                )
+                if using_existing_node:
+                    v2node_deploy = ls.V2NodeDeployConfig(
+                        api_host=api_host,
+                        node_id=int(body.xiaov2board_node_id),
+                        api_key=server_token,
+                        **deploy_kwargs,
+                    )
+                else:
+                    created_node = await asyncio.to_thread(
+                        xiaov2board.create_node_from_template,
+                        body.xiaov2board_template_id,
+                        name=body.instance_name,
+                        host=node_host,
+                        require_auto_deployable=True,
+                    )
+                    precreated_node_id = int(created_node["id"])
+                    v2node_deploy = ls.V2NodeDeployConfig(
+                        api_host=api_host,
+                        node_id=precreated_node_id,
+                        api_key=server_token,
+                        **deploy_kwargs,
+                    )
             except (
                 dnsmgr.DnsmgrError,
                 xiaov2board.Xiaov2boardError,
@@ -471,8 +515,10 @@ async def create_instance(
         setting.xiaov2board_node_id = body.xiaov2board_node_id
         setting.xiaov2board_node_type = body.xiaov2board_node_type
         panel_message = ""
-        if body.auto_deploy_v2node and precreated_node_id:
-            setting.xiaov2board_node_id = precreated_node_id
+        takeover_message = ""
+        if body.auto_deploy_v2node and v2node_deploy is not None:
+            deployed_node_id = v2node_deploy.node_id
+            setting.xiaov2board_node_id = deployed_node_id
             setting.xiaov2board_node_type = "v2node"
             try:
                 raw = await asyncio.to_thread(
@@ -489,18 +535,24 @@ async def create_instance(
                         target_hostname,
                         public_ip,
                     )
-                    entry = EntryPoint(
-                        user_id=user.id,
-                        name=f"{body.instance_name} DNS 入口",
-                        host=target_hostname,
-                        service_port=int(created_node.get("port") or 443),
-                        probe_port=443,
-                        management_mode="dns",
-                        dnsmgr_domain_id=int(dns_result["domain_id"]),
-                        dnsmgr_record_id=str(dns_result["record_id"]),
-                        note="Nginx 掩护档自动创建；面板 host 保持域名不变",
-                        status="propagating",
-                    )
+                    entry = existing_dns_entry
+                    if entry is None:
+                        entry = EntryPoint(
+                            user_id=user.id,
+                            name=f"{body.instance_name} DNS 入口",
+                            host=target_hostname,
+                            service_port=int((created_node or {}).get("port") or 443),
+                            probe_port=443,
+                            management_mode="dns",
+                            dnsmgr_domain_id=int(dns_result["domain_id"]),
+                            dnsmgr_record_id=str(dns_result["record_id"]),
+                            note="Nginx 掩护档自动创建；面板 host 保持域名不变",
+                            status="propagating",
+                        )
+                    else:
+                        entry.dnsmgr_domain_id = int(dns_result["domain_id"])
+                        entry.dnsmgr_record_id = str(dns_result["record_id"])
+                        entry.status = "propagating"
                     db.add(entry)
                     db.flush()
                     setting.active_entry_id = entry.id
@@ -512,7 +564,7 @@ async def create_instance(
                     await asyncio.to_thread(
                         xiaov2board.sync_node_ip,
                         "v2node",
-                        precreated_node_id,
+                        deployed_node_id,
                         public_ip,
                     )
                     panel_message = "，已注入 v2node 自动部署脚本并同步节点公网 IP"
@@ -523,8 +575,13 @@ async def create_instance(
                     failure_target = "DNS 更新"
                 else:
                     failure_target = "节点 IP 同步"
+                deployment_subject = (
+                    "现有 v2node 已绑定"
+                    if body.xiaov2board_node_id
+                    else "v2node 已创建"
+                )
                 setting.monitor_message = (
-                    f"v2node 已创建并注入部署脚本，但{failure_target}失败: {exc}"
+                    f"{deployment_subject}并注入部署脚本，但{failure_target}失败: {exc}"
                 )
                 panel_message = f"，v2node 已安排自动部署，但{failure_target}失败: {exc}"
                 logger.warning(
@@ -579,6 +636,27 @@ async def create_instance(
                 setting.monitor_status = "error"
                 setting.monitor_message = f"实例已创建，但面板节点同步失败: {exc}"
                 panel_message = f"，面板节点同步失败，请到监控设置重试: {exc}"
+        if bound_setting is not None and bound_setting is not setting:
+            old_region = bound_setting.region
+            old_name = bound_setting.instance_name
+            bound_setting.xiaov2board_node_id = None
+            bound_setting.xiaov2board_node_type = None
+            _log(
+                db,
+                user.id,
+                "takeover_node_binding",
+                old_region,
+                f"{body.xiaov2board_node_type}#{body.xiaov2board_node_id}",
+                "success",
+                (
+                    f"节点已从 {old_region}/{old_name} 接管到 "
+                    f"{body.region}/{body.instance_name}"
+                ),
+            )
+            takeover_message = (
+                f"，已从 {old_region}/{old_name} 接管节点，"
+                "请确认旧实例已停止后再删除"
+            )
         _log(
             db,
             user.id,
@@ -595,7 +673,7 @@ async def create_instance(
             region=result["region"],
             credential_id=cred.id,
             static_ip_name=result.get("static_ip_name"),
-            message=(result.get("message") or "已提交") + panel_message,
+            message=(result.get("message") or "已提交") + panel_message + takeover_message,
         )
     except ls.LightsailError as exc:
         if precreated_node_id is not None:

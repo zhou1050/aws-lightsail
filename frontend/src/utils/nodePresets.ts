@@ -1,0 +1,199 @@
+import type { V2NodeNetwork, V2NodeProtocol } from '../api/client'
+
+export interface NodePresetFields {
+  port: number
+  server_port: number
+  protocol: V2NodeProtocol
+  tls: 0 | 1 | 2
+  network: V2NodeNetwork
+  listen_ip: string
+  disable_sni: 0 | 1
+  zero_rtt_handshake: 0 | 1
+  rate: number
+  flow?: string
+  tls_settings?: string
+  network_settings?: string
+  encryption?: string
+  encryption_settings?: string
+  udp_relay_mode?: string
+  congestion_control?: string
+  cipher?: string
+  up_mbps?: number | null
+  down_mbps?: number | null
+  obfs?: string
+  obfs_password?: string
+  padding_scheme?: string
+  tags?: string[]
+  show?: 0 | 1
+}
+
+export interface NodePreset {
+  key: string
+  label: string
+  description: string
+  caveat: string
+  autoDeployable: boolean
+  fields: NodePresetFields
+}
+
+const clearedProtocolFields = {
+  flow: '',
+  tls_settings: '',
+  network_settings: '',
+  encryption: '',
+  encryption_settings: '',
+  udp_relay_mode: '',
+  congestion_control: '',
+  cipher: '',
+  up_mbps: null,
+  down_mbps: null,
+  obfs: '',
+  obfs_password: '',
+  padding_scheme: '',
+}
+
+const directDefaults = {
+  port: 443,
+  server_port: 443,
+  listen_ip: '0.0.0.0',
+  disable_sni: 0 as const,
+  zero_rtt_handshake: 0 as const,
+  rate: 1,
+}
+
+export const nodePresets: NodePreset[] = [
+  {
+    key: 'vless-xhttp-reality-auto',
+    label: 'VLESS + XHTTP + REALITY（auto）',
+    description: '推荐默认档，REALITY 直连并使用 XHTTP auto 模式，适合大多数新实例。',
+    caveat: '保存前仍需人工填写 REALITY 的 dest 与 serverNames；程序不会生成伪装目标。',
+    autoDeployable: true,
+    fields: {
+      ...clearedProtocolFields,
+      ...directDefaults,
+      protocol: 'vless',
+      tls: 2,
+      network: 'xhttp',
+      network_settings: JSON.stringify({ mode: 'auto' }, null, 2),
+      tags: ['template'],
+      show: 0,
+    },
+  },
+  {
+    key: 'vless-xhttp-reality-packet-up',
+    label: 'VLESS + XHTTP + REALITY（packet-up）',
+    description: 'REALITY 直连的兼容性优先档，固定使用 XHTTP packet-up 模式。',
+    caveat: '兼容性更稳但可能牺牲部分性能；保存前需人工填写 REALITY 伪装参数。',
+    autoDeployable: true,
+    fields: {
+      ...clearedProtocolFields,
+      ...directDefaults,
+      protocol: 'vless',
+      tls: 2,
+      network: 'xhttp',
+      network_settings: JSON.stringify({ mode: 'packet-up' }, null, 2),
+      tags: ['template'],
+      show: 0,
+    },
+  },
+  {
+    key: 'vless-tcp-reality-vision',
+    label: 'VLESS + TCP + REALITY + Vision',
+    description: 'REALITY 直连的性能优先档，使用 TCP 与 XTLS Vision。',
+    caveat: '必须保留 Vision flow 和无头 TCP 配置；保存前需人工填写 REALITY 伪装参数。',
+    autoDeployable: true,
+    fields: {
+      ...clearedProtocolFields,
+      ...directDefaults,
+      protocol: 'vless',
+      tls: 2,
+      network: 'tcp',
+      flow: 'xtls-rprx-vision',
+      network_settings: JSON.stringify({ header: { type: 'none' } }, null, 2),
+      tags: ['template'],
+      show: 0,
+    },
+  },
+  {
+    key: 'vless-xhttp-nginx-cover',
+    label: 'VLESS + XHTTP + Nginx 掩护',
+    description: '真实证书与本地 Nginx 掩护站前置档，适合需要更强入口防护的实例。',
+    caveat: '必须使用实例专属 FQDN；默认 HTTP 证书模式，可按实际情况改为 DNS 模式并配置面板侧凭据。',
+    autoDeployable: true,
+    fields: {
+      ...clearedProtocolFields,
+      port: 443,
+      server_port: 443,
+      protocol: 'vless',
+      tls: 1,
+      network: 'xhttp',
+      listen_ip: '127.0.0.1',
+      disable_sni: 0,
+      zero_rtt_handshake: 0,
+      rate: 1,
+      tls_settings: JSON.stringify({ cert_mode: 'http' }, null, 2),
+      network_settings: JSON.stringify(
+        {
+          mode: 'packet-up',
+          path: '/xhttp',
+          trusted_x_forwarded_for: ['X-V2Node-Proxy'],
+        },
+        null,
+        2,
+      ),
+      tags: ['template'],
+      show: 0,
+    },
+  },
+  {
+    key: 'shadowsocks-2022',
+    label: 'Shadowsocks-2022',
+    description: '适合需要轻量 Shadowsocks-2022 接入、且客户端支持 2022 系列密码套件的场景。',
+    caveat: '需自行确认客户端兼容性，并在实例上安装与配置对应服务端。',
+    autoDeployable: false,
+    fields: {
+      ...clearedProtocolFields,
+      ...directDefaults,
+      protocol: 'shadowsocks',
+      tls: 0,
+      network: 'tcp',
+      cipher: '2022-blake3-aes-128-gcm',
+      tags: [],
+      show: 1,
+    },
+  },
+  {
+    key: 'hysteria2-standard',
+    label: 'Hysteria2 常规',
+    description: '适合高丢包或移动网络；请按实例带宽填写上行与下行 Mbps。',
+    caveat: '基于 UDP，部分网络可能对其 QoS 或限速；上下行留空是为了由用户按实例实测值填写。',
+    autoDeployable: false,
+    fields: {
+      ...clearedProtocolFields,
+      ...directDefaults,
+      protocol: 'hysteria2',
+      tls: 1,
+      network: 'tcp',
+      obfs: 'salamander',
+      congestion_control: 'bbr',
+      tags: [],
+      show: 1,
+    },
+  },
+  {
+    key: 'vless-ws-cdn',
+    label: 'VLESS + WS + CDN',
+    description: '适合由 Cloudflare 橙云代理隐藏源站；客户端 Host 必须填写已开启橙云的自有域名。',
+    caveat: 'CDN 会增加链路延迟，且实例上仍需自行安装并配置对应服务端。',
+    autoDeployable: false,
+    fields: {
+      ...clearedProtocolFields,
+      ...directDefaults,
+      protocol: 'vless',
+      tls: 1,
+      network: 'ws',
+      tags: [],
+      show: 1,
+    },
+  },
+]

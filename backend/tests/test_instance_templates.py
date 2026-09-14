@@ -2,6 +2,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+from fastapi import HTTPException
+
 from app.routers import instances
 from app.schemas import InstanceCreate
 from app.services import xiaov2board
@@ -52,7 +54,7 @@ class InstanceTemplateCreateTest(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.object(instances, "_keys", return_value=("ak", "sk", credential)),
-            patch.object(instances, "_validate_unique_node_binding"),
+            patch.object(instances, "_validate_unique_node_binding", return_value=None),
             patch.object(instances, "instance_operation_lock", return_value=lock),
             patch.object(instances.ls, "build_instance_user_data") as build_user_data,
             patch.object(instances.ls, "create_instance", create_instance),
@@ -142,7 +144,7 @@ class InstanceTemplateCreateTest(unittest.IsolatedAsyncioTestCase):
         }
         with (
             patch.object(instances, "_keys", return_value=("ak", "sk", credential)),
-            patch.object(instances, "_validate_unique_node_binding"),
+            patch.object(instances, "_validate_unique_node_binding", return_value=None),
             patch.object(instances, "instance_operation_lock", return_value=lock),
             patch.object(instances.ls, "build_instance_user_data"),
             patch.object(instances.ls, "create_instance", side_effect=create_aws) as aws_create,
@@ -227,7 +229,7 @@ class InstanceTemplateCreateTest(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.object(instances, "_keys", return_value=("ak", "sk", credential)),
-            patch.object(instances, "_validate_unique_node_binding"),
+            patch.object(instances, "_validate_unique_node_binding", return_value=None),
             patch.object(instances, "instance_operation_lock", return_value=lock),
             patch.object(
                 instances.ls,
@@ -273,7 +275,7 @@ class InstanceTemplateCreateTest(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.object(instances, "_keys", return_value=("ak", "sk", credential)),
-            patch.object(instances, "_validate_unique_node_binding"),
+            patch.object(instances, "_validate_unique_node_binding", return_value=None),
             patch.object(instances, "instance_operation_lock", return_value=lock),
             patch.object(
                 instances.ls,
@@ -306,6 +308,226 @@ class InstanceTemplateCreateTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("实例本身不受影响", result.message)
         self.assertIn("port 校验失败", setting.monitor_message)
         db.commit.assert_called_once()
+        lock.release.assert_called_once()
+
+    async def test_existing_node_auto_deploy_reuses_node_id_without_creating_node(self):
+        user = SimpleNamespace(id=1, is_admin=True)
+        credential = SimpleNamespace(id=2, account_label="test")
+        setting = SimpleNamespace()
+        db = MagicMock()
+        lock = MagicMock()
+        lock.acquire.return_value = True
+
+        with (
+            patch.object(instances, "_keys", return_value=("ak", "sk", credential)),
+            patch.object(
+                instances, "_validate_unique_node_binding", return_value=None
+            ),
+            patch.object(instances, "instance_operation_lock", return_value=lock),
+            patch.object(instances.ls, "build_instance_user_data"),
+            patch.object(
+                instances.ls,
+                "create_instance",
+                return_value={
+                    "name": "template-instance",
+                    "region": "ap-northeast-1",
+                    "static_ip_name": "template-instance-sip",
+                    "message": "实例已创建",
+                },
+            ) as create_aws,
+            patch.object(
+                instances.ls, "get_instance", return_value={"public_ip": "203.0.113.4"}
+            ),
+            patch.object(instances, "get_setting", return_value=setting),
+            patch.object(instances, "_log"),
+            patch.object(instances.instance_cache, "drop"),
+            patch.object(
+                instances.xiaov2board,
+                "agent_install_config",
+                return_value=("https://panel.example.com", "server-token"),
+            ),
+            patch.object(
+                instances.xiaov2board,
+                "get_auto_deploy_node_profile",
+                return_value={"profile": "xhttp-auto", "host": "198.51.100.4"},
+            ),
+            patch.object(
+                instances.xiaov2board, "create_node_from_template"
+            ) as create_from_template,
+            patch.object(instances.xiaov2board, "sync_node_ip") as sync_node_ip,
+        ):
+            await instances.create_instance(
+                _request(
+                    xiaov2board_template_id=None,
+                    xiaov2board_node_id=4,
+                    xiaov2board_node_type="v2node",
+                    auto_deploy_v2node=True,
+                ),
+                user=user,
+                db=db,
+            )
+
+        deploy_config = create_aws.call_args.args[-2]
+        self.assertEqual(deploy_config.api_host, "https://panel.example.com")
+        self.assertEqual(deploy_config.node_id, 4)
+        self.assertEqual(deploy_config.api_key, "server-token")
+        create_from_template.assert_not_called()
+        sync_node_ip.assert_called_once_with("v2node", 4, "203.0.113.4")
+        self.assertEqual(setting.xiaov2board_node_id, 4)
+        self.assertEqual(setting.xiaov2board_node_type, "v2node")
+
+    async def test_takeover_unbinds_old_setting_and_binds_new_setting(self):
+        user = SimpleNamespace(id=1, is_admin=True)
+        credential = SimpleNamespace(id=2, account_label="test")
+        old_setting = SimpleNamespace(
+            region="ap-northeast-1",
+            instance_name="old-node",
+            xiaov2board_node_id=4,
+            xiaov2board_node_type="v2node",
+        )
+        new_setting = SimpleNamespace()
+        db = MagicMock()
+        lock = MagicMock()
+        lock.acquire.return_value = True
+
+        with (
+            patch.object(instances, "_keys", return_value=("ak", "sk", credential)),
+            patch.object(
+                instances,
+                "_validate_unique_node_binding",
+                return_value=old_setting,
+            ),
+            patch.object(instances, "instance_operation_lock", return_value=lock),
+            patch.object(instances.ls, "build_instance_user_data"),
+            patch.object(
+                instances.ls,
+                "create_instance",
+                return_value={
+                    "name": "template-instance",
+                    "region": "ap-northeast-1",
+                    "static_ip_name": "template-instance-sip",
+                    "message": "实例已创建",
+                },
+            ),
+            patch.object(
+                instances.ls, "get_instance", return_value={"public_ip": "203.0.113.4"}
+            ),
+            patch.object(instances, "get_setting", return_value=new_setting),
+            patch.object(instances.instance_cache, "drop"),
+            patch.object(
+                instances.xiaov2board,
+                "agent_install_config",
+                return_value=("https://panel.example.com", "server-token"),
+            ),
+            patch.object(
+                instances.xiaov2board,
+                "get_auto_deploy_node_profile",
+                return_value={"profile": "xhttp-auto", "host": "198.51.100.4"},
+            ),
+            patch.object(instances.xiaov2board, "create_node_from_template") as create_node,
+            patch.object(instances.xiaov2board, "sync_node_ip"),
+        ):
+            result = await instances.create_instance(
+                _request(
+                    xiaov2board_template_id=None,
+                    xiaov2board_node_id=4,
+                    xiaov2board_node_type="v2node",
+                    auto_deploy_v2node=True,
+                    takeover_bound_node=True,
+                ),
+                user=user,
+                db=db,
+            )
+
+        self.assertIsNone(old_setting.xiaov2board_node_id)
+        self.assertIsNone(old_setting.xiaov2board_node_type)
+        self.assertEqual(new_setting.xiaov2board_node_id, 4)
+        self.assertEqual(new_setting.xiaov2board_node_type, "v2node")
+        self.assertIn(
+            "已从 ap-northeast-1/old-node 接管节点，请确认旧实例已停止后再删除",
+            result.message,
+        )
+        takeover_log = next(
+            call.args[0]
+            for call in db.add.call_args_list
+            if isinstance(call.args[0], instances.OperationLog)
+            and call.args[0].action == "takeover_node_binding"
+        )
+        self.assertIn("old-node", takeover_log.message)
+        create_node.assert_not_called()
+
+    async def test_bound_node_without_takeover_still_returns_409(self):
+        user = SimpleNamespace(id=1, is_admin=True)
+        credential = SimpleNamespace(id=2, account_label="test")
+        old_setting = SimpleNamespace(region="ap-northeast-1", instance_name="old-node")
+        db = MagicMock()
+        db.query.return_value.filter.return_value.first.return_value = old_setting
+
+        with (
+            patch.object(instances, "_keys", return_value=("ak", "sk", credential)),
+            patch.object(instances.ls, "create_instance") as create_aws,
+        ):
+            with self.assertRaises(HTTPException) as raised:
+                await instances.create_instance(
+                    _request(
+                        xiaov2board_template_id=None,
+                        xiaov2board_node_id=4,
+                        xiaov2board_node_type="v2node",
+                        takeover_bound_node=False,
+                    ),
+                    user=user,
+                    db=db,
+                )
+
+        self.assertEqual(raised.exception.status_code, 409)
+        self.assertIn("ap-northeast-1/old-node", raised.exception.detail)
+        create_aws.assert_not_called()
+
+    async def test_invalid_existing_node_profile_returns_400_before_aws_create(self):
+        user = SimpleNamespace(id=1, is_admin=True)
+        credential = SimpleNamespace(id=2, account_label="test")
+        db = MagicMock()
+        lock = MagicMock()
+        lock.acquire.return_value = True
+
+        with (
+            patch.object(instances, "_keys", return_value=("ak", "sk", credential)),
+            patch.object(
+                instances, "_validate_unique_node_binding", return_value=None
+            ),
+            patch.object(instances, "instance_operation_lock", return_value=lock),
+            patch.object(instances.ls, "build_instance_user_data") as build_user_data,
+            patch.object(instances.ls, "create_instance") as create_aws,
+            patch.object(
+                instances.xiaov2board,
+                "agent_install_config",
+                return_value=("https://panel.example.com", "server-token"),
+            ),
+            patch.object(
+                instances.xiaov2board,
+                "get_auto_deploy_node_profile",
+                side_effect=xiaov2board.Xiaov2boardError(
+                    "v2node 节点 #4 不满足自动部署要求: "
+                    "network_settings.mode 必须是 auto 或 packet-up"
+                ),
+            ),
+        ):
+            with self.assertRaises(HTTPException) as raised:
+                await instances.create_instance(
+                    _request(
+                        xiaov2board_template_id=None,
+                        xiaov2board_node_id=4,
+                        xiaov2board_node_type="v2node",
+                        auto_deploy_v2node=True,
+                    ),
+                    user=user,
+                    db=db,
+                )
+
+        self.assertEqual(raised.exception.status_code, 400)
+        self.assertIn("network_settings.mode", raised.exception.detail)
+        build_user_data.assert_not_called()
+        create_aws.assert_not_called()
         lock.release.assert_called_once()
 
 

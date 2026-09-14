@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.database import SessionLocal
-from app.models import AwsCredential, OperationLog, User
+from app.models import AwsCredential, InstanceSetting, OperationLog, User
 from app.services import lightsail as ls
 from app.services import notifications
 from app.services.ip_monitor import check_all_monitors
@@ -35,6 +35,68 @@ _sync_lock = Lock()
 
 class SyncInProgressError(RuntimeError):
     pass
+
+
+def _maybe_send_traffic_warning(
+    db: Session,
+    user: User,
+    cred: AwsCredential,
+    setting: InstanceSetting | None,
+    region: str,
+    name: str,
+    year_month: str,
+    used_gb: float,
+    limit_gb: float | None,
+    auto_stop: bool,
+) -> InstanceSetting | None:
+    if limit_gb is None:
+        return setting
+
+    if limit_gb > 0:
+        percent = round(used_gb / limit_gb * 100, 2)
+    else:
+        percent = 100.0 if used_gb > 0 else 0.0
+    alert_level = 95 if percent >= 95 else 80 if percent >= 80 else 0
+
+    if setting is None:
+        if alert_level == 0:
+            return None
+        setting = InstanceSetting(
+            user_id=user.id,
+            credential_id=cred.id,
+            region=region,
+            instance_name=name,
+            auto_stop_on_limit=auto_stop,
+        )
+        db.add(setting)
+
+    if setting.traffic_alert_year_month != year_month:
+        setting.traffic_alert_year_month = year_month
+        setting.traffic_alert_level = 0
+
+    if alert_level <= (setting.traffic_alert_level or 0):
+        return setting
+
+    sent = notifications.send_notification(
+        "traffic_warning",
+        f"Lightsail 流量使用预警（{alert_level}%）",
+        (
+            f"{region}/{name}: 已使用 {used_gb:.2f} GB / {limit_gb:.2f} GB "
+            f"（{percent:.2f}%），自动关机{'已开启' if auto_stop else '未开启'}"
+        ),
+        {
+            "region": region,
+            "name": name,
+            "used_gb": used_gb,
+            "limit_gb": limit_gb,
+            "percent": percent,
+            "auto_stop": auto_stop,
+        },
+    )
+    if sent:
+        setting.traffic_alert_level = alert_level
+        db.add(setting)
+    return setting
 
 
 def _sync_credential(db: Session, user: User, cred: AwsCredential) -> int:
@@ -90,6 +152,18 @@ def _sync_credential(db: Session, user: User, cred: AwsCredential) -> int:
                 limit = effective_limit_gb(user, setting)
                 auto_stop = effective_auto_stop(user, setting)
                 total_gb = bytes_to_gb((inn or 0) + (out or 0))
+                setting = _maybe_send_traffic_warning(
+                    db,
+                    user,
+                    cred,
+                    setting,
+                    region,
+                    name,
+                    ym,
+                    total_gb,
+                    limit,
+                    auto_stop,
+                )
                 state = (inst.get("state") or "").lower()
                 if (
                     auto_stop

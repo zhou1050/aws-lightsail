@@ -26,6 +26,7 @@ import api, {
   V2NodeProtocol,
   getErrorMessage,
 } from '../api/client'
+import { nodePresets } from '../utils/nodePresets'
 
 const protocols: V2NodeProtocol[] = [
   'shadowsocks',
@@ -94,6 +95,9 @@ export default function NodesPage() {
   const [modalOpen, setModalOpen] = useState(false)
   const [selectedIds, setSelectedIds] = useState<number[]>([])
   const [batchResult, setBatchResult] = useState<V2NodeBatchDeleteResult | null>(null)
+  const [selectedPresetKey, setSelectedPresetKey] = useState<string>()
+
+  const selectedPreset = nodePresets.find((preset) => preset.key === selectedPresetKey)
 
   const load = async () => {
     setLoading(true)
@@ -113,6 +117,7 @@ export default function NodesPage() {
 
   const openCreate = () => {
     setEditing(null)
+    setSelectedPresetKey(undefined)
     form.resetFields()
     form.setFieldsValue({
       group_id: [1],
@@ -132,6 +137,7 @@ export default function NodesPage() {
 
   const openEdit = (node: V2Node) => {
     setEditing(node)
+    setSelectedPresetKey(undefined)
     form.resetFields()
     form.setFieldsValue({
       ...node,
@@ -144,6 +150,12 @@ export default function NodesPage() {
       padding_scheme: jsonText(node.padding_scheme),
     })
     setModalOpen(true)
+  }
+
+  const applyPreset = (key?: string) => {
+    setSelectedPresetKey(key)
+    const preset = nodePresets.find((item) => item.key === key)
+    if (preset) form.setFieldsValue(preset.fields)
   }
 
   const save = async (values: NodeFormValues) => {
@@ -347,6 +359,37 @@ export default function NodesPage() {
           description="本工具不会生成、保存或提交 private/public key、ech_key、ech_config 等密钥字段。"
         />
         <Form<NodeFormValues> form={form} layout="vertical" onFinish={(values) => void save(values)}>
+          <Form.Item label="从预设开始">
+            <Select
+              allowClear
+              value={selectedPresetKey}
+              placeholder="选择一个预设填充表单，所有字段仍可修改"
+              options={nodePresets.map((preset) => ({
+                value: preset.key,
+                label: `${preset.label}${preset.autoDeployable ? ' · 支持自动部署' : ''}`,
+              }))}
+              onChange={applyPreset}
+            />
+          </Form.Item>
+          {selectedPreset && (
+            <Alert
+              showIcon
+              type={selectedPreset.autoDeployable ? 'info' : 'warning'}
+              style={{ marginBottom: 16 }}
+              message={selectedPreset.label}
+              description={
+                <Space direction="vertical" size={2}>
+                  <span>{selectedPreset.description}</span>
+                  <span>注意：{selectedPreset.caveat}</span>
+                  {!selectedPreset.autoDeployable && (
+                    <Typography.Text strong>
+                      此模板不支持开机自动部署，新实例需自行安装服务端
+                    </Typography.Text>
+                  )}
+                </Space>
+              }
+            />
+          )}
           <Row gutter={16}>
             <Col xs={24} md={8}>
               <Form.Item name="group_id" label="用户组 ID" rules={[{ required: true, message: '至少填写一个用户组 ID' }]}>
@@ -427,6 +470,27 @@ export default function NodesPage() {
                     <Col xs={24} md={8}><Form.Item name="obfs_password" label="Obfs Password"><Input.Password /></Form.Item></Col>
                     <Col xs={24} md={8}><Form.Item name="tags" label="标签"><Select mode="tags" /></Form.Item></Col>
                     <Col xs={24} md={8}><Form.Item name="show" label="订阅中显示" valuePropName="checked"><Switch /></Form.Item></Col>
+                    <Col xs={24}>
+                      <Collapse
+                        ghost
+                        size="small"
+                        items={[
+                          {
+                            key: 'reality-camouflage-guide',
+                            label: <Typography.Text type="secondary">REALITY dest / serverNames 伪装目标怎么选？</Typography.Text>,
+                            children: (
+                              <Typography.Text type="secondary">
+                                <ul style={{ margin: 0, paddingInlineStart: 20 }}>
+                                  <li>必须：国外网站、支持 TLSv1.3 与 HTTP/2，且域名本身不是跳转站。</li>
+                                  <li>加分：IP 地理位置靠近服务器、ServerHello 后的消息能够一并加密、有 OCSP stapling、本身屏蔽中国大陆直连，并允许 TCP/80 与 UDP/443 转发。</li>
+                                  <li>避免：已被墙的域名、与自己业务相关的域名，以及同一台机器的多个节点共用同一个 dest。</li>
+                                </ul>
+                              </Typography.Text>
+                            ),
+                          },
+                        ]}
+                      />
+                    </Col>
                     <Col xs={24}><Form.Item name="tls_settings" label="TLS Settings（JSON）"><Input.TextArea autoSize={{ minRows: 3, maxRows: 10 }} /></Form.Item></Col>
                     <Col xs={24}><Form.Item name="network_settings" label="Network Settings（JSON）"><Input.TextArea autoSize={{ minRows: 3, maxRows: 10 }} /></Form.Item></Col>
                     <Col xs={24}><Form.Item name="encryption_settings" label="Encryption Settings（JSON）"><Input.TextArea autoSize={{ minRows: 3, maxRows: 10 }} /></Form.Item></Col>

@@ -110,6 +110,8 @@ class InstanceSetting(Base):
     monthly_limit_gb: Mapped[float | None] = mapped_column(Float, nullable=True)
     # 勾选后超限才自动关机；默认 False 仅告警
     auto_stop_on_limit: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    traffic_alert_year_month: Mapped[str | None] = mapped_column(String(7), nullable=True)
+    traffic_alert_level: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     note: Mapped[str | None] = mapped_column(String(255), nullable=True)
     monitor_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     monitor_port: Mapped[int] = mapped_column(Integer, default=443, nullable=False)

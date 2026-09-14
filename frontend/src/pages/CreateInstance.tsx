@@ -2,6 +2,7 @@ import {
   Alert,
   Button,
   Card,
+  Checkbox,
   Divider,
   Form,
   Input,
@@ -57,6 +58,7 @@ interface PanelNode {
   tags?: string[] | null
   show?: number | boolean | null
   available_status?: number | null
+  bound_instance?: { region: string; name: string } | null
 }
 
 /** 镜像下拉文案：必须带上版本，否则多个 Ubuntu/Debian 会显示成同一项 */
@@ -73,8 +75,9 @@ function blueprintLabel(b: Blueprint): string {
 }
 
 function autoDeployBlockReason(node?: PanelNode): string | null {
-  if (!node) return '请先选择一个节点模板。'
-  if (node.protocol !== 'vless') return '自动部署只支持 protocol=vless 的模板。'
+  if (!node) return '请先选择一个 v2node 节点或节点模板。'
+  if (node.type !== 'v2node') return '自动部署只支持现有 v2node 节点或 v2node 模板。'
+  if (node.protocol !== 'vless') return '自动部署只支持 protocol=vless 的节点。'
   if (node.listen_ip === '127.0.0.1' || Number(node.tls) === 1) {
     if (Number(node.tls) !== 1) return 'Nginx 掩护模板必须设置 tls=1（真实证书）。'
     if (node.listen_ip !== '127.0.0.1') return 'Nginx 掩护模板必须设置 listen_ip=127.0.0.1。'
@@ -152,6 +155,7 @@ export default function CreateInstancePage() {
   const [submitting, setSubmitting] = useState(false)
   const [selectedPlatform, setSelectedPlatform] = useState<string | undefined>()
   const selectedTemplateId = Form.useWatch('node_template_id', form)
+  const selectedNodeBinding = Form.useWatch('node_binding', form)
   const autoDeployV2Node = Form.useWatch('auto_deploy_v2node', form)
   const navigate = useNavigate()
 
@@ -162,10 +166,15 @@ export default function CreateInstancePage() {
     (node) => !(node.type === 'v2node' && Array.isArray(node.tags) && node.tags.includes('template')),
   )
   const selectedTemplate = templateNodes.find((node) => node.id === Number(selectedTemplateId))
-  const autoDeployReason = autoDeployBlockReason(selectedTemplate)
-  const autoDeployableTemplate = Boolean(selectedTemplate && !autoDeployReason)
+  const selectedBoundNode = bindablePanelNodes.find(
+    (node) => `${node.type}:${node.id}` === selectedNodeBinding,
+  )
+  const selectedAutoDeployNode = selectedTemplate || selectedBoundNode
+  const autoDeployReason = autoDeployBlockReason(selectedAutoDeployNode)
+  const autoDeployableSelection = Boolean(selectedAutoDeployNode && !autoDeployReason)
   const nginxCoverSelected = Boolean(
-    selectedTemplate?.listen_ip === '127.0.0.1' && Number(selectedTemplate?.tls) === 1,
+    selectedAutoDeployNode?.listen_ip === '127.0.0.1'
+    && Number(selectedAutoDeployNode?.tls) === 1,
   )
 
   useEffect(() => {
@@ -269,6 +278,7 @@ export default function CreateInstancePage() {
             monitor_cooldown_minutes: 360,
             auto_change_ip: false,
             auto_deploy_v2node: false,
+            takeover_bound_node: false,
           }}
           onFinish={async (values) => {
             setSubmitting(true)
@@ -466,16 +476,42 @@ export default function CreateInstancePage() {
                 placeholder={bindablePanelNodes.length ? '可选：选择一个现有节点' : '请先到“面板联动”配置并测试连接'}
                 options={bindablePanelNodes.map((node) => ({
                   value: `${node.type}:${node.id}`,
-                  label: `${Number(node.available_status || 0) > 0 ? '在线' : '离线'} · ${node.name || '节点'} · ${node.type}#${node.id} · ${node.host || '-'}`,
+                  label: `${Number(node.available_status || 0) > 0 ? '在线' : '离线'} · ${node.name || '节点'} · ${node.type}#${node.id} · ${node.host || '-'}${node.bound_instance ? ` · 已绑定 ${node.bound_instance.region}/${node.bound_instance.name}` : ''}`,
                 }))}
                 onChange={(value) => {
+                  form.setFieldValue('takeover_bound_node', false)
+                  form.setFieldValue('target_hostname', undefined)
                   if (value) {
                     form.setFieldValue('node_template_id', undefined)
+                    const node = bindablePanelNodes.find(
+                      (item) => `${item.type}:${item.id}` === value,
+                    )
+                    if (autoDeployBlockReason(node)) {
+                      form.setFieldValue('auto_deploy_v2node', false)
+                    }
+                  } else if (!form.getFieldValue('node_template_id')) {
                     form.setFieldValue('auto_deploy_v2node', false)
                   }
                 }}
               />
             </Form.Item>
+          ) : null}
+          {user?.is_admin && selectedBoundNode?.bound_instance ? (
+            <>
+              <Form.Item name="takeover_bound_node" valuePropName="checked">
+                <Checkbox>
+                  接管该节点（会从原实例 {selectedBoundNode.bound_instance.region}/
+                  {selectedBoundNode.bound_instance.name} 解绑）
+                </Checkbox>
+              </Form.Item>
+              <Alert
+                type="warning"
+                showIcon
+                style={{ marginBottom: 24 }}
+                message="迁移完成后必须停止或删除旧实例"
+                description="否则新旧两台机器会同时以同一 node_id 向面板上报，导致流量统计和在线人数错乱。"
+              />
+            </>
           ) : null}
           {user?.is_admin ? (
             <Form.Item
@@ -493,7 +529,10 @@ export default function CreateInstancePage() {
                   label: `${node.name || '模板'} · ${node.protocol || '-'} / ${node.network || '-'} / TLS ${node.tls ?? '-'} · 端口 ${node.port || '-'}`,
                 }))}
                 onChange={(value) => {
-                  if (value) form.setFieldValue('node_binding', undefined)
+                  if (value) {
+                    form.setFieldValue('node_binding', undefined)
+                    form.setFieldValue('takeover_bound_node', false)
+                  }
                   form.setFieldValue('target_hostname', undefined)
                   const template = templateNodes.find((node) => node.id === Number(value))
                   if (autoDeployBlockReason(template)) {
@@ -508,19 +547,21 @@ export default function CreateInstancePage() {
               name="auto_deploy_v2node"
               label="自动部署 v2node"
               valuePropName="checked"
-              dependencies={["node_template_id"]}
+              dependencies={["node_template_id", "node_binding"]}
               extra={
-                autoDeployableTemplate
+                autoDeployableSelection
                   ? nginxCoverSelected
-                    ? 'Nginx 掩护档：预建域名节点，更新 dnsmgr A 记录，再由开机脚本等待证书并配置本机 Nginx。'
+                    ? selectedBoundNode
+                      ? 'Nginx 掩护档迁移：沿用现有节点域名，更新 dnsmgr A 记录，再由开机脚本等待证书并配置本机 Nginx。'
+                      : 'Nginx 掩护档：预建域名节点，更新 dnsmgr A 记录，再由开机脚本等待证书并配置本机 Nginx。'
                     : '支持 XHTTP auto、XHTTP packet-up 和 TCP+Vision 三档 REALITY 直连。'
                   : autoDeployReason
               }
               rules={[
                 () => ({
                   validator: async (_, enabled) => {
-                    if (enabled && !autoDeployableTemplate) {
-                      throw new Error(autoDeployReason || '当前模板不支持自动部署')
+                    if (enabled && !autoDeployableSelection) {
+                      throw new Error(autoDeployReason || '当前节点不支持自动部署')
                     }
                   },
                 }),
@@ -528,7 +569,7 @@ export default function CreateInstancePage() {
             >
               <Switch
                 disabled={
-                  !autoDeployableTemplate
+                  !autoDeployableSelection
                   || Boolean(selectedPlatform?.toUpperCase().includes('WIN'))
                 }
                 onChange={(enabled) => {
@@ -537,7 +578,7 @@ export default function CreateInstancePage() {
               />
             </Form.Item>
           ) : null}
-          {user?.is_admin && autoDeployV2Node && nginxCoverSelected ? (
+          {user?.is_admin && autoDeployV2Node && nginxCoverSelected && selectedTemplateId ? (
             <Form.Item
               name="target_hostname"
               label="目标主机名"
