@@ -313,6 +313,9 @@ class Xiaov2boardTest(unittest.TestCase):
             tls_settings={
                 "dest": "new.example.com:443",
                 "server_name": "new.example.com",
+                "short_id": "11223344",
+                "fingerprint": "chrome",
+                "xver": 0,
             },
             encryption_settings={"padding": "new"},
         )
@@ -329,6 +332,72 @@ class Xiaov2boardTest(unittest.TestCase):
         self.assertEqual(encryption["padding"], "new")
         self.assertEqual(encryption["ech_key"], "panel-ech-key")
         self.assertEqual(encryption["ech_config"], "panel-ech-config")
+
+    @patch("app.services.xiaov2board.runtime_config")
+    @patch("app.services.xiaov2board._auth", return_value="jwt")
+    @patch("app.services.xiaov2board._nodes")
+    @patch("app.services.xiaov2board.httpx.Client")
+    def test_reality_update_removes_omitted_ech_server_name_but_keeps_keys(
+        self, client_cls, nodes, _auth, runtime_config
+    ):
+        runtime_config.return_value = xiaov2board.RuntimeConfig(
+            True, "https://panel.example.com", "admin", "a@b.c", "pwd", True, "database"
+        )
+        raw = _raw_reality_node()
+        raw["tls_settings"]["ech_server_name"] = "old-ech.example.com"
+        nodes.return_value = [raw]
+        client = MagicMock()
+        client_cls.return_value.__enter__.return_value = client
+        client.post.return_value.json.return_value = {"data": True}
+
+        xiaov2board.update_node(
+            17,
+            tls_settings={
+                "dest": "old.example.com:443",
+                "server_name": "old.example.com",
+                "short_id": "11223344",
+                "fingerprint": "chrome",
+                "xver": 0,
+            },
+        )
+
+        tls = client.post.call_args.kwargs["json"]["tls_settings"]
+        self.assertNotIn("ech_server_name", tls)
+        self.assertEqual(tls["private_key"], "panel-private-key")
+        self.assertEqual(tls["public_key"], "panel-public-key")
+
+    @patch("app.services.xiaov2board.runtime_config")
+    @patch("app.services.xiaov2board._auth", return_value="jwt")
+    @patch("app.services.xiaov2board._nodes")
+    @patch("app.services.xiaov2board.httpx.Client")
+    def test_reality_update_removes_omitted_ordinary_field(
+        self, client_cls, nodes, _auth, runtime_config
+    ):
+        runtime_config.return_value = xiaov2board.RuntimeConfig(
+            True, "https://panel.example.com", "admin", "a@b.c", "pwd", True, "database"
+        )
+        raw = _raw_reality_node()
+        raw["tls_settings"]["reject_unknown_sni"] = 1
+        nodes.return_value = [raw]
+        client = MagicMock()
+        client_cls.return_value.__enter__.return_value = client
+        client.post.return_value.json.return_value = {"data": True}
+
+        xiaov2board.update_node(
+            17,
+            tls_settings={
+                "dest": "old.example.com:443",
+                "server_name": "old.example.com",
+                "short_id": "11223344",
+                "fingerprint": "chrome",
+                "xver": 0,
+            },
+        )
+
+        tls = client.post.call_args.kwargs["json"]["tls_settings"]
+        self.assertNotIn("reject_unknown_sni", tls)
+        self.assertEqual(tls["private_key"], "panel-private-key")
+        self.assertEqual(tls["public_key"], "panel-public-key")
 
     @patch("app.services.xiaov2board.runtime_config")
     @patch("app.services.xiaov2board._auth", return_value="jwt")

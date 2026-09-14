@@ -344,19 +344,30 @@ def _normalized_field_name(value: Any) -> str:
 
 def _merge_settings_preserving_generated(
     original: dict[str, Any] | None,
-    changes: dict[str, Any] | None,
+    submitted: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    """Deep-merge editable settings while keeping panel-owned keys byte-for-byte."""
-    result = deepcopy(original) if isinstance(original, dict) else {}
-    for key, value in (changes or {}).items():
-        if _normalized_field_name(key) in _GENERATED_KEY_NAMES:
-            # The panel's save() regenerates REALITY keys when private_key is
-            # absent. Updates may only echo the raw value read from the panel.
-            continue
-        if isinstance(value, dict) and isinstance(result.get(key), dict):
-            result[key] = _merge_settings_preserving_generated(result[key], value)
-        else:
-            result[key] = deepcopy(value)
+    """Use submitted settings as complete, restoring only panel-owned keys."""
+    result = _without_generated_keys(submitted) if isinstance(submitted, dict) else {}
+
+    def restore_generated(source: Any, target: dict[str, Any]) -> bool:
+        restored = False
+        if not isinstance(source, dict):
+            return restored
+        for key, value in source.items():
+            if _normalized_field_name(key) in _GENERATED_KEY_NAMES:
+                # V2nodeController.php save() regenerates REALITY keys when
+                # private_key is absent. Only the raw panel value may be echoed.
+                target[key] = deepcopy(value)
+                restored = True
+            elif isinstance(value, dict):
+                child = target.get(key)
+                child_target = deepcopy(child) if isinstance(child, dict) else {}
+                if restore_generated(value, child_target):
+                    target[key] = child_target
+                    restored = True
+        return restored
+
+    restore_generated(original, result)
     return result
 
 
@@ -1790,7 +1801,16 @@ def create_node_from_template(
 
 
 def update_node(node_id: int, **fields: Any) -> dict[str, Any]:
-    """Merge requested fields into the panel's full v2node save payload."""
+    """Merge top-level fields into a full panel payload.
+
+    A supplied ``tls_settings`` or ``encryption_settings`` mapping is the
+    complete desired configuration, not a partial patch: omitted editable
+    fields are deleted. Only panel-generated key material is restored from the
+    raw node. Callers that update either mapping must therefore send all of its
+    editable fields.
+    """
+    tls_settings_supplied = "tls_settings" in fields
+    encryption_settings_supplied = "encryption_settings" in fields
     updates = _prepare_v2node_payload(fields, require_all=False)
     config = runtime_config()
     with httpx.Client(timeout=15, verify=config.verify_ssl) as client:
@@ -1815,7 +1835,7 @@ def update_node(node_id: int, **fields: Any) -> dict[str, Any]:
         incoming_encryption = updates.pop("encryption_settings", None)
         payload.update(updates)
         if original_tls == 2 and final_tls == 2:
-            if incoming_tls is not None:
+            if tls_settings_supplied:
                 payload["tls_settings"] = _merge_settings_preserving_generated(
                     node.get("tls_settings"), incoming_tls
                 )
@@ -1831,19 +1851,24 @@ def update_node(node_id: int, **fields: Any) -> dict[str, Any]:
             payload["tls_settings"] = _without_named_fields(
                 incoming_tls, _REALITY_ONLY_TLS_FIELD_NAMES
             )
-        elif incoming_tls is not None:
-            payload["tls_settings"] = _merge_settings_preserving_generated(
-                node.get("tls_settings"), incoming_tls
-            )
+        elif tls_settings_supplied:
+            payload["tls_settings"] = _without_generated_keys(incoming_tls or {})
         if original_tls != final_tls:
-            payload["encryption_settings"] = _without_generated_keys(
-                _merge_settings_preserving_generated(
-                    node.get("encryption_settings"), incoming_encryption
-                )
+            encryption_base = (
+                incoming_encryption
+                if encryption_settings_supplied
+                else node.get("encryption_settings")
             )
-        elif incoming_encryption is not None:
+            payload["encryption_settings"] = _without_generated_keys(
+                encryption_base or {}
+            )
+        elif original_tls == 2 and encryption_settings_supplied:
             payload["encryption_settings"] = _merge_settings_preserving_generated(
                 node.get("encryption_settings"), incoming_encryption
+            )
+        elif encryption_settings_supplied:
+            payload["encryption_settings"] = _without_generated_keys(
+                incoming_encryption or {}
             )
         missing = sorted(
             field for field in V2NODE_REQUIRED_FIELDS if payload.get(field) is None
