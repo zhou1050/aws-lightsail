@@ -371,6 +371,9 @@ def migrate_schema() -> None:
             "orphan_exclude_tags VARCHAR(512) DEFAULT 'relay' NOT NULL",
         )
 
+    if "sni_entries" in tables:
+        _add_column_if_missing("sni_entries", "check_error VARCHAR(512)")
+
     if "entry_points" in tables:
         _add_column_if_missing(
             "entry_points", "management_mode VARCHAR(16) DEFAULT 'direct' NOT NULL"

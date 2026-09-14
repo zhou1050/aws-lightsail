@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
+import logging
 import re
 import socket
 import ssl
@@ -14,9 +16,14 @@ from urllib.parse import urljoin, urlsplit
 
 from sqlalchemy.orm import Session
 
+import httpx
+
+from app.config import get_settings
 from app.database import SessionLocal
 from app.models import SniEntry
 from app.services import notifications, xiaov2board
+
+logger = logging.getLogger(__name__)
 
 _DOMAIN_LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 _RECHECK_MIN_AGE = timedelta(hours=20)
@@ -58,16 +65,54 @@ def _aware(value: datetime | None) -> datetime | None:
     return value.astimezone(timezone.utc)
 
 
-def _resolve_public_addresses(domain: str) -> list[str]:
-    try:
-        records = socket.getaddrinfo(domain, 443, type=socket.SOCK_STREAM)
-    except OSError as exc:
-        raise SniLibraryError(f"DNS 解析失败: {exc}") from exc
-    addresses = list(dict.fromkeys(item[4][0] for item in records))
+def _query_public_dns(domain: str, resolver_url: str, timeout: float) -> list[str]:
+    addresses: list[str] = []
+    errors: list[str] = []
+    with httpx.Client(timeout=timeout) as client:
+        for record_type in ("A", "AAAA"):
+            try:
+                response = client.get(
+                    resolver_url,
+                    params={"name": domain, "type": record_type},
+                    headers={"accept": "application/dns-json"},
+                )
+                response.raise_for_status()
+                payload = response.json()
+                if int(payload.get("Status", -1)) != 0:
+                    errors.append(f"{record_type} 状态码 {payload.get('Status')}")
+                    continue
+                for answer in payload.get("Answer") or []:
+                    if answer.get("type") not in {1, 28}:
+                        continue
+                    candidate = str(answer.get("data") or "").strip()
+                    try:
+                        ipaddress.ip_address(candidate)
+                    except ValueError:
+                        continue
+                    addresses.append(candidate)
+            except (httpx.HTTPError, ValueError, TypeError) as exc:
+                errors.append(f"{record_type}: {exc}")
+    if not addresses and errors:
+        raise SniLibraryError(f"公共 DNS 解析失败: {'; '.join(errors)}")
+    return list(dict.fromkeys(addresses))
+
+
+def _resolve_public_addresses(domain: str, timeout: float = 10.0) -> list[str]:
+    resolver_url = get_settings().sni_dns_resolver_url.strip()
+    if not resolver_url:
+        raise SniLibraryError("未配置公共 DNS 解析器地址")
+    addresses = _query_public_dns(domain, resolver_url, timeout)
     if not addresses:
-        raise SniLibraryError("DNS 未返回可连接地址")
-    if any(not ipaddress.ip_address(address).is_global for address in addresses):
-        raise SniLibraryError("域名解析到非公网地址，拒绝探测")
+        raise SniLibraryError("公共 DNS 未返回 A/AAAA 地址")
+    rejected = [
+        address
+        for address in addresses
+        if not ipaddress.ip_address(address).is_global
+    ]
+    if rejected:
+        raise SniLibraryError(
+            f"公共 DNS 解析到非公网地址，拒绝探测: {', '.join(rejected)}"
+        )
     return addresses
 
 
@@ -165,8 +210,8 @@ def _has_ocsp_stapling(domain: str, address: str, timeout: float) -> bool:
             timeout=timeout,
             check=False,
         )
-    except (OSError, subprocess.SubprocessError):
-        return False
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise SniLibraryError(f"OCSP 检查失败: {exc}") from exc
     output = f"{result.stdout}\n{result.stderr}"
     return "OCSP Response Status: successful" in output
 
@@ -175,43 +220,48 @@ def check_domain(domain: str, timeout: float = 10.0) -> dict[str, Any]:
     normalized = normalize_domain(domain)
     checked_at = datetime.now(timezone.utc)
     result: dict[str, Any] = {
-        "tls13_ok": False,
-        "http2_ok": False,
+        "tls13_ok": None,
+        "http2_ok": None,
         "is_redirect": None,
         "ocsp_stapling": None,
-        "reachable_from_host": False,
+        "reachable_from_host": None,
         "latency_ms": None,
         "cert_expires_at": None,
         "last_checked_at": checked_at,
         "error": None,
     }
     try:
-        addresses = _resolve_public_addresses(normalized)
+        addresses = _resolve_public_addresses(normalized, timeout)
         tls_result = _tls_probe(normalized, addresses[0], timeout)
+        redirect = _redirects_to_other_domain(normalized, addresses[0], timeout)
+        ocsp_stapling = _has_ocsp_stapling(normalized, addresses[0], timeout)
         result.update(
             {
                 "tls13_ok": tls_result["tls_version"] == "TLSv1.3",
                 "http2_ok": tls_result["alpn"] == "h2",
+                "is_redirect": redirect,
+                "ocsp_stapling": ocsp_stapling,
                 "reachable_from_host": True,
                 "latency_ms": tls_result["latency_ms"],
                 "cert_expires_at": tls_result["cert_expires_at"],
             }
         )
-        try:
-            result["is_redirect"] = _redirects_to_other_domain(
-                normalized, addresses[0], timeout
-            )
-        except Exception as exc:  # noqa: BLE001
-            result["error"] = f"HTTP 检查失败: {exc}"
-        result["ocsp_stapling"] = _has_ocsp_stapling(
-            normalized, addresses[0], timeout
-        )
     except Exception as exc:  # noqa: BLE001
+        for field in (
+            "tls13_ok",
+            "http2_ok",
+            "is_redirect",
+            "ocsp_stapling",
+            "reachable_from_host",
+            "latency_ms",
+            "cert_expires_at",
+        ):
+            result[field] = None
         result["error"] = str(exc)
     return result
 
 
-def automatic_checks_ok(value: Any, now: datetime | None = None) -> bool:
+def automatic_checks_ok(value: Any, now: datetime | None = None) -> bool | None:
     expires_at = _aware(
         value.get("cert_expires_at")
         if isinstance(value, dict)
@@ -221,26 +271,38 @@ def automatic_checks_ok(value: Any, now: datetime | None = None) -> bool:
     def field(name: str) -> Any:
         return value.get(name) if isinstance(value, dict) else getattr(value, name, None)
 
-    return bool(
-        field("reachable_from_host") is True
-        and field("tls13_ok") is True
-        and field("http2_ok") is True
-        and field("is_redirect") is False
-        and expires_at is not None
-        and expires_at > (now or datetime.now(timezone.utc))
-    )
+    if (
+        field("reachable_from_host") is False
+        or field("tls13_ok") is False
+        or field("http2_ok") is False
+        or field("is_redirect") is True
+        or (expires_at is not None and expires_at <= (now or datetime.now(timezone.utc)))
+    ):
+        return False
+    if (
+        field("reachable_from_host") is None
+        or field("tls13_ok") is None
+        or field("http2_ok") is None
+        or field("is_redirect") is None
+        or expires_at is None
+    ):
+        return None
+    return True
 
 
 def is_qualified(entry: SniEntry, now: datetime | None = None) -> bool:
-    return automatic_checks_ok(entry, now) and entry.cn_reachable is True
+    return automatic_checks_ok(entry, now) is True and entry.cn_reachable is True
 
 
 def qualification_status(entry: SniEntry, now: datetime | None = None) -> str:
     if entry.last_checked_at is None:
         return "unverified"
-    if is_qualified(entry, now):
+    automatic_ok = automatic_checks_ok(entry, now)
+    if automatic_ok is None:
+        return "unverified"
+    if automatic_ok is True and entry.cn_reachable is True:
         return "qualified"
-    if automatic_checks_ok(entry, now) and entry.cn_reachable is None:
+    if automatic_ok is True and entry.cn_reachable is None:
         return "cn_unverified"
     return "unqualified"
 
@@ -257,12 +319,44 @@ def apply_check_result(entry: SniEntry, result: dict[str, Any]) -> None:
         "last_checked_at",
     ):
         setattr(entry, field, result.get(field))
+    entry.check_error = result.get("error")
 
 
 def check_and_update_entry(entry: SniEntry) -> dict[str, Any]:
     result = check_domain(entry.domain)
     apply_check_result(entry, result)
     return result
+
+
+def _check_entry_in_new_session(user_id: int, entry_id: int) -> None:
+    db = SessionLocal()
+    try:
+        entry = (
+            db.query(SniEntry)
+            .filter(SniEntry.id == entry_id, SniEntry.user_id == user_id)
+            .first()
+        )
+        if entry is None:
+            return
+        check_and_update_entry(entry)
+        db.add(entry)
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.exception("后台校验 SNI 失败 user=%s entry=%s", user_id, entry_id)
+    finally:
+        db.close()
+
+
+async def check_entries_in_background(user_id: int, entry_ids: list[int]) -> None:
+    """Check SNI entries off the event loop, with at most five concurrent probes."""
+    semaphore = asyncio.Semaphore(5)
+
+    async def check_one(entry_id: int) -> None:
+        async with semaphore:
+            await asyncio.to_thread(_check_entry_in_new_session, user_id, entry_id)
+
+    await asyncio.gather(*(check_one(entry_id) for entry_id in entry_ids))
 
 
 def bind_entry_to_node(
@@ -356,7 +450,7 @@ def recheck_all_sni_entries(now: datetime | None = None) -> int:
             apply_check_result(entry, result)
             db.add(entry)
             checked += 1
-            if was_qualified and not is_qualified(entry, checked_now):
+            if was_qualified and qualification_status(entry, checked_now) == "unqualified":
                 notifications.send_notification(
                     "sni_became_unqualified",
                     "SNI 已变为不合格",

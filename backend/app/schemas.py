@@ -676,6 +676,33 @@ class SniEntryCreate(BaseModel):
     note: str | None = Field(default=None, max_length=255)
 
 
+class SniBatchCreate(BaseModel):
+    domains: list[str] = Field(min_length=1)
+    note: str | None = Field(default=None, max_length=255)
+
+
+class SniBatchIds(BaseModel):
+    ids: list[int] = Field(min_length=1)
+
+    @field_validator("ids")
+    @classmethod
+    def validate_ids(cls, value: list[int]) -> list[int]:
+        if any(item < 1 for item in value):
+            raise ValueError("SNI ID 必须是正整数")
+        return list(dict.fromkeys(value))
+
+
+class SniBatchCnReachabilityUpdate(SniBatchIds):
+    cn_reachable: bool | None = None
+
+
+class SniBatchResult(BaseModel):
+    domain: str | None = None
+    id: int | None = None
+    status: Literal["added", "skipped", "invalid", "deleted", "failed"]
+    reason: str
+
+
 class SniCnReachabilityUpdate(BaseModel):
     cn_reachable: bool | None = None
 
@@ -699,11 +726,12 @@ class SniEntryOut(BaseModel):
     latency_ms: float | None = None
     cert_expires_at: datetime | None = None
     last_checked_at: datetime | None = None
+    check_error: str | None = None
     cn_reachable: bool | None = None
     cn_marked_at: datetime | None = None
     bound_node_id: int | None = None
     bound_node_type: str | None = None
-    automatic_ok: bool = False
+    automatic_ok: bool | None = None
     qualified: bool = False
     qualification_status: Literal["unverified", "cn_unverified", "qualified", "unqualified"]
 

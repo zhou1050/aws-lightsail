@@ -1,13 +1,23 @@
 from datetime import datetime, timezone
+from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.deps import get_current_admin
 from app.models import OperationLog, SniEntry, User
-from app.schemas import SniBindingUpdate, SniCnReachabilityUpdate, SniEntryCreate, SniEntryOut
+from app.schemas import (
+    SniBatchCnReachabilityUpdate,
+    SniBatchCreate,
+    SniBatchIds,
+    SniBatchResult,
+    SniBindingUpdate,
+    SniCnReachabilityUpdate,
+    SniEntryCreate,
+    SniEntryOut,
+)
 from app.services import sni_library
 
 router = APIRouter(prefix="/sni", tags=["sni"])
@@ -36,15 +46,26 @@ def _public_entry(entry: SniEntry) -> SniEntryOut:
 
 @router.get("", response_model=list[SniEntryOut])
 def list_sni_entries(
+    qualification: Literal["qualified", "cn_unverified", "unqualified", "pending"] | None = None,
+    binding: Literal["bound", "unbound"] | None = None,
+    keyword: str | None = None,
     user: User = Depends(get_current_admin), db: Session = Depends(get_db)
 ) -> list[SniEntryOut]:
-    entries = (
-        db.query(SniEntry)
-        .filter(SniEntry.user_id == user.id)
-        .order_by(SniEntry.domain.asc())
-        .all()
-    )
-    return [_public_entry(entry) for entry in entries]
+    query = db.query(SniEntry).filter(SniEntry.user_id == user.id)
+    if binding == "bound":
+        query = query.filter(SniEntry.bound_node_id.isnot(None))
+    elif binding == "unbound":
+        query = query.filter(SniEntry.bound_node_id.is_(None))
+    if keyword and keyword.strip():
+        query = query.filter(SniEntry.domain.ilike(f"%{keyword.strip()}%"))
+    entries = query.order_by(SniEntry.domain.asc()).all()
+    public_entries = [_public_entry(entry) for entry in entries]
+    if qualification:
+        wanted = "unverified" if qualification == "pending" else qualification
+        public_entries = [
+            entry for entry in public_entries if entry.qualification_status == wanted
+        ]
+    return public_entries
 
 
 @router.post("", response_model=SniEntryOut, status_code=status.HTTP_201_CREATED)
@@ -66,6 +87,225 @@ def create_sni_entry(
         raise HTTPException(status_code=409, detail="该域名已在 SNI 库中") from exc
     db.refresh(entry)
     return _public_entry(entry)
+
+
+@router.post(
+    "/batch", response_model=list[SniBatchResult], response_model_exclude_none=True
+)
+def batch_create_sni_entries(
+    body: SniBatchCreate,
+    background_tasks: BackgroundTasks,
+    user: User = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> list[dict]:
+    if len(body.domains) > 50:
+        raise HTTPException(status_code=400, detail="单次最多添加 50 个域名")
+
+    results: list[dict | None] = [None] * len(body.domains)
+    normalized_items: list[tuple[int, str]] = []
+    seen: set[str] = set()
+    for index, raw_domain in enumerate(body.domains):
+        try:
+            domain = sni_library.normalize_domain(raw_domain)
+        except sni_library.SniLibraryError as exc:
+            results[index] = {
+                "domain": str(raw_domain),
+                "status": "invalid",
+                "reason": str(exc),
+            }
+            continue
+        if domain in seen:
+            results[index] = {
+                "domain": domain,
+                "status": "skipped",
+                "reason": "本次提交中重复",
+            }
+            continue
+        seen.add(domain)
+        normalized_items.append((index, domain))
+
+    candidates = [domain for _, domain in normalized_items]
+    existing = {
+        entry.domain
+        for entry in (
+            db.query(SniEntry).filter(SniEntry.domain.in_(candidates)).all()
+            if candidates
+            else []
+        )
+    }
+    created: list[SniEntry] = []
+    for index, domain in normalized_items:
+        if domain in existing:
+            results[index] = {
+                "domain": domain,
+                "status": "skipped",
+                "reason": "该域名已在 SNI 库中",
+            }
+            continue
+        entry = SniEntry(user_id=user.id, domain=domain, note=body.note)
+        db.add(entry)
+        created.append(entry)
+        results[index] = {
+            "domain": domain,
+            "status": "added",
+            "reason": "已入库并提交后台检测",
+        }
+
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="批量添加时域名发生重复，请重试") from exc
+    created_ids = [entry.id for entry in created]
+    if created_ids:
+        background_tasks.add_task(
+            sni_library.check_entries_in_background, user.id, created_ids
+        )
+    return [result for result in results if result is not None]
+
+
+@router.post(
+    "/batch/check",
+    response_model=list[SniBatchResult],
+    response_model_exclude_none=True,
+)
+def batch_check_sni_entries(
+    body: SniBatchIds,
+    background_tasks: BackgroundTasks,
+    user: User = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> list[dict]:
+    entries = (
+        db.query(SniEntry)
+        .filter(SniEntry.user_id == user.id, SniEntry.id.in_(body.ids))
+        .all()
+    )
+    entry_by_id = {entry.id: entry for entry in entries}
+    results: list[dict] = []
+    queued_ids: list[int] = []
+    for entry_id in body.ids:
+        entry = entry_by_id.get(entry_id)
+        if entry is None:
+            results.append(
+                {"id": entry_id, "status": "failed", "reason": "SNI 条目不存在"}
+            )
+            continue
+        for field in (
+            "tls13_ok",
+            "http2_ok",
+            "is_redirect",
+            "ocsp_stapling",
+            "reachable_from_host",
+            "latency_ms",
+            "cert_expires_at",
+            "check_error",
+        ):
+            setattr(entry, field, None)
+        entry.last_checked_at = None
+        db.add(entry)
+        queued_ids.append(entry_id)
+        results.append(
+            {"id": entry_id, "status": "added", "reason": "已提交后台检测"}
+        )
+    db.commit()
+    if queued_ids:
+        background_tasks.add_task(
+            sni_library.check_entries_in_background, user.id, queued_ids
+        )
+    return results
+
+
+@router.patch(
+    "/batch/cn-reachable",
+    response_model=list[SniBatchResult],
+    response_model_exclude_none=True,
+)
+def batch_update_cn_reachability(
+    body: SniBatchCnReachabilityUpdate,
+    user: User = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> list[dict]:
+    entries = (
+        db.query(SniEntry)
+        .filter(SniEntry.user_id == user.id, SniEntry.id.in_(body.ids))
+        .all()
+    )
+    entry_by_id = {entry.id: entry for entry in entries}
+    marked_at = datetime.now(timezone.utc) if body.cn_reachable is not None else None
+    label = (
+        "未验证"
+        if body.cn_reachable is None
+        else "可访问" if body.cn_reachable else "不可访问"
+    )
+    results: list[dict] = []
+    for entry_id in body.ids:
+        entry = entry_by_id.get(entry_id)
+        if entry is None:
+            results.append(
+                {"id": entry_id, "status": "failed", "reason": "SNI 条目不存在"}
+            )
+            continue
+        entry.cn_reachable = body.cn_reachable
+        entry.cn_marked_at = marked_at
+        db.add(entry)
+        results.append(
+            {"id": entry_id, "status": "added", "reason": f"已标记为{label}"}
+        )
+    db.commit()
+    return results
+
+
+@router.post(
+    "/batch/delete",
+    response_model=list[SniBatchResult],
+    response_model_exclude_none=True,
+)
+def batch_delete_sni_entries(
+    body: SniBatchIds,
+    user: User = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> list[dict]:
+    results: list[dict] = []
+    for entry_id in body.ids:
+        try:
+            entry = (
+                db.query(SniEntry)
+                .filter(SniEntry.id == entry_id, SniEntry.user_id == user.id)
+                .first()
+            )
+            if entry is None:
+                results.append(
+                    {"id": entry_id, "status": "failed", "reason": "SNI 条目不存在"}
+                )
+                continue
+            if entry.bound_node_id is not None:
+                results.append(
+                    {
+                        "id": entry_id,
+                        "status": "skipped",
+                        "reason": "SNI 仍绑定节点，请先为该节点更换其它 SNI",
+                    }
+                )
+                continue
+            domain = entry.domain
+            db.delete(entry)
+            db.add(
+                OperationLog(
+                    user_id=user.id,
+                    action="delete_sni_entry",
+                    target=domain,
+                    status="success",
+                    message="已从 SNI 库批量删除",
+                )
+            )
+            db.commit()
+            results.append(
+                {"id": entry_id, "status": "deleted", "reason": "已删除"}
+            )
+        except Exception as exc:  # noqa: BLE001 - one failed item must not abort the batch
+            db.rollback()
+            results.append({"id": entry_id, "status": "failed", "reason": str(exc)})
+    return results
 
 
 @router.delete("/{entry_id}")

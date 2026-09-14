@@ -266,13 +266,21 @@ export interface SniEntry {
   latency_ms?: number | null
   cert_expires_at?: string | null
   last_checked_at?: string | null
+  check_error?: string | null
   cn_reachable: boolean | null
   cn_marked_at?: string | null
   bound_node_id?: number | null
   bound_node_type?: string | null
-  automatic_ok: boolean
+  automatic_ok: boolean | null
   qualified: boolean
   qualification_status: 'unverified' | 'cn_unverified' | 'qualified' | 'unqualified'
+}
+
+export interface SniBatchResult {
+  domain?: string | null
+  id?: number | null
+  status: 'added' | 'skipped' | 'invalid' | 'deleted' | 'failed'
+  reason: string
 }
 
 export interface ExternalNode {

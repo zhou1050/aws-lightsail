@@ -63,6 +63,77 @@ class SniQualificationTests(unittest.TestCase):
 
             self.assertFalse(sni_library.automatic_checks_ok(result))
 
+    def test_probe_failure_is_unknown_instead_of_unqualified(self):
+        result = {
+            "reachable_from_host": None,
+            "tls13_ok": None,
+            "http2_ok": None,
+            "is_redirect": None,
+            "cert_expires_at": None,
+        }
+
+        self.assertIsNone(sni_library.automatic_checks_ok(result))
+        entry = qualified_entry(
+            tls13_ok=None,
+            http2_ok=None,
+            is_redirect=None,
+            reachable_from_host=None,
+            cert_expires_at=None,
+            check_error="连接超时",
+        )
+        self.assertEqual(sni_library.qualification_status(entry), "unverified")
+
+
+class SniPublicDnsTests(unittest.TestCase):
+    def test_reserved_or_private_public_dns_answer_rejects_with_all_checks_unknown(self):
+        for address in ("198.18.1.10", "10.0.0.8"):
+            with (
+                self.subTest(address=address),
+                patch.object(sni_library, "_query_public_dns", return_value=[address]),
+            ):
+                result = sni_library.check_domain("fixture-sni.invalid")
+
+            self.assertIn("非公网地址", result["error"])
+            for field in (
+                "tls13_ok",
+                "http2_ok",
+                "is_redirect",
+                "ocsp_stapling",
+                "reachable_from_host",
+                "latency_ms",
+                "cert_expires_at",
+            ):
+                self.assertIsNone(result[field])
+
+    def test_public_dns_answer_allows_normal_probe(self):
+        expires_at = datetime.now(timezone.utc) + timedelta(days=30)
+        with (
+            patch.object(
+                sni_library, "_query_public_dns", return_value=["93.184.216.34"]
+            ) as query_dns,
+            patch.object(
+                sni_library,
+                "_tls_probe",
+                return_value={
+                    "tls_version": "TLSv1.3",
+                    "alpn": "h2",
+                    "latency_ms": 18.0,
+                    "cert_expires_at": expires_at,
+                },
+            ),
+            patch.object(sni_library, "_redirects_to_other_domain", return_value=False),
+            patch.object(sni_library, "_has_ocsp_stapling", return_value=True),
+        ):
+            result = sni_library.check_domain("fixture-sni.invalid")
+
+        query_dns.assert_called_once()
+        self.assertTrue(result["tls13_ok"])
+        self.assertTrue(result["http2_ok"])
+        self.assertTrue(result["reachable_from_host"])
+        self.assertFalse(result["is_redirect"])
+        self.assertIsNone(result["error"])
+        self.assertTrue(sni_library.automatic_checks_ok(result))
+
 
 class SniBindingTests(unittest.TestCase):
     def test_second_node_conflicts_unless_takeover(self):

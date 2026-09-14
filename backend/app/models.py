@@ -245,6 +245,7 @@ class SniEntry(Base):
     last_checked_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True, index=True
     )
+    check_error: Mapped[str | None] = mapped_column(String(512), nullable=True)
     cn_reachable: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=None)
     cn_marked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     bound_node_id: Mapped[int | None] = mapped_column(Integer, nullable=True)

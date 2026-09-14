@@ -15,16 +15,18 @@ import {
   message,
 } from 'antd'
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import api, { getErrorMessage, type SniEntry, type V2Node } from '../api/client'
+import api, { getErrorMessage, type SniBatchResult, type SniEntry, type V2Node } from '../api/client'
 import StatusDot from '../components/StatusDot'
 import { sniGuidance } from '../utils/sniGuidance'
 
 function checkDot(value: boolean | null, positiveLabel: string, negativeLabel: string) {
-  if (value == null) return <StatusDot color="default" label="未验证" />
+  if (value == null) return <StatusDot color="default" label="未检测" />
   return <StatusDot color={value ? 'green' : 'red'} label={value ? positiveLabel : negativeLabel} />
 }
 
 function qualification(entry: SniEntry) {
+  if (!entry.last_checked_at) return <Tag>待检测</Tag>
+  if (entry.check_error) return <Tag color="warning">检测失败</Tag>
   if (entry.qualification_status === 'qualified') return <Tag color="success">合格可用</Tag>
   if (entry.qualification_status === 'cn_unverified') return <Tag color="warning">大陆可达性未验证</Tag>
   if (entry.qualification_status === 'unverified') return <Tag>未验证</Tag>
@@ -32,7 +34,15 @@ function qualification(entry: SniEntry) {
 }
 
 function formatTime(value?: string | null) {
-  return value ? new Date(value).toLocaleString() : '未验证'
+  return value ? new Date(value).toLocaleString() : '待检测'
+}
+
+const batchStatusLabels: Record<SniBatchResult['status'], string> = {
+  added: '已提交',
+  skipped: '已跳过',
+  invalid: '无效',
+  deleted: '已删除',
+  failed: '失败',
 }
 
 export default function SniPage() {
@@ -40,6 +50,13 @@ export default function SniPage() {
   const [nodes, setNodes] = useState<V2Node[]>([])
   const [loading, setLoading] = useState(false)
   const [checkingId, setCheckingId] = useState<number | null>(null)
+  const [selectedIds, setSelectedIds] = useState<number[]>([])
+  const [batchAction, setBatchAction] = useState<string | null>(null)
+  const [batchCnValue, setBatchCnValue] = useState<'unknown' | 'reachable' | 'blocked'>('unknown')
+  const [batchResults, setBatchResults] = useState<SniBatchResult[]>([])
+  const [qualificationFilter, setQualificationFilter] = useState('all')
+  const [bindingFilter, setBindingFilter] = useState('all')
+  const [keywordFilter, setKeywordFilter] = useState('')
   const [addOpen, setAddOpen] = useState(false)
   const [bindOpen, setBindOpen] = useState(false)
   const [addForm] = Form.useForm()
@@ -50,7 +67,13 @@ export default function SniPage() {
     setLoading(true)
     try {
       const [entryRes, nodeRes] = await Promise.all([
-        api.get<SniEntry[]>('/sni'),
+        api.get<SniEntry[]>('/sni', {
+          params: {
+            qualification: qualificationFilter === 'all' ? undefined : qualificationFilter,
+            binding: bindingFilter === 'all' ? undefined : bindingFilter,
+            keyword: keywordFilter || undefined,
+          },
+        }),
         api.get<{ nodes: V2Node[] }>('/integrations/xiaov2board/nodes'),
       ])
       setEntries(entryRes.data)
@@ -60,24 +83,84 @@ export default function SniPage() {
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [bindingFilter, keywordFilter, qualificationFilter])
 
-  useEffect(() => { void load() }, [load])
+  useEffect(() => {
+    setSelectedIds([])
+    void load()
+  }, [load])
 
   const nodeNames = useMemo(
     () => new Map(nodes.map((node) => [node.id, node.name])),
     [nodes],
   )
 
-  async function addEntry(values: { domain: string; note?: string }) {
+  async function addEntry(values: { domains: string; note?: string }) {
     try {
-      await api.post('/sni', values)
-      message.success('已添加；请手动触发校验并标记大陆可达性')
+      const domains = values.domains.split(/\r?\n/).map((item) => item.trim()).filter(Boolean)
+      const response = await api.post<SniBatchResult[]>('/sni/batch', {
+        domains,
+        note: values.note,
+      })
+      setBatchResults(response.data)
+      const added = response.data.filter((item) => item.status === 'added').length
+      if (added > 0) message.info(`已提交 ${added} 个域名，正在后台检测`)
       setAddOpen(false)
       addForm.resetFields()
       await load()
     } catch (err) {
       message.error(getErrorMessage(err, '添加失败'))
+    }
+  }
+
+  async function batchCheck() {
+    if (!selectedIds.length) return
+    setBatchAction('check')
+    try {
+      const response = await api.post<SniBatchResult[]>('/sni/batch/check', { ids: selectedIds })
+      setBatchResults(response.data)
+      message.info('已提交，正在后台检测')
+      await load()
+    } catch (err) {
+      message.error(getErrorMessage(err, '批量校验提交失败'))
+    } finally {
+      setBatchAction(null)
+    }
+  }
+
+  async function batchMarkCnReachability() {
+    if (!selectedIds.length) return
+    setBatchAction('cn-reachable')
+    try {
+      const response = await api.patch<SniBatchResult[]>('/sni/batch/cn-reachable', {
+        ids: selectedIds,
+        cn_reachable: batchCnValue === 'unknown' ? null : batchCnValue === 'reachable',
+      })
+      setBatchResults(response.data)
+      message.success('批量标记完成')
+      await load()
+    } catch (err) {
+      message.error(getErrorMessage(err, '批量标记失败'))
+    } finally {
+      setBatchAction(null)
+    }
+  }
+
+  async function batchDelete() {
+    if (!selectedIds.length) return
+    setBatchAction('delete')
+    try {
+      const response = await api.post<SniBatchResult[]>('/sni/batch/delete', { ids: selectedIds })
+      setBatchResults(response.data)
+      setSelectedIds(response.data.filter((item) => item.status !== 'deleted' && item.id).map((item) => Number(item.id)))
+      const failed = response.data.filter((item) => item.status !== 'deleted').length
+      if (failed) message.warning('批量删除完成，部分条目未删除')
+      else message.success('批量删除完成')
+      await load()
+    } catch (err) {
+      message.error(getErrorMessage(err, '批量删除请求失败'))
+    } finally {
+      setBatchAction(null)
     }
   }
 
@@ -140,6 +223,7 @@ export default function SniPage() {
           <Typography.Text copyable>{domain}</Typography.Text>
           {qualification(row)}
           {row.note && <Typography.Text type="secondary">{row.note}</Typography.Text>}
+          {row.check_error && <Typography.Text type="danger">检测失败：{row.check_error}</Typography.Text>}
         </Space>
       ),
     },
@@ -215,6 +299,24 @@ export default function SniPage() {
         message="REALITY dest / serverNames 伪装目标选择标准"
         description={<ul style={{ marginBottom: 0 }}>{sniGuidance.map((item) => <li key={item}>{item}</li>)}</ul>}
       />
+      {batchResults.length > 0 && (
+        <Alert
+          closable
+          onClose={() => setBatchResults([])}
+          type={batchResults.some((item) => item.status === 'failed' || item.status === 'invalid') ? 'warning' : 'success'}
+          showIcon
+          message="批量操作结果"
+          description={
+            <Space direction="vertical" size={2}>
+              {batchResults.map((item, index) => (
+                <span key={`${item.domain || item.id}-${index}`}>
+                  {item.domain || `#${item.id}`}：{batchStatusLabels[item.status]} — {item.reason}
+                </span>
+              ))}
+            </Space>
+          }
+        />
+      )}
       <Alert
         type="warning"
         showIcon
@@ -229,13 +331,100 @@ export default function SniPage() {
           </Space>
         }
       >
-        <Table rowKey="id" loading={loading} dataSource={entries} columns={columns} scroll={{ x: 1350 }} />
+        <Space style={{ marginBottom: 16 }} wrap>
+          <Select
+            value={qualificationFilter}
+            style={{ width: 190 }}
+            onChange={setQualificationFilter}
+            options={[
+              { value: 'all', label: '全部合格状态' },
+              { value: 'qualified', label: '合格' },
+              { value: 'cn_unverified', label: '大陆可达性未验证' },
+              { value: 'unqualified', label: '不合格' },
+              { value: 'pending', label: '待检测' },
+            ]}
+          />
+          <Select
+            value={bindingFilter}
+            style={{ width: 140 }}
+            onChange={setBindingFilter}
+            options={[
+              { value: 'all', label: '全部绑定状态' },
+              { value: 'bound', label: '已绑定' },
+              { value: 'unbound', label: '未绑定' },
+            ]}
+          />
+          <Input.Search
+            allowClear
+            placeholder="搜索域名"
+            style={{ width: 240 }}
+            onSearch={(value) => setKeywordFilter(value.trim())}
+            onChange={(event) => {
+              if (!event.target.value) setKeywordFilter('')
+            }}
+          />
+        </Space>
+        <Table<SniEntry>
+          rowKey="id"
+          loading={loading}
+          dataSource={entries}
+          columns={columns}
+          rowSelection={{
+            selectedRowKeys: selectedIds,
+            preserveSelectedRowKeys: true,
+            onChange: (keys) => setSelectedIds(keys.map(Number)),
+          }}
+          scroll={{ x: 1350 }}
+        />
+        <Space style={{ marginTop: 16 }} wrap>
+          <Typography.Text>已选择 {selectedIds.length} 条</Typography.Text>
+          <Button
+            disabled={!entries.length || selectedIds.length === entries.length}
+            onClick={() => setSelectedIds(entries.map((entry) => entry.id))}
+          >
+            选中当前筛选结果全部 {entries.length} 条
+          </Button>
+          <Button disabled={!selectedIds.length} onClick={() => setSelectedIds([])}>
+            清空选择
+          </Button>
+          <Button disabled={!selectedIds.length} loading={batchAction === 'check'} onClick={() => void batchCheck()}>
+            批量校验
+          </Button>
+          <Select
+            value={batchCnValue}
+            style={{ width: 130 }}
+            onChange={setBatchCnValue}
+            options={[
+              { value: 'unknown', label: '标记：未验证' },
+              { value: 'reachable', label: '标记：可访问' },
+              { value: 'blocked', label: '标记：不可访问' },
+            ]}
+          />
+          <Popconfirm
+            title={`确认批量标记选中的 ${selectedIds.length} 条 SNI？`}
+            description="选择可跨分页；本次只影响上方明确选中的条目。"
+            disabled={!selectedIds.length}
+            onConfirm={() => void batchMarkCnReachability()}
+          >
+            <Button disabled={!selectedIds.length} loading={batchAction === 'cn-reachable'}>
+              批量标记
+            </Button>
+          </Popconfirm>
+          <Popconfirm
+            title={`确认删除选中的 ${selectedIds.length} 条 SNI？`}
+            description="选择可跨分页；仅删除上方明确选中的条目。仍绑定节点的条目会跳过，其余条目会继续删除。"
+            disabled={!selectedIds.length}
+            onConfirm={() => void batchDelete()}
+          >
+            <Button danger disabled={!selectedIds.length} loading={batchAction === 'delete'}>批量删除</Button>
+          </Popconfirm>
+        </Space>
       </Card>
 
       <Modal title="添加 SNI" open={addOpen} onCancel={() => setAddOpen(false)} onOk={() => addForm.submit()}>
         <Form form={addForm} layout="vertical" onFinish={(values) => void addEntry(values)}>
-          <Form.Item name="domain" label="域名" rules={[{ required: true, message: '请输入域名' }]}>
-            <Input placeholder="只填写域名，不要带协议、端口或路径" />
+          <Form.Item name="domains" label="域名（每行一个，最多 50 个）" rules={[{ required: true, message: '请输入域名' }]}>
+            <Input.TextArea rows={10} placeholder={'example.com\nexample.net'} />
           </Form.Item>
           <Form.Item name="note" label="备注"><Input /></Form.Item>
         </Form>
