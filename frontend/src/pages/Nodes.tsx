@@ -22,6 +22,7 @@ import { useEffect, useState } from 'react'
 import api, {
   V2Node,
   V2NodeBatchDeleteResult,
+  V2NodeConfigHealth,
   V2NodeNetwork,
   V2NodeProtocol,
   getErrorMessage,
@@ -83,7 +84,30 @@ function nodePayload(values: NodeFormValues): Record<string, unknown> {
   for (const [key, value] of Object.entries(payload)) {
     if (value === '' || value === undefined || value === null) delete payload[key]
   }
+  if (values.protocol === 'hysteria2' || values.protocol === 'tuic') {
+    delete payload.network
+    delete payload.network_settings
+  }
   return payload
+}
+
+function HealthReport({ health }: { health?: V2NodeConfigHealth | null }) {
+  if (!health || health.ok) {
+    return <Alert type="success" showIcon message="配置体检通过" description="未发现与 v2node 协议定义冲突的字段。" />
+  }
+  return (
+    <Space direction="vertical" style={{ width: '100%' }}>
+      {health.issues.map((issue, index) => (
+        <Alert
+          key={`${issue.code}:${issue.field}:${index}`}
+          type={issue.severity === 'error' ? 'error' : 'warning'}
+          showIcon
+          message={`${issue.field}：${issue.message}`}
+          description={`修改建议：${issue.fix}`}
+        />
+      ))}
+    </Space>
+  )
 }
 
 export default function NodesPage() {
@@ -97,6 +121,8 @@ export default function NodesPage() {
   const [selectedIds, setSelectedIds] = useState<number[]>([])
   const [batchResult, setBatchResult] = useState<V2NodeBatchDeleteResult | null>(null)
   const [selectedPresetKey, setSelectedPresetKey] = useState<string>()
+  const [healthNode, setHealthNode] = useState<V2Node | null>(null)
+  const selectedProtocol = Form.useWatch('protocol', form)
 
   const selectedPreset = nodePresets.find((preset) => preset.key === selectedPresetKey)
 
@@ -157,6 +183,14 @@ export default function NodesPage() {
     setSelectedPresetKey(key)
     const preset = nodePresets.find((item) => item.key === key)
     if (preset) form.setFieldsValue(preset.fields)
+  }
+
+  const protocolChanged = (protocol: V2NodeProtocol) => {
+    if (protocol === 'hysteria2' || protocol === 'tuic') {
+      form.setFieldsValue({ network: undefined, network_settings: '' })
+    } else if (!form.getFieldValue('network')) {
+      form.setFieldValue('network', 'tcp')
+    }
   }
 
   const save = async (values: NodeFormValues) => {
@@ -301,7 +335,26 @@ export default function NodesPage() {
             },
             { title: '后端端口', dataIndex: 'server_port', width: 100 },
             { title: 'TLS', dataIndex: 'tls', width: 70 },
-            { title: '传输', dataIndex: 'network', width: 100 },
+            {
+              title: '传输',
+              dataIndex: 'network',
+              width: 100,
+              render: (value, node) =>
+                ['hysteria2', 'tuic'].includes(node.protocol) ? '协议内置' : value || '-',
+            },
+            {
+              title: '配置体检',
+              width: 120,
+              render: (_, node) => (
+                <Button type="link" size="small" onClick={() => setHealthNode(node)}>
+                  <Tag color={node.config_health?.ok ? 'green' : 'orange'}>
+                    {node.config_health?.ok
+                      ? '通过'
+                      : `${node.config_health?.issues.length || 0} 项问题`}
+                  </Tag>
+                </Button>
+              ),
+            },
             {
               title: '状态',
               width: 90,
@@ -419,14 +472,28 @@ export default function NodesPage() {
             </Col>
             <Col xs={24} md={6}>
               <Form.Item name="protocol" label="协议" rules={[{ required: true }]}>
-                <Select options={protocols.map((value) => ({ value, label: value }))} />
+                <Select
+                  options={protocols.map((value) => ({ value, label: value }))}
+                  onChange={protocolChanged}
+                />
               </Form.Item>
             </Col>
-            <Col xs={24} md={6}>
-              <Form.Item name="network" label="传输方式" rules={[{ required: true }]}>
-                <Select options={networks.map((value) => ({ value, label: value }))} />
-              </Form.Item>
-            </Col>
+            {!['hysteria2', 'tuic'].includes(String(selectedProtocol || '')) ? (
+              <Col xs={24} md={6}>
+                <Form.Item name="network" label="传输方式" rules={[{ required: true }]}>
+                  <Select options={networks.map((value) => ({ value, label: value }))} />
+                </Form.Item>
+              </Col>
+            ) : (
+              <Col xs={24} md={6}>
+                <Alert
+                  type="info"
+                  showIcon
+                  message="该协议没有传输方式字段"
+                  description="Hysteria2/TUIC 使用协议内置的 QUIC 传输。"
+                />
+              </Col>
+            )}
             <Col xs={24} md={6}>
               <Form.Item name="tls" label="TLS" rules={[{ required: true }]}>
                 <Select options={[{ value: 0, label: '0 — 关闭' }, { value: 1, label: '1 — TLS' }, { value: 2, label: '2 — Reality' }]} />
@@ -500,6 +567,15 @@ export default function NodesPage() {
             ]}
           />
         </Form>
+      </Modal>
+      <Modal
+        title={healthNode ? `配置体检：${healthNode.name} (#${healthNode.id})` : '配置体检'}
+        open={Boolean(healthNode)}
+        footer={null}
+        width={760}
+        onCancel={() => setHealthNode(null)}
+      >
+        <HealthReport health={healthNode?.config_health} />
       </Modal>
     </Space>
   )

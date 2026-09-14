@@ -512,7 +512,15 @@ def xiaov2board_nodes(
         .all()
     }
     nodes = [
-        {**node, "bound_instance": bindings.get((node.get("type"), node.get("id")))}
+        {
+            **node,
+            "bound_instance": bindings.get((node.get("type"), node.get("id"))),
+            "config_health": (
+                xiaov2board.inspect_v2node_config(node)
+                if node.get("type") == "v2node"
+                else None
+            ),
+        }
         for node in nodes
     ]
     return {"configured": True, "nodes": nodes}

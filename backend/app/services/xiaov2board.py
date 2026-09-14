@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, TypeVar
@@ -55,6 +56,7 @@ V2NODE_OPTIONAL_FIELDS = frozenset(
         "tls_settings",
         "flow",
         "network_settings",
+        "trusted_x_forwarded_for",
         "encryption",
         "encryption_settings",
         "udp_relay_mode",
@@ -591,13 +593,18 @@ def create_node(
     server_port: int,
     protocol: str,
     tls: int,
-    network: str,
     disable_sni: int,
     zero_rtt_handshake: int,
     rate: int | float,
+    network: str | None = None,
     **optional_fields: Any,
 ) -> dict[str, Any]:
     """Create one unified v2node; legacy per-protocol tables are intentionally unsupported."""
+    # Xiaov2board's unified save validator requires network for every protocol,
+    # although v2node ignores it for the native QUIC protocols.
+    panel_network = network or (
+        "tcp" if protocol in {"hysteria2", "tuic"} else None
+    )
     payload = _prepare_v2node_payload(
         {
             "group_id": group_id,
@@ -607,7 +614,7 @@ def create_node(
             "server_port": server_port,
             "protocol": protocol,
             "tls": tls,
-            "network": network,
+            "network": panel_network,
             "disable_sni": disable_sni,
             "zero_rtt_handshake": zero_rtt_handshake,
             "rate": rate,
@@ -634,6 +641,430 @@ def _template_tags(value: Any) -> list[str]:
     if isinstance(value, str):
         return [tag.strip() for tag in value.split(",") if tag.strip()]
     return []
+
+
+PROTOCOL_FIELD_MATRIX: dict[str, dict[str, Any]] = {
+    "shadowsocks": {
+        "required": ("cipher",),
+        "networks": ("tcp", "http"),
+        "special": ("cipher",),
+        "tls": (0,),
+    },
+    "vmess": {
+        "required": ("network",),
+        "networks": ("tcp", "ws", "grpc", "httpupgrade", "xhttp"),
+        "special": (),
+        "tls": (0, 1),
+    },
+    "vless": {
+        "required": ("network",),
+        "networks": ("tcp", "ws", "grpc", "httpupgrade", "xhttp"),
+        "special": ("flow", "encryption", "encryption_settings"),
+        "tls": (0, 1, 2),
+    },
+    "trojan": {
+        "required": ("network",),
+        "networks": ("tcp", "ws", "grpc"),
+        "special": (),
+        "tls": (1,),
+    },
+    "tuic": {
+        "required": (),
+        "networks": (),
+        "special": ("udp_relay_mode", "congestion_control"),
+        "tls": (1,),
+    },
+    "hysteria2": {
+        "required": ("up_mbps", "down_mbps"),
+        "networks": (),
+        "special": ("up_mbps", "down_mbps", "obfs", "obfs_password"),
+        "tls": (1,),
+    },
+    "anytls": {
+        "required": ("network",),
+        "networks": ("tcp", "ws", "grpc", "httpupgrade", "xhttp"),
+        "special": ("padding_scheme",),
+        "tls": (1, 2),
+    },
+}
+
+_PROTOCOL_SPECIAL_FIELDS = frozenset(
+    {
+        "flow",
+        "encryption",
+        "encryption_settings",
+        "udp_relay_mode",
+        "congestion_control",
+        "cipher",
+        "up_mbps",
+        "down_mbps",
+        "obfs",
+        "obfs_password",
+        "padding_scheme",
+    }
+)
+
+
+def _is_configured_value(value: Any) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, (list, dict, tuple, set)):
+        return bool(value)
+    return True
+
+
+def _config_issue(
+    code: str,
+    field: str,
+    message: str,
+    fix: str,
+    *,
+    severity: str = "error",
+) -> dict[str, str]:
+    return {
+        "code": code,
+        "field": field,
+        "severity": severity,
+        "message": message,
+        "fix": fix,
+    }
+
+
+def _host_is_ip(host: Any) -> bool:
+    text = str(host or "").strip().strip("[]")
+    if not text:
+        return False
+    try:
+        ipaddress.ip_address(text)
+    except ValueError:
+        return False
+    return True
+
+
+def _trusted_forwarded_for(node: dict[str, Any]) -> Any:
+    trusted = node.get("trusted_x_forwarded_for")
+    network_settings = node.get("network_settings")
+    if not _is_configured_value(trusted) and isinstance(network_settings, dict):
+        trusted = network_settings.get("trusted_x_forwarded_for")
+    return trusted
+
+
+def _port_intervals(value: Any) -> list[tuple[int, int]]:
+    intervals: list[tuple[int, int]] = []
+    for part in str(value or "").split(","):
+        text = part.strip()
+        if not text:
+            continue
+        bounds = text.split("-", 1)
+        if not all(bound.strip().isdigit() for bound in bounds):
+            continue
+        start = int(bounds[0])
+        end = int(bounds[-1])
+        if 1 <= start <= end <= 65535:
+            intervals.append((start, end))
+    return intervals
+
+
+def _protocol_config_issues(node: dict[str, Any]) -> list[dict[str, str]]:
+    """Check fields actually consumed by v2node, apart from panel-wide fields."""
+    protocol = str(node.get("protocol") or "").strip().lower()
+    rule = PROTOCOL_FIELD_MATRIX.get(protocol)
+    if rule is None:
+        return [
+            _config_issue(
+                "unsupported_protocol",
+                "protocol",
+                f"协议 {protocol or '(空)'} 不在 v2node 的七种协议定义中。",
+                "请改为 shadowsocks、vmess、vless、trojan、tuic、hysteria2 或 anytls。",
+            )
+        ]
+
+    issues: list[dict[str, str]] = []
+    for field in rule["required"]:
+        if not _is_configured_value(node.get(field)):
+            issues.append(
+                _config_issue(
+                    "missing_required_field",
+                    field,
+                    f"{protocol} 缺少必填字段 {field}。",
+                    f"请在面板节点配置中填写 {field} 后重新保存。",
+                )
+            )
+
+    try:
+        tls = int(node.get("tls"))
+    except (TypeError, ValueError):
+        tls = -1
+    if tls not in rule["tls"]:
+        expected = "/".join(str(value) for value in rule["tls"])
+        issues.append(
+            _config_issue(
+                "invalid_tls_mode",
+                "tls",
+                f"{protocol} 的 tls={node.get('tls')!r} 不符合协议定义。",
+                f"请把 tls 改为 {expected}。",
+            )
+        )
+
+    networks = rule["networks"]
+    network = str(node.get("network") or "").strip().lower()
+    if not networks:
+        if _is_configured_value(node.get("network")):
+            issues.append(
+                _config_issue(
+                    "field_not_applicable",
+                    "network",
+                    f"{protocol} 不使用 network；它有自己的 QUIC 传输。",
+                    "请在 NodeKeeper 表单中保持未设置；面板 /save 若强制保存 tcp，它仅是兼容占位，不会被 v2node 使用。",
+                    severity="warning",
+                )
+            )
+        if _is_configured_value(node.get("network_settings")):
+            issues.append(
+                _config_issue(
+                    "field_not_applicable",
+                    "network_settings",
+                    f"{protocol} 不读取 network_settings。",
+                    "请清空 network_settings，避免把无效配置误认为实际传输参数。",
+                    severity="warning",
+                )
+            )
+    elif network and network not in networks:
+        issues.append(
+            _config_issue(
+                "invalid_network",
+                "network",
+                f"{protocol} 不支持 network={network}。",
+                f"请选择以下传输之一：{', '.join(networks)}。",
+            )
+        )
+    elif network in {"ws", "grpc", "httpupgrade", "xhttp", "http"}:
+        settings = node.get("network_settings")
+        if not isinstance(settings, dict) or not settings:
+            issues.append(
+                _config_issue(
+                    "missing_network_settings",
+                    "network_settings",
+                    f"{protocol} 使用 {network}，但缺少 network_settings。",
+                    "请填写该传输的路径/Host、serviceName 或 mode 等面板所需参数。",
+                )
+            )
+
+    applicable_special = set(rule["special"])
+    for field in sorted(_PROTOCOL_SPECIAL_FIELDS - applicable_special):
+        if _is_configured_value(node.get(field)):
+            issues.append(
+                _config_issue(
+                    "field_not_applicable",
+                    field,
+                    f"字段 {field} 不属于 {protocol} 协议。",
+                    f"请从该节点配置中清空 {field}；v2node 不会为 {protocol} 使用它。",
+                    severity="warning",
+                )
+            )
+
+    if protocol == "vless" and _is_configured_value(node.get("flow")) and network != "tcp":
+        issues.append(
+            _config_issue(
+                "flow_requires_tcp",
+                "flow",
+                "VLESS flow 只应在 TCP + XTLS Vision 档使用。",
+                "请清空 flow，或把 network 改为 tcp 并使用 xtls-rprx-vision。",
+            )
+        )
+    if protocol == "hysteria2" and _is_configured_value(node.get("obfs")) and not _is_configured_value(node.get("obfs_password")):
+        issues.append(
+            _config_issue(
+                "missing_obfs_password",
+                "obfs_password",
+                "Hysteria2 已启用 obfs，但缺少 obfs_password。",
+                "请填写 obfs_password，或关闭 obfs。",
+            )
+        )
+
+    if tls == 1 and protocol != "shadowsocks":
+        tls_settings = node.get("tls_settings")
+        if not isinstance(tls_settings, dict):
+            tls_settings = {}
+        cert_mode = str(tls_settings.get("cert_mode") or "").strip().lower()
+        if cert_mode not in {"self", "http", "dns"}:
+            issues.append(
+                _config_issue(
+                    "missing_cert_mode",
+                    "tls_settings.cert_mode",
+                    f"{protocol} 使用 TLS，需要 tls_settings.cert_mode=self/http/dns。",
+                    "请在 tls_settings.cert_mode 中选择 self、http 或 dns。",
+                )
+            )
+        elif cert_mode == "self":
+            if str(tls_settings.get("allow_insecure") or "0") != "1":
+                issues.append(
+                    _config_issue(
+                        "self_cert_requires_allow_insecure",
+                        "tls_settings.allow_insecure",
+                        "自签证书无法通过客户端的公共 CA 校验，但 allow_insecure 不是 1。",
+                        '请把 tls_settings.allow_insecure 设为字符串 "1"，并确认客户端允许不安全证书。',
+                    )
+                )
+        else:
+            if _host_is_ip(node.get("host")):
+                issues.append(
+                    _config_issue(
+                        "acme_requires_domain_host",
+                        "host",
+                        f"cert_mode={cert_mode} 不能以裸 IP 作为节点 host。",
+                        "请把 host 改为已解析到该实例公网 IP 的域名，再申请证书。",
+                    )
+                )
+            if not _is_configured_value(tls_settings.get("server_name")):
+                issues.append(
+                    _config_issue(
+                        "missing_server_name",
+                        "tls_settings.server_name",
+                        f"cert_mode={cert_mode} 缺少证书域名 server_name。",
+                        "请填写已解析到该实例的证书域名。",
+                    )
+                )
+            if cert_mode == "dns":
+                for field in ("provider", "dns_env"):
+                    if not _is_configured_value(tls_settings.get(field)):
+                        issues.append(
+                            _config_issue(
+                                "missing_dns_certificate_field",
+                                f"tls_settings.{field}",
+                                f"DNS-01 证书模式缺少 {field}。",
+                                f"请在面板 TLS 设置中填写 {field}。",
+                            )
+                        )
+
+        reality_only_fields = (
+            "dest",
+            "server_port",
+            "short_id",
+            "short_ids",
+            "xver",
+            "private_key",
+            "public_key",
+            "mldsa65Seed",
+        )
+        leftovers = [
+            field
+            for field in reality_only_fields
+            if _is_configured_value(tls_settings.get(field))
+        ]
+        if leftovers:
+            issues.append(
+                _config_issue(
+                    "tls_settings_mode_mismatch",
+                    "tls_settings",
+                    "TLS=1 的真实证书配置残留了 REALITY 专用字段："
+                    + ", ".join(leftovers)
+                    + "。",
+                    "请保留 cert_mode/server_name/证书申请字段，并清除上述 REALITY 字段后重新保存。",
+                    severity="warning",
+                )
+            )
+
+    if tls == 2 and protocol in {"vless", "anytls"}:
+        tls_settings = node.get("tls_settings")
+        if not isinstance(tls_settings, dict):
+            tls_settings = {}
+        if not _is_configured_value(tls_settings.get("server_name")):
+            issues.append(
+                _config_issue(
+                    "missing_reality_server_name",
+                    "tls_settings.server_name",
+                    "REALITY 缺少 tls_settings.server_name。",
+                    "请人工填写与伪装目标一致的单数 server_name；程序不会生成域名。",
+                )
+            )
+
+    trusted = _trusted_forwarded_for(node)
+    if _is_configured_value(trusted) and node.get("listen_ip") != "127.0.0.1":
+        issues.append(
+            _config_issue(
+                "direct_node_trusts_forwarded_for",
+                "trusted_x_forwarded_for",
+                "直连节点前面没有可信反代，却配置了 trusted_x_forwarded_for。",
+                "请清空 trusted_x_forwarded_for；只有监听 127.0.0.1、由本机反代转发时才应设置。",
+                severity="warning",
+            )
+        )
+
+    if node.get("listen_ip") == "127.0.0.1" and not _is_configured_value(trusted):
+        issues.append(
+            _config_issue(
+                "loopback_without_reverse_proxy",
+                "listen_ip",
+                "节点只监听 127.0.0.1，但配置中没有反代接入标记，公网客户端无法直连。",
+                "直连节点请把 listen_ip 改为 0.0.0.0；确有 Nginx 等反代时，请完成反代并配置 trusted_x_forwarded_for。",
+            )
+        )
+
+    client_port = str(node.get("port") or "")
+    server_port = str(node.get("server_port") or "")
+    if "-" in client_port or "," in client_port:
+        client_intervals = _port_intervals(client_port)
+        server_intervals = _port_intervals(server_port)
+        overlaps = any(
+            max(client_start, server_start) <= min(client_end, server_end)
+            for client_start, client_end in client_intervals
+            for server_start, server_end in server_intervals
+        )
+        if not overlaps:
+            issues.append(
+                _config_issue(
+                    "port_range_does_not_include_server_port",
+                    "port",
+                    f"客户端端口范围 {client_port} 与服务端监听端口 {server_port} 完全不重叠。",
+                    f"请在机器上配置 UDP NAT，把 {client_port} 转发到 {server_port}，或调整范围使其包含监听端口。",
+                )
+            )
+        else:
+            issues.append(
+                _config_issue(
+                    "port_hopping_nat_required",
+                    "port",
+                    f"客户端端口 {client_port} 是范围，而服务端监听 {server_port}。",
+                    f"除直接命中的端口外，仍需在机器上配置 UDP NAT，把 {client_port} 转发到 {server_port}。",
+                    severity="warning",
+                )
+            )
+    return issues
+
+
+def inspect_v2node_config(node: dict[str, Any]) -> dict[str, Any]:
+    """Return a read-only, actionable health report for one unified v2node."""
+    issues: list[dict[str, str]] = []
+    for field in (
+        "group_id",
+        "name",
+        "host",
+        "port",
+        "server_port",
+        "protocol",
+        "tls",
+        "disable_sni",
+        "zero_rtt_handshake",
+        "rate",
+    ):
+        if not _is_configured_value(node.get(field)):
+            issues.append(
+                _config_issue(
+                    "missing_panel_field",
+                    field,
+                    f"面板节点缺少必填字段 {field}。",
+                    f"请在面板中补填 {field} 并重新保存节点。",
+                )
+            )
+    issues.extend(_protocol_config_issues(node))
+    return {
+        "ok": not issues,
+        "status": "healthy" if not issues else "warning",
+        "issues": issues,
+    }
 
 
 def validate_reality_direct_auto_deploy_template(node: dict[str, Any]) -> str:
@@ -748,6 +1179,15 @@ def validate_generic_direct_auto_deploy_template(
         )
     if node.get("listen_ip") != "0.0.0.0":
         raise Xiaov2boardError("通用直连模板必须设置 listen_ip=0.0.0.0")
+
+    blocking_issues = [
+        issue
+        for issue in _protocol_config_issues(node)
+        if issue["severity"] == "error"
+    ]
+    if blocking_issues:
+        issue = blocking_issues[0]
+        raise Xiaov2boardError(f"{issue['message']} {issue['fix']}")
 
     try:
         listen_port = int(node.get("server_port"))

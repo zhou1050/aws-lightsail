@@ -30,6 +30,8 @@ class GenericAutoDeployTest(unittest.TestCase):
                 "listen_ip": "0.0.0.0",
                 "port": 8388,
                 "server_port": 8388,
+                "network": "tcp",
+                "cipher": "2022-blake3-aes-128-gcm",
             }
         )
 
@@ -62,7 +64,9 @@ class GenericAutoDeployTest(unittest.TestCase):
                 "listen_ip": "0.0.0.0",
                 "port": 8443,
                 "server_port": 24443,
-                "tls_settings": {"cert_mode": "self"},
+                "up_mbps": 0,
+                "down_mbps": 0,
+                "tls_settings": {"cert_mode": "self", "allow_insecure": "1"},
             }
         )
 
@@ -88,6 +92,7 @@ class GenericAutoDeployTest(unittest.TestCase):
                     "listen_ip": "0.0.0.0",
                     "port": 443,
                     "server_port": 443,
+                    "network": "tcp",
                 }
             )
 
@@ -114,7 +119,11 @@ class GenericAutoDeployTest(unittest.TestCase):
                 "listen_ip": "0.0.0.0",
                 "port": 443,
                 "server_port": 1443,
-                "tls_settings": {"cert_mode": "http"},
+                "host": "tuic.example.com",
+                "tls_settings": {
+                    "cert_mode": "http",
+                    "server_name": "tuic.example.com",
+                },
             }
         )
 

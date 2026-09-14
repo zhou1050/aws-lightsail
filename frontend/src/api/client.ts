@@ -209,6 +209,20 @@ export type V2NodeProtocol =
 
 export type V2NodeNetwork = 'tcp' | 'ws' | 'grpc' | 'http' | 'httpupgrade' | 'xhttp'
 
+export interface V2NodeConfigIssue {
+  code: string
+  field: string
+  severity: 'error' | 'warning'
+  message: string
+  fix: string
+}
+
+export interface V2NodeConfigHealth {
+  ok: boolean
+  status: 'healthy' | 'warning'
+  issues: V2NodeConfigIssue[]
+}
+
 export interface V2Node {
   id: number
   type: 'v2node'
@@ -219,7 +233,7 @@ export interface V2Node {
   group_id: number[]
   protocol: V2NodeProtocol
   tls: 0 | 1 | 2
-  network: V2NodeNetwork
+  network?: V2NodeNetwork | null
   disable_sni: 0 | 1
   zero_rtt_handshake: 0 | 1
   rate: number
@@ -229,6 +243,7 @@ export interface V2Node {
   tls_settings?: Record<string, unknown> | null
   flow?: string | null
   network_settings?: Record<string, unknown> | null
+  trusted_x_forwarded_for?: string[] | null
   encryption?: string | null
   encryption_settings?: Record<string, unknown> | null
   udp_relay_mode?: string | null
@@ -245,6 +260,7 @@ export interface V2Node {
   available_status?: number | null
   last_check_at?: number | string | null
   enabled?: boolean
+  config_health?: V2NodeConfigHealth | null
 }
 
 export interface V2NodeBatchDeleteResult {

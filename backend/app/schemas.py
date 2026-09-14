@@ -650,7 +650,7 @@ class V2NodeCreate(V2NodeFields):
     server_port: int = Field(ge=1, le=65535)
     protocol: V2NodeProtocol
     tls: Literal[0, 1, 2]
-    network: V2NodeNetwork
+    network: V2NodeNetwork | None = None
     disable_sni: Literal[0, 1]
     zero_rtt_handshake: Literal[0, 1]
     rate: float

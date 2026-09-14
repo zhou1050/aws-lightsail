@@ -29,7 +29,14 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
-import api, { EntryPoint, Instance, OperationLog, OperationLogList, getErrorMessage } from '../api/client'
+import api, {
+  EntryPoint,
+  Instance,
+  OperationLog,
+  OperationLogList,
+  V2NodeConfigHealth,
+  getErrorMessage,
+} from '../api/client'
 import dayjs from 'dayjs'
 import { formatRegion } from '../utils/regions'
 import { useAuth } from '../auth/AuthContext'
@@ -49,6 +56,7 @@ interface Xiaov2boardNode {
   download_bytes?: number
   traffic_bytes?: number
   enabled?: boolean
+  config_health?: V2NodeConfigHealth
 }
 
 export default function InstanceDetailPage() {
@@ -405,6 +413,35 @@ export default function InstanceDetailPage() {
             message="AWS 与面板流量差异较大"
             description="两者统计口径和重置时间可能不同；持续偏差可能表示面板漏计、非代理流量或异常占用。"
           />
+        ) : null}
+        {boundNode?.config_health ? (
+          boundNode.config_health.ok ? (
+            <Alert
+              type="success"
+              showIcon
+              style={{ marginTop: 16 }}
+              message="节点配置体检通过"
+              description="未发现与 v2node 协议定义冲突的字段。"
+            />
+          ) : (
+            <Alert
+              type="warning"
+              showIcon
+              style={{ marginTop: 16 }}
+              message={`节点配置体检发现 ${boundNode.config_health.issues.length} 项问题`}
+              description={
+                <Space direction="vertical" size={8}>
+                  {boundNode.config_health.issues.map((issue) => (
+                    <div key={`${issue.code}:${issue.field}`}>
+                      <Typography.Text strong>{issue.message}</Typography.Text>
+                      <br />
+                      <Typography.Text type="secondary">处理建议：{issue.fix}</Typography.Text>
+                    </div>
+                  ))}
+                </Space>
+              }
+            />
+          )
         ) : null}
       </Card>
 

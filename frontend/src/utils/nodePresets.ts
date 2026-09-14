@@ -5,7 +5,7 @@ export interface NodePresetFields {
   server_port: number
   protocol: V2NodeProtocol
   tls: 0 | 1 | 2
-  network: V2NodeNetwork
+  network?: V2NodeNetwork
   listen_ip: string
   disable_sni: 0 | 1
   zero_rtt_handshake: 0 | 1
@@ -37,6 +37,7 @@ export interface NodePreset {
 }
 
 const clearedProtocolFields = {
+  network: undefined,
   flow: '',
   tls_settings: '',
   network_settings: '',
@@ -66,7 +67,7 @@ export const nodePresets: NodePreset[] = [
     key: 'vless-xhttp-reality-auto',
     label: 'VLESS + XHTTP + REALITY（auto）',
     description: '推荐默认档，REALITY 直连并使用 XHTTP auto 模式，适合大多数新实例。',
-    caveat: '保存前仍需人工填写 REALITY 的 dest 与 serverNames；程序不会生成伪装目标。',
+    caveat: '保存前仍需人工填写 REALITY 的 dest 与单数 server_name；程序不会生成伪装目标。',
     autoDeployable: true,
     fields: {
       ...clearedProtocolFields,
@@ -173,10 +174,10 @@ export const nodePresets: NodePreset[] = [
       ...directDefaults,
       protocol: 'hysteria2',
       tls: 1,
-      network: 'tcp',
-      tls_settings: JSON.stringify({ cert_mode: 'self' }, null, 2),
+      tls_settings: JSON.stringify({ cert_mode: 'self', allow_insecure: '1' }, null, 2),
+      up_mbps: 0,
+      down_mbps: 0,
       obfs: 'salamander',
-      congestion_control: 'bbr',
       tags: [],
       show: 1,
     },
@@ -185,7 +186,7 @@ export const nodePresets: NodePreset[] = [
     key: 'anytls-standard',
     label: 'AnyTLS 常规',
     description: '使用 AnyTLS 的通用 TLS 直连档，适合支持该协议的客户端。',
-    caveat: '证书模式前提：self 不需域名和 80 端口，但客户端必须开启 allowInsecure；http 需域名已解析到该机且 80 端口空闲；dns 需在面板配好 DNS provider 凭证。',
+    caveat: '默认 self 已设置 allow_insecure="1"，客户端必须放行自签证书；http 需域名已解析到该机且 80 端口空闲；dns 需在面板配好 DNS provider 凭证。',
     autoDeployable: true,
     fields: {
       ...clearedProtocolFields,
@@ -193,7 +194,7 @@ export const nodePresets: NodePreset[] = [
       protocol: 'anytls',
       tls: 1,
       network: 'tcp',
-      tls_settings: JSON.stringify({ cert_mode: 'self' }, null, 2),
+      tls_settings: JSON.stringify({ cert_mode: 'self', allow_insecure: '1' }, null, 2),
       tags: [],
       show: 1,
     },
@@ -210,6 +211,8 @@ export const nodePresets: NodePreset[] = [
       protocol: 'vless',
       tls: 1,
       network: 'ws',
+      tls_settings: JSON.stringify({ cert_mode: 'http' }, null, 2),
+      network_settings: JSON.stringify({ path: '/', headers: {} }, null, 2),
       tags: [],
       show: 1,
     },
