@@ -20,6 +20,7 @@ import {
 } from 'antd'
 import { useEffect, useState } from 'react'
 import api, {
+  SniEntry,
   V2Node,
   V2NodeBatchDeleteResult,
   V2NodeConfigHealth,
@@ -29,6 +30,7 @@ import api, {
 } from '../api/client'
 import { nodePresets } from '../utils/nodePresets'
 import { sniGuidance } from '../utils/sniGuidance'
+import { fillSni, saveNodeWithSni, sniOptions } from '../utils/nodeSni'
 
 const protocols: V2NodeProtocol[] = [
   'shadowsocks',
@@ -122,7 +124,47 @@ export default function NodesPage() {
   const [batchResult, setBatchResult] = useState<V2NodeBatchDeleteResult | null>(null)
   const [selectedPresetKey, setSelectedPresetKey] = useState<string>()
   const [healthNode, setHealthNode] = useState<V2Node | null>(null)
+  const [sniEntries, setSniEntries] = useState<SniEntry[]>([])
+  const [sniLoading, setSniLoading] = useState(false)
+  const [selectedSniId, setSelectedSniId] = useState<number>()
+  const [manualSni, setManualSni] = useState(false)
+  const [creationUnresolved, setCreationUnresolved] = useState(false)
   const selectedProtocol = Form.useWatch('protocol', form)
+  const selectedTls = Form.useWatch('tls', form)
+  const tlsText = Form.useWatch('tls_settings', form)
+  const reality = selectedProtocol === 'vless' && Number(selectedTls) === 2
+  let tlsValues: Record<string, unknown> = {}
+  try { tlsValues = JSON.parse(tlsText || '{}') || {} } catch { /* Form save validates JSON. */ }
+
+  const loadSni = async (node?: V2Node) => {
+    setSniLoading(true)
+    try {
+      const res = await api.get<SniEntry[]>('/sni')
+      setSniEntries(res.data)
+      if (node) {
+        const bound = res.data.find((entry) => entry.qualified && entry.bound_node_type === 'v2node' &&
+          entry.bound_node_id === node.id && node.tls_settings?.dest === entry.domain &&
+          node.tls_settings?.server_name === entry.domain)
+        setSelectedSniId(bound?.id)
+      }
+    } catch (err) {
+      message.error(getErrorMessage(err, '读取 SNI 库失败'))
+    } finally { setSniLoading(false) }
+  }
+
+  const chooseSni = (id?: number) => {
+    setSelectedSniId(id)
+    const entry = sniEntries.find((item) => item.id === id)
+    if (!entry) return
+    try {
+      const tls = JSON.parse(form.getFieldValue('tls_settings') || '{}')
+      if (!tls || typeof tls !== 'object' || Array.isArray(tls)) throw new Error()
+      form.setFieldValue('tls_settings', JSON.stringify(fillSni(tls, entry), null, 2))
+    } catch {
+      setSelectedSniId(undefined)
+      message.error('请先修正 TLS Settings JSON，再选择 SNI')
+    }
+  }
 
   const selectedPreset = nodePresets.find((preset) => preset.key === selectedPresetKey)
 
@@ -143,6 +185,10 @@ export default function NodesPage() {
   }, [])
 
   const openCreate = () => {
+    setSelectedSniId(undefined)
+    setManualSni(false)
+    setCreationUnresolved(false)
+    void loadSni()
     setEditing(null)
     setSelectedPresetKey(undefined)
     form.resetFields()
@@ -163,11 +209,17 @@ export default function NodesPage() {
   }
 
   const openEdit = (node: V2Node) => {
+    setSelectedSniId(undefined)
+    setManualSni(false)
+    setCreationUnresolved(false)
+    void loadSni(node)
     setEditing(node)
     setSelectedPresetKey(undefined)
     form.resetFields()
     form.setFieldsValue({
       ...node,
+      trusted_x_forwarded_for: node.trusted_x_forwarded_for || undefined,
+      tags: node.tags || undefined,
       disable_sni: node.disable_sni ? 1 : 0,
       zero_rtt_handshake: node.zero_rtt_handshake ? 1 : 0,
       show: node.show ?? (node.enabled ? 1 : 0),
@@ -180,6 +232,7 @@ export default function NodesPage() {
   }
 
   const applyPreset = (key?: string) => {
+    setSelectedSniId(undefined)
     setSelectedPresetKey(key)
     const preset = nodePresets.find((item) => item.key === key)
     if (preset) form.setFieldsValue(preset.fields)
@@ -194,16 +247,22 @@ export default function NodesPage() {
   }
 
   const save = async (values: NodeFormValues) => {
+    if (creationUnresolved) {
+      message.error('新节点已创建但 ID 未确认，请关闭窗口并刷新列表后编辑')
+      return
+    }
     setSaving(true)
     try {
       const payload = nodePayload(values)
-      if (editing) {
-        await api.patch(`/integrations/xiaov2board/v2nodes/${editing.id}`, payload)
-        message.success('v2node 已更新')
-      } else {
-        await api.post('/integrations/xiaov2board/v2nodes', payload)
-        message.success('v2node 已创建')
+      const entry = reality && !manualSni ? sniEntries.find((item) => item.id === selectedSniId) : undefined
+      if (reality && !manualSni && selectedSniId !== undefined && !entry) {
+        throw new Error('所选 SNI 已不在库中，请重新选择')
       }
+      await saveNodeWithSni(api, payload, editing?.id, entry, (node) => {
+        setCreationUnresolved(node === null)
+        if (node) setEditing(node)
+      })
+      message.success(entry ? 'v2node 已保存，SNI 库绑定已建立' : 'v2node 已保存')
       setModalOpen(false)
       await load()
     } catch (err) {
@@ -516,6 +575,53 @@ export default function NodesPage() {
             </Col>
           </Row>
 
+          {reality && (
+            <Card size="small" title="REALITY 伪装目标" style={{ marginBottom: 16 }}>
+              <Space style={{ marginBottom: 12 }}>
+                <Switch checked={manualSni} onChange={(manual) => {
+                  setManualSni(manual)
+                  setSelectedSniId(undefined)
+                }} />
+                <span>手工输入</span>
+                <Button size="small" loading={sniLoading} onClick={() => void loadSni()}>刷新 SNI 库</Button>
+              </Space>
+              {!manualSni ? (
+                <Row gutter={16}>
+                  {(['dest', 'server_name'] as const).map((field) => (
+                    <Col span={12} key={field}>
+                      <Form.Item label={field} extra={`当前值：${String(tlsValues[field] || '未设置')}`}>
+                        <Select
+                          showSearch allowClear loading={sniLoading}
+                          value={selectedSniId} optionFilterProp="label"
+                          placeholder="选择合格 SNI，将同时填充两个字段"
+                          options={sniOptions(sniEntries, nodes, editing?.id)}
+                          onChange={chooseSni}
+                        />
+                      </Form.Item>
+                    </Col>
+                  ))}
+                </Row>
+              ) : (
+                <Row gutter={16}>
+                  {(['dest', 'server_name'] as const).map((field) => (
+                    <Col span={12} key={field}>
+                      <Form.Item label={field}>
+                        <Input value={String(tlsValues[field] || '')} onChange={(event) => {
+                          try {
+                            const tls = JSON.parse(form.getFieldValue('tls_settings') || '{}')
+                            form.setFieldValue('tls_settings', JSON.stringify({ ...tls, [field]: event.target.value }, null, 2))
+                          } catch { message.error('请先修正 TLS Settings JSON') }
+                        }} />
+                      </Form.Item>
+                    </Col>
+                  ))}
+                </Row>
+              )}
+              {(manualSni || !selectedSniId) && <Alert type="warning" showIcon message="手工填写的伪装目标未纳入 SNI 库，不受合格性校验与定期复检保护" />}
+              <Typography.Text type="secondary">仅列出合格 SNI；其它节点占用的条目不可选。保存后复用 SNI 库绑定规则。</Typography.Text>
+            </Card>
+          )}
+
           <Collapse
             items={[
               {
@@ -545,7 +651,7 @@ export default function NodesPage() {
                         items={[
                           {
                             key: 'reality-camouflage-guide',
-                            label: <Typography.Text type="secondary">REALITY dest / serverNames 伪装目标怎么选？</Typography.Text>,
+                            label: <Typography.Text type="secondary">REALITY dest / server_name 伪装目标怎么选？</Typography.Text>,
                             children: (
                               <Typography.Text type="secondary">
                                 <ul style={{ margin: 0, paddingInlineStart: 20 }}>

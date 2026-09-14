@@ -422,6 +422,9 @@ def bind_entry_to_node(
         old_for_target.bound_node_id = None
         old_for_target.bound_node_type = None
         db.add(old_for_target)
+        # Release the unique node binding before assigning it to another row.
+        # Keep both updates in the caller's transaction so rollback remains possible.
+        db.flush()
     entry.bound_node_type = node_type
     entry.bound_node_id = int(node_id)
     db.add(entry)
