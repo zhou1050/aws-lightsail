@@ -14,12 +14,15 @@ import {
   Card,
   Select,
   Switch,
+  Radio,
 } from 'antd'
 import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import api, { CredentialItem, CredentialOut, Instance, getErrorMessage } from '../api/client'
 import { useAuth } from '../auth/AuthContext'
 import { formatRegion } from '../utils/regions'
+import { monitorStatusMeta } from '../utils/status'
+import StatusDot from '../components/StatusDot'
 
 const stateColor: Record<string, string> = {
   running: 'green',
@@ -27,6 +30,16 @@ const stateColor: Record<string, string> = {
   pending: 'processing',
   stopping: 'orange',
   starting: 'processing',
+}
+
+interface PanelNode {
+  id: number
+  type: string
+  name?: string | null
+  host?: string | null
+  available_status?: number | null
+  traffic_bytes?: number
+  enabled?: boolean
 }
 
 export default function InstancesPage() {
@@ -38,6 +51,9 @@ export default function InstancesPage() {
   const [loading, setLoading] = useState(false)
   const [acting, setActing] = useState<string | null>(null)
   const [limitModal, setLimitModal] = useState<Instance | null>(null)
+  const [deleteModal, setDeleteModal] = useState<Instance | null>(null)
+  const [deletePanelAction, setDeletePanelAction] = useState<'keep' | 'disable' | 'delete'>('keep')
+  const [panelNodes, setPanelNodes] = useState<PanelNode[]>([])
   const [limitForm] = Form.useForm()
   const loadSequence = useRef(0)
 
@@ -60,6 +76,16 @@ export default function InstancesPage() {
       }
       const res = await api.get<Instance[]>('/instances', { params })
       if (sequence === loadSequence.current) setData(res.data)
+      if (user?.is_admin) {
+        void api
+          .get<{ nodes: PanelNode[] }>('/integrations/xiaov2board/nodes')
+          .then((panelRes) => {
+            if (sequence === loadSequence.current) setPanelNodes(panelRes.data.nodes || [])
+          })
+          .catch(() => {
+            if (sequence === loadSequence.current) setPanelNodes([])
+          })
+      }
     } catch (err) {
       if (sequence === loadSequence.current) message.error(getErrorMessage(err))
     } finally {
@@ -74,13 +100,19 @@ export default function InstancesPage() {
     }
   }, [user?.has_credentials, filterCred])
 
-  const runAction = async (inst: Instance, action: string) => {
+  const runAction = async (
+    inst: Instance,
+    action: string,
+    panelAction: 'keep' | 'disable' | 'delete' = 'keep',
+  ) => {
     const key = `${inst.credential_id}/${inst.region}/${inst.name}:${action}`
     setActing(key)
     try {
       const q = { credential_id: inst.credential_id || undefined }
       if (action === 'delete') {
-        const res = await api.delete(`/instances/${inst.region}/${inst.name}`, { params: q })
+        const res = await api.delete(`/instances/${inst.region}/${inst.name}`, {
+          params: { ...q, panel_action: panelAction },
+        })
         message.success(res.data.message || '已删除')
         setData((prev) => prev.filter((row) => row !== inst))
       } else if (action === 'change-ip') {
@@ -223,8 +255,53 @@ export default function InstancesPage() {
                 row.auto_stop_on_limit ? <Tag color="orange">开</Tag> : <Tag>关</Tag>,
             },
             {
+              title: '实例 / 节点联动',
+              width: 230,
+              render: (_, row) => {
+                const meta = monitorStatusMeta[row.monitor_status || 'disabled'] || {
+                  label: row.monitor_status || '未知',
+                  color: 'default',
+                }
+                const node = panelNodes.find(
+                  (item) =>
+                    item.id === row.xiaov2board_node_id && item.type === row.xiaov2board_node_type,
+                )
+                const panelGb = Number(((node?.traffic_bytes || 0) / (1024 ** 3)).toFixed(2))
+                return (
+                  <div>
+                    <Space size={12} wrap>
+                      <StatusDot color={meta.color} label={meta.label} />
+                      {node ? (
+                        <StatusDot
+                          color={Number(node.available_status || 0) > 0 ? 'green' : 'red'}
+                          label={`面板${Number(node.available_status || 0) > 0 ? '在线' : '离线'}`}
+                        />
+                      ) : row.xiaov2board_node_id ? (
+                        <StatusDot color="orange" label="节点读取失败" />
+                      ) : (
+                        <StatusDot color="default" label="未绑节点" />
+                      )}
+                    </Space>
+                    <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12 }}>
+                      {row.monitor_enabled
+                        ? `TCP ${row.monitor_port || 443}${row.auto_change_ip ? ' · 自动换 IP' : ''}`
+                        : '尚未配置'}
+                    </Typography.Text>
+                    {node ? (
+                      <Typography.Text
+                        type={node.host && row.public_ip && node.host !== row.public_ip ? 'danger' : 'secondary'}
+                        style={{ display: 'block', fontSize: 12 }}
+                      >
+                        {node.host === row.public_ip ? 'IP 一致' : `面板 ${node.host || '-'}`} · {panelGb} GB
+                      </Typography.Text>
+                    ) : null}
+                  </div>
+                )
+              },
+            },
+            {
               title: '操作',
-              width: 340,
+              width: 430,
               fixed: 'right',
               render: (_, row) => {
                 const busy = (action: string) =>
@@ -269,15 +346,28 @@ export default function InstancesPage() {
                     >
                       限额
                     </Button>
-                    <Popconfirm
-                      title="确认删除实例？"
-                      description="将删除实例并释放关联静态 IP，不可恢复。"
-                      onConfirm={() => void runAction(row, 'delete')}
+                    <Button
+                      size="small"
+                      type="link"
+                      onClick={() =>
+                        navigate(
+                          `/instances/${row.region}/${row.name}?credential_id=${row.credential_id || ''}`,
+                        )
+                      }
                     >
-                      <Button size="small" danger loading={busy('delete')}>
-                        删除
-                      </Button>
-                    </Popconfirm>
+                      监控设置
+                    </Button>
+                    <Button
+                      size="small"
+                      danger
+                      loading={busy('delete')}
+                      onClick={() => {
+                        setDeleteModal(row)
+                        setDeletePanelAction(row.xiaov2board_node_id ? 'disable' : 'keep')
+                      }}
+                    >
+                      删除
+                    </Button>
                   </Space>
                 )
               },
@@ -327,6 +417,45 @@ export default function InstancesPage() {
             <Input.TextArea rows={2} />
           </Form.Item>
         </Form>
+      </Modal>
+
+      <Modal
+        title={deleteModal ? `删除实例 - ${deleteModal.name}` : '删除实例'}
+        open={!!deleteModal}
+        okText="确认删除"
+        okButtonProps={{ danger: true, loading: Boolean(deleteModal && acting?.endsWith(':delete')) }}
+        onCancel={() => setDeleteModal(null)}
+        onOk={async () => {
+          if (!deleteModal) return
+          await runAction(deleteModal, 'delete', deletePanelAction)
+          setDeleteModal(null)
+        }}
+      >
+        <Alert
+          type="warning"
+          showIcon
+          message="实例及关联静态 IP 将被删除，操作不可恢复"
+          style={{ marginBottom: 16 }}
+        />
+        {deleteModal?.xiaov2board_node_id ? (
+          <>
+            <Typography.Paragraph>
+              此实例绑定了节点 {deleteModal.xiaov2board_node_type}#{deleteModal.xiaov2board_node_id}，请选择节点处理方式：
+            </Typography.Paragraph>
+            <Radio.Group
+              value={deletePanelAction}
+              onChange={(event) => setDeletePanelAction(event.target.value)}
+            >
+              <Space direction="vertical">
+                <Radio value="disable">停用面板节点（推荐，可恢复）</Radio>
+                <Radio value="delete">同时删除面板节点</Radio>
+                <Radio value="keep">保留面板节点</Radio>
+              </Space>
+            </Radio.Group>
+          </>
+        ) : (
+          <Typography.Text type="secondary">此实例未绑定面板节点。</Typography.Text>
+        )}
       </Modal>
     </Space>
   )

@@ -13,6 +13,9 @@ from app.config import get_settings
 from app.database import SessionLocal
 from app.models import AwsCredential, OperationLog, User
 from app.services import lightsail as ls
+from app.services import notifications
+from app.services.ip_monitor import check_all_monitors
+from app.services.entry_points import cleanup_entry_logs, probe_all_entries
 from app.services.traffic import (
     bytes_to_gb,
     current_year_month,
@@ -117,6 +120,17 @@ def _sync_credential(db: Session, user: User, cred: AwsCredential) -> int:
                             total_gb,
                             limit,
                         )
+                        notifications.send_notification(
+                            "auto_stop",
+                            "Lightsail 流量超限自动关机",
+                            f"{region}/{name}: {total_gb} GB > {limit} GB",
+                            {
+                                "region": region,
+                                "name": name,
+                                "total_gb": total_gb,
+                                "limit_gb": limit,
+                            },
+                        )
                     except ls.LightsailError as exc:
                         db.add(
                             OperationLog(
@@ -209,11 +223,39 @@ def start_scheduler() -> BackgroundScheduler:
         max_instances=1,
         coalesce=True,
     )
+    scheduler.add_job(
+        check_all_monitors,
+        "interval",
+        minutes=max(1, int(settings.ip_monitor_interval_minutes or 2)),
+        id="ip_monitor",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
+    scheduler.add_job(
+        probe_all_entries,
+        "interval",
+        minutes=max(1, int(settings.ip_monitor_interval_minutes or 2)),
+        id="entry_pool_probe",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
+    scheduler.add_job(
+        cleanup_entry_logs,
+        "interval",
+        hours=1,
+        id="entry_log_cleanup",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
     scheduler.start()
     _scheduler = scheduler
     logger.info(
-        "流量采集调度已启动，间隔 %s 分钟",
+        "调度已启动：流量 %s 分钟，IP 探测 %s 分钟",
         settings.collect_interval_minutes,
+        settings.ip_monitor_interval_minutes,
     )
     return scheduler
 

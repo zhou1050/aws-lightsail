@@ -12,8 +12,19 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
       locale={zhCN}
       theme={{
         token: {
-          colorPrimary: '#1677ff',
+          colorPrimary: '#2f6fed',
           borderRadius: 8,
+          colorBgLayout: '#f3f5f8',
+        },
+        components: {
+          Layout: {
+            siderBg: '#10182b',
+            headerBg: '#ffffff',
+          },
+          Menu: {
+            darkItemBg: '#10182b',
+            darkItemSelectedBg: '#1f2b47',
+          },
         },
       }}
     >

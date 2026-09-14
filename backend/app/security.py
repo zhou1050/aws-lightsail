@@ -40,7 +40,7 @@ def _fernet() -> Fernet:
     settings = get_settings()
     key = (settings.encryption_key or "").strip()
     if not key:
-        raise RuntimeError("未配置 ENCRYPTION_KEY，无法加密 AWS 凭证")
+        raise RuntimeError("未配置 ENCRYPTION_KEY，无法加密敏感配置")
     try:
         return Fernet(key.encode("utf-8"))
     except Exception as exc:  # noqa: BLE001
@@ -55,7 +55,7 @@ def decrypt_secret(token: str) -> str:
     try:
         return _fernet().decrypt(token.encode("utf-8")).decode("utf-8")
     except InvalidToken as exc:
-        raise RuntimeError("凭证解密失败，可能 ENCRYPTION_KEY 已更换，请重新绑定 AWS Key") from exc
+        raise RuntimeError("敏感配置解密失败，可能 ENCRYPTION_KEY 已更换") from exc
 
 
 def mask_access_key(access_key_id: str) -> str:

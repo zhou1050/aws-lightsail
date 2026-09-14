@@ -1,0 +1,313 @@
+import unittest
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+from app.routers import instances
+from app.schemas import InstanceCreate
+from app.services import xiaov2board
+
+
+def _request(**overrides):
+    values = {
+        "region": "ap-northeast-1",
+        "instance_name": "template-instance",
+        "blueprint_id": "ubuntu_24_04",
+        "bundle_id": "nano_3_0",
+        "allocate_static_ip": True,
+        "xiaov2board_template_id": 31,
+        "monitor_enabled": True,
+        "auto_change_ip": True,
+    }
+    values.update(overrides)
+    return InstanceCreate(**values)
+
+
+class InstanceTemplateCreateTest(unittest.IsolatedAsyncioTestCase):
+    async def test_recommended_auto_deploy_precreates_node_then_syncs_public_ip(self):
+        user = SimpleNamespace(id=1, is_admin=True)
+        credential = SimpleNamespace(id=2, account_label="test")
+        setting = SimpleNamespace()
+        db = MagicMock()
+        lock = MagicMock()
+        lock.acquire.return_value = True
+        events: list[str] = []
+
+        def create_aws(*_args, **_kwargs):
+            events.append("aws")
+            return {
+                "name": "template-instance",
+                "region": "ap-northeast-1",
+                "static_ip_name": "template-instance-sip",
+                "message": "实例已创建",
+            }
+
+        create_instance = MagicMock(side_effect=create_aws)
+
+        def create_panel_node(*_args, **_kwargs):
+            events.append("panel")
+            return {"id": 44, "port": 443}
+
+        def sync_panel_node(*_args, **_kwargs):
+            events.append("sync")
+
+        with (
+            patch.object(instances, "_keys", return_value=("ak", "sk", credential)),
+            patch.object(instances, "_validate_unique_node_binding"),
+            patch.object(instances, "instance_operation_lock", return_value=lock),
+            patch.object(instances.ls, "build_instance_user_data") as build_user_data,
+            patch.object(instances.ls, "create_instance", create_instance),
+            patch.object(
+                instances.ls, "get_instance", return_value={"public_ip": "203.0.113.44"}
+            ),
+            patch.object(instances, "get_setting", return_value=setting),
+            patch.object(instances, "_log"),
+            patch.object(instances.instance_cache, "drop"),
+            patch.object(
+                instances.xiaov2board,
+                "agent_install_config",
+                return_value=("https://panel.example.com", "server-token"),
+            ),
+            patch.object(
+                instances.xiaov2board,
+                "get_auto_deploy_template_profile",
+                return_value={"profile": "xhttp-auto"},
+            ),
+            patch.object(
+                instances.xiaov2board,
+                "create_node_from_template",
+                side_effect=create_panel_node,
+            ) as create_from_template,
+            patch.object(
+                instances.xiaov2board, "sync_node_ip", side_effect=sync_panel_node
+            ) as sync_node_ip,
+        ):
+            result = await instances.create_instance(
+                _request(auto_deploy_v2node=True, enable_network_tuning=True),
+                user=user,
+                db=db,
+            )
+
+        create_from_template.assert_called_once_with(
+            31,
+            name="template-instance",
+            host="pending",
+            require_auto_deployable=True,
+        )
+        build_user_data.assert_called_once()
+        self.assertIs(build_user_data.call_args.args[-1], True)
+        deploy_config = create_instance.call_args.args[-2]
+        self.assertIs(create_instance.call_args.args[-1], True)
+        self.assertEqual(deploy_config.api_host, "https://panel.example.com")
+        self.assertEqual(deploy_config.node_id, 44)
+        self.assertEqual(deploy_config.api_key, "server-token")
+        sync_node_ip.assert_called_once_with("v2node", 44, "203.0.113.44")
+        self.assertEqual(events, ["panel", "aws", "sync"])
+        self.assertEqual(setting.xiaov2board_node_id, 44)
+        self.assertEqual(setting.xiaov2board_node_type, "v2node")
+        self.assertIn("已注入 v2node 自动部署脚本", result.message)
+
+    async def test_nginx_auto_deploy_keeps_panel_hostname_and_updates_dns(self):
+        user = SimpleNamespace(id=1, is_admin=True)
+        credential = SimpleNamespace(id=2, account_label="test")
+        setting = SimpleNamespace()
+        db = MagicMock()
+        db.query.return_value.filter.return_value.first.return_value = None
+        lock = MagicMock()
+        lock.acquire.return_value = True
+        events: list[str] = []
+
+        def create_panel(*_args, **_kwargs):
+            events.append("panel")
+            return {"id": 55, "port": 443, "deployment": {"profile": "nginx-cover"}}
+
+        def create_aws(*_args, **_kwargs):
+            events.append("aws")
+            return {
+                "name": "template-instance",
+                "region": "ap-northeast-1",
+                "static_ip_name": "template-instance-sip",
+                "message": "实例已创建",
+            }
+
+        def update_dns(*_args, **_kwargs):
+            events.append("dns")
+            return {"domain_id": 3, "record_id": "record-55", "created": True}
+
+        profile = {
+            "profile": "nginx-cover",
+            "cert_mode": "http",
+            "xhttp_path": "/edge",
+            "cert_file": "/etc/v2node/{domain}.cer",
+            "key_file": "/etc/v2node/{domain}.key",
+        }
+        with (
+            patch.object(instances, "_keys", return_value=("ak", "sk", credential)),
+            patch.object(instances, "_validate_unique_node_binding"),
+            patch.object(instances, "instance_operation_lock", return_value=lock),
+            patch.object(instances.ls, "build_instance_user_data"),
+            patch.object(instances.ls, "create_instance", side_effect=create_aws) as aws_create,
+            patch.object(
+                instances.ls, "get_instance", return_value={"public_ip": "203.0.113.55"}
+            ),
+            patch.object(instances, "get_setting", return_value=setting),
+            patch.object(instances, "_log"),
+            patch.object(instances.instance_cache, "drop"),
+            patch.object(
+                instances.xiaov2board,
+                "agent_install_config",
+                return_value=("https://panel.example.com", "server-token"),
+            ),
+            patch.object(
+                instances.xiaov2board,
+                "get_auto_deploy_template_profile",
+                return_value=profile,
+            ),
+            patch.object(
+                instances.xiaov2board,
+                "create_node_from_template",
+                side_effect=create_panel,
+            ) as create_from_template,
+            patch.object(instances.xiaov2board, "sync_node_ip") as sync_node_ip,
+            patch.object(
+                instances.dnsmgr,
+                "split_fqdn",
+                return_value={
+                    "domain_id": 3,
+                    "domain_name": "example.com",
+                    "record_name": "edge-55",
+                    "host": "edge-55.example.com",
+                },
+            ),
+            patch.object(
+                instances.dnsmgr,
+                "ensure_record_points_to_ip",
+                side_effect=update_dns,
+            ) as ensure_dns,
+        ):
+            result = await instances.create_instance(
+                _request(
+                    auto_deploy_v2node=True,
+                    target_hostname="EDGE-55.example.com.",
+                ),
+                user=user,
+                db=db,
+            )
+
+        create_from_template.assert_called_once_with(
+            31,
+            name="template-instance",
+            host="edge-55.example.com",
+            require_auto_deployable=True,
+        )
+        deploy_config = aws_create.call_args.args[-2]
+        self.assertIs(aws_create.call_args.args[-1], False)
+        self.assertEqual(deploy_config.profile, "nginx-cover")
+        self.assertEqual(deploy_config.fqdn, "edge-55.example.com")
+        self.assertEqual(deploy_config.cert_mode, "http")
+        ensure_dns.assert_called_once_with("edge-55.example.com", "203.0.113.55")
+        sync_node_ip.assert_not_called()
+        self.assertEqual(events, ["panel", "aws", "dns"])
+        entry = next(
+            call.args[0]
+            for call in db.add.call_args_list
+            if isinstance(call.args[0], instances.EntryPoint)
+        )
+        self.assertEqual(entry.management_mode, "dns")
+        self.assertEqual(entry.dnsmgr_record_id, "record-55")
+        self.assertEqual(entry.status, "propagating")
+        self.assertIn("更新 DNS", result.message)
+
+    async def test_template_node_is_created_after_aws_and_bound(self):
+        user = SimpleNamespace(id=1, is_admin=True)
+        credential = SimpleNamespace(id=2, account_label="test")
+        setting = SimpleNamespace()
+        db = MagicMock()
+        lock = MagicMock()
+        lock.acquire.return_value = True
+
+        with (
+            patch.object(instances, "_keys", return_value=("ak", "sk", credential)),
+            patch.object(instances, "_validate_unique_node_binding"),
+            patch.object(instances, "instance_operation_lock", return_value=lock),
+            patch.object(
+                instances.ls,
+                "create_instance",
+                return_value={
+                    "name": "template-instance",
+                    "region": "ap-northeast-1",
+                    "static_ip_name": "template-instance-sip",
+                    "message": "实例已创建",
+                },
+            ),
+            patch.object(
+                instances.ls, "get_instance", return_value={"public_ip": "203.0.113.44"}
+            ),
+            patch.object(instances, "get_setting", return_value=setting),
+            patch.object(instances, "_log"),
+            patch.object(instances.instance_cache, "drop"),
+            patch.object(
+                instances.xiaov2board,
+                "create_node_from_template",
+                return_value={"id": 44, "port": 443},
+            ) as create_from_template,
+        ):
+            result = await instances.create_instance(_request(), user=user, db=db)
+
+        create_from_template.assert_called_once_with(
+            31, name="template-instance", host="203.0.113.44"
+        )
+        self.assertEqual(setting.xiaov2board_node_id, 44)
+        self.assertEqual(setting.xiaov2board_node_type, "v2node")
+        self.assertTrue(setting.auto_change_ip)
+        self.assertIn("已从模板创建并绑定", result.message)
+        db.commit.assert_called_once()
+        lock.release.assert_called_once()
+
+    async def test_template_failure_keeps_instance_and_disables_auto_recovery(self):
+        user = SimpleNamespace(id=1, is_admin=True)
+        credential = SimpleNamespace(id=2, account_label="test")
+        setting = SimpleNamespace()
+        db = MagicMock()
+        lock = MagicMock()
+        lock.acquire.return_value = True
+
+        with (
+            patch.object(instances, "_keys", return_value=("ak", "sk", credential)),
+            patch.object(instances, "_validate_unique_node_binding"),
+            patch.object(instances, "instance_operation_lock", return_value=lock),
+            patch.object(
+                instances.ls,
+                "create_instance",
+                return_value={
+                    "name": "template-instance",
+                    "region": "ap-northeast-1",
+                    "static_ip_name": "template-instance-sip",
+                    "message": "实例已创建",
+                },
+            ),
+            patch.object(
+                instances.ls, "get_instance", return_value={"public_ip": "203.0.113.44"}
+            ),
+            patch.object(instances, "get_setting", return_value=setting),
+            patch.object(instances, "_log"),
+            patch.object(instances.instance_cache, "drop"),
+            patch.object(
+                instances.xiaov2board,
+                "create_node_from_template",
+                side_effect=xiaov2board.Xiaov2boardError("port 校验失败"),
+            ),
+        ):
+            result = await instances.create_instance(_request(), user=user, db=db)
+
+        self.assertIsNone(setting.xiaov2board_node_id)
+        self.assertIsNone(setting.xiaov2board_node_type)
+        self.assertFalse(setting.auto_change_ip)
+        self.assertEqual(setting.monitor_status, "error")
+        self.assertIn("实例本身不受影响", result.message)
+        self.assertIn("port 校验失败", setting.monitor_message)
+        db.commit.assert_called_once()
+        lock.release.assert_called_once()
+
+
+if __name__ == "__main__":
+    unittest.main()

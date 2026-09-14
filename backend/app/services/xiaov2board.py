@@ -1,0 +1,819 @@
+"""Xiaov2board admin API adapter for node linkage and unified v2node management."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+import httpx
+from sqlalchemy.exc import SQLAlchemyError
+
+from app.config import get_settings
+from app.database import SessionLocal
+from app.models import Xiaov2boardConfig
+from app.security import decrypt_secret
+
+
+SUPPORTED_NODE_TYPES = {
+    "shadowsocks",
+    "vmess",
+    "vless",
+    "trojan",
+    "tuic",
+    "hysteria",
+    "anytls",
+    "v2node",
+}
+
+V2NODE_PROTOCOLS = frozenset(
+    {"shadowsocks", "vmess", "vless", "trojan", "tuic", "hysteria2", "anytls"}
+)
+V2NODE_NETWORKS = frozenset({"tcp", "ws", "grpc", "http", "httpupgrade", "xhttp"})
+V2NODE_REQUIRED_FIELDS = frozenset(
+    {
+        "group_id",
+        "name",
+        "host",
+        "port",
+        "server_port",
+        "protocol",
+        "tls",
+        "network",
+        "disable_sni",
+        "zero_rtt_handshake",
+        "rate",
+    }
+)
+V2NODE_OPTIONAL_FIELDS = frozenset(
+    {
+        "route_id",
+        "parent_id",
+        "listen_ip",
+        "tls_settings",
+        "flow",
+        "network_settings",
+        "encryption",
+        "encryption_settings",
+        "udp_relay_mode",
+        "congestion_control",
+        "cipher",
+        "up_mbps",
+        "down_mbps",
+        "obfs",
+        "obfs_password",
+        "padding_scheme",
+        "tags",
+        "show",
+        "sort",
+    }
+)
+V2NODE_FIELDS = V2NODE_REQUIRED_FIELDS | V2NODE_OPTIONAL_FIELDS
+_GENERATED_KEY_NAMES = frozenset(
+    {"privatekey", "publickey", "echkey", "echconfig", "keypair"}
+)
+
+
+class Xiaov2boardError(RuntimeError):
+    pass
+
+
+def _exception_message(exc: Exception) -> str:
+    """Preserve Laravel's validation response when httpx raises on 4xx/5xx."""
+    message = str(exc)
+    if not isinstance(exc, httpx.HTTPStatusError):
+        return message
+
+    response_detail = ""
+    try:
+        payload = exc.response.json()
+    except (ValueError, TypeError):
+        payload = None
+    if isinstance(payload, dict):
+        details: list[str] = []
+        panel_message = payload.get("message")
+        if panel_message:
+            details.append(str(panel_message))
+        errors = payload.get("errors")
+        if isinstance(errors, dict):
+            for field, values in errors.items():
+                if isinstance(values, list):
+                    value_text = ", ".join(str(value) for value in values)
+                else:
+                    value_text = str(values)
+                details.append(f"{field}: {value_text}")
+        elif errors:
+            details.append(str(errors))
+        response_detail = "; ".join(details)
+    if not response_detail:
+        response_detail = exc.response.text.strip()
+    if response_detail and response_detail not in message:
+        return f"{message}; 面板响应: {response_detail[:4000]}"
+    return message
+
+
+@dataclass(frozen=True)
+class RuntimeConfig:
+    enabled: bool
+    base_url: str
+    admin_path: str
+    email: str
+    password: str
+    verify_ssl: bool
+    source: str
+    server_token: str = field(default="", repr=False)
+
+    @property
+    def configured(self) -> bool:
+        return self.enabled and all(
+            value.strip() for value in (self.base_url, self.admin_path, self.email, self.password)
+        )
+
+
+def _environment_config() -> RuntimeConfig:
+    settings = get_settings()
+    return RuntimeConfig(
+        enabled=True,
+        base_url=settings.xiaov2board_url.rstrip("/"),
+        admin_path=settings.xiaov2board_admin_path.strip("/"),
+        email=settings.xiaov2board_email.strip(),
+        password=settings.xiaov2board_password,
+        verify_ssl=settings.xiaov2board_verify_ssl,
+        source="environment",
+        server_token="",
+    )
+
+
+def runtime_config() -> RuntimeConfig:
+    """数据库配置优先；没有数据库记录时兼容旧版环境变量。"""
+    db = SessionLocal()
+    try:
+        row = db.query(Xiaov2boardConfig).filter(Xiaov2boardConfig.id == 1).first()
+    except SQLAlchemyError:
+        row = None
+    finally:
+        db.close()
+    if row is None:
+        return _environment_config()
+    try:
+        password = decrypt_secret(row.password_enc)
+        server_token_enc = getattr(row, "server_token_enc", None)
+        server_token = decrypt_secret(server_token_enc) if server_token_enc else ""
+    except RuntimeError as exc:
+        raise Xiaov2boardError(f"Xiaov2board 密钥解密失败: {exc}") from exc
+    return RuntimeConfig(
+        enabled=bool(row.enabled),
+        base_url=row.base_url.rstrip("/"),
+        admin_path=row.admin_path.strip("/"),
+        email=row.email.strip(),
+        password=password,
+        verify_ssl=bool(row.verify_ssl),
+        source="database",
+        server_token=server_token,
+    )
+
+
+def agent_install_config() -> tuple[str, str]:
+    """Return the panel URL and decrypted Server Token only for one agent install."""
+    config = runtime_config()
+    if not config.enabled or not config.base_url.strip():
+        raise Xiaov2boardError("Xiaov2board 尚未启用或缺少面板地址")
+    if not config.server_token.strip():
+        raise Xiaov2boardError("尚未配置 Xiaov2board Server Token")
+    return config.base_url.rstrip("/"), config.server_token
+
+
+def is_configured() -> bool:
+    try:
+        return runtime_config().configured
+    except Xiaov2boardError:
+        return False
+
+
+def _auth(client: httpx.Client, config: RuntimeConfig) -> str:
+    if not config.configured:
+        raise Xiaov2boardError("Xiaov2board 尚未启用或配置不完整")
+    try:
+        response = client.post(
+            f"{config.base_url}/api/v1/passport/auth/login",
+            json={
+                "email": config.email,
+                "password": config.password,
+            },
+        )
+        response.raise_for_status()
+        auth_data = ((response.json().get("data") or {}).get("auth_data") or "").strip()
+    except (httpx.HTTPError, ValueError, TypeError) as exc:
+        raise Xiaov2boardError(f"Xiaov2board 登录失败: {_exception_message(exc)}") from exc
+    if not auth_data:
+        raise Xiaov2boardError("Xiaov2board 登录响应缺少 auth_data")
+    return auth_data
+
+
+def _nodes(
+    client: httpx.Client, auth_data: str, config: RuntimeConfig
+) -> list[dict[str, Any]]:
+    try:
+        response = client.get(
+            f"{config.base_url}/api/v1/{config.admin_path}/server/manage/getNodes",
+            headers={"Authorization": auth_data},
+        )
+        response.raise_for_status()
+        data = response.json().get("data") or []
+    except (httpx.HTTPError, ValueError, TypeError) as exc:
+        raise Xiaov2boardError(
+            f"读取 Xiaov2board 节点失败: {_exception_message(exc)}"
+        ) from exc
+    if not isinstance(data, list):
+        raise Xiaov2boardError("Xiaov2board 节点响应格式不正确")
+    return [item for item in data if isinstance(item, dict)]
+
+
+def _node_by_id(
+    nodes: list[dict[str, Any]], node_type: str, node_id: int
+) -> dict[str, Any] | None:
+    return next(
+        (
+            item
+            for item in nodes
+            if item.get("type") == node_type and int(item.get("id") or 0) == int(node_id)
+        ),
+        None,
+    )
+
+
+def _without_generated_keys(value: Any) -> Any:
+    """Never expose or send key material that the panel generates and owns."""
+    if isinstance(value, dict):
+        return {
+            key: _without_generated_keys(item)
+            for key, item in value.items()
+            if "".join(char for char in str(key).lower() if char.isalnum())
+            not in _GENERATED_KEY_NAMES
+        }
+    if isinstance(value, list):
+        return [_without_generated_keys(item) for item in value]
+    return value
+
+
+def _public_node(item: dict[str, Any]) -> dict[str, Any]:
+    upload = int(item.get("u") or item.get("upload") or 0)
+    download = int(item.get("d") or item.get("download") or 0)
+    public = {
+        "id": item.get("id"),
+        "type": item.get("type"),
+        "name": item.get("name"),
+        "host": item.get("host"),
+        "port": item.get("port"),
+        "available_status": item.get("available_status"),
+        "last_check_at": item.get("last_check_at"),
+        "upload_bytes": upload,
+        "download_bytes": download,
+        "traffic_bytes": upload + download,
+        "enabled": bool(item.get("enabled", item.get("show", True))),
+    }
+    if item.get("type") == "v2node":
+        public.update(
+            {
+                field: _without_generated_keys(item[field])
+                for field in V2NODE_FIELDS
+                if field in item
+            }
+        )
+    return public
+
+
+def _editable_payload(node: dict[str, Any], node_id: int) -> dict[str, Any]:
+    payload = dict(node)
+    for key in (
+        "type",
+        "online",
+        "is_online",
+        "last_check_at",
+        "last_push_at",
+        "available_status",
+        "install_command",
+        "cache_key",
+        "load_status",
+        "metrics",
+        "u",
+        "d",
+        "online_conn",
+    ):
+        payload.pop(key, None)
+    payload["id"] = int(node_id)
+    return payload
+
+
+def _save_node(
+    client: httpx.Client,
+    auth_data: str,
+    config: RuntimeConfig,
+    node_type: str,
+    payload: dict[str, Any],
+) -> Any:
+    try:
+        response = client.post(
+            f"{config.base_url}/api/v1/{config.admin_path}/server/{node_type}/save",
+            json=payload,
+            headers={"Authorization": auth_data},
+        )
+        response.raise_for_status()
+        body = response.json()
+    except (httpx.HTTPError, ValueError, TypeError) as exc:
+        raise Xiaov2boardError(
+            f"保存 Xiaov2board 节点失败: {_exception_message(exc)}"
+        ) from exc
+    if body.get("data") is not True:
+        raise Xiaov2boardError("Xiaov2board 未确认节点保存")
+    return body.get("data")
+
+
+def _prepare_v2node_payload(
+    fields: dict[str, Any], *, require_all: bool
+) -> dict[str, Any]:
+    unknown = sorted(set(fields) - V2NODE_FIELDS)
+    if unknown:
+        raise Xiaov2boardError(f"v2node 不支持的字段: {', '.join(unknown)}")
+    if require_all:
+        missing = sorted(field for field in V2NODE_REQUIRED_FIELDS if fields.get(field) is None)
+        if missing:
+            raise Xiaov2boardError(f"创建 v2node 缺少必填字段: {', '.join(missing)}")
+    if not fields:
+        raise Xiaov2boardError("没有可更新的 v2node 字段")
+
+    payload = dict(fields)
+    if "group_id" in payload:
+        group_ids = payload["group_id"]
+        if (
+            not isinstance(group_ids, list)
+            or not group_ids
+            or any(
+                isinstance(value, bool) or not isinstance(value, int) or value < 1
+                for value in group_ids
+            )
+        ):
+            raise Xiaov2boardError("group_id 必须是非空的正整数数组")
+    for field in ("name", "host"):
+        if field in payload and (
+            not isinstance(payload[field], str) or not payload[field].strip()
+        ):
+            raise Xiaov2boardError(f"{field} 不能为空")
+    for field in ("port", "server_port"):
+        if field in payload:
+            value = payload[field]
+            if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 65535:
+                raise Xiaov2boardError(f"{field} 必须是 1-65535 的整数")
+    if "protocol" in payload and payload["protocol"] not in V2NODE_PROTOCOLS:
+        raise Xiaov2boardError("v2node protocol 不受支持")
+    if "tls" in payload and payload["tls"] not in {0, 1, 2}:
+        raise Xiaov2boardError("tls 必须是 0、1 或 2")
+    if "network" in payload and payload["network"] not in V2NODE_NETWORKS:
+        raise Xiaov2boardError("v2node network 不受支持")
+    for field in ("disable_sni", "zero_rtt_handshake"):
+        if field in payload and payload[field] not in {0, 1, False, True}:
+            raise Xiaov2boardError(f"{field} 必须是 0 或 1")
+        if field in payload:
+            payload[field] = int(payload[field])
+    if "rate" in payload and (
+        isinstance(payload["rate"], bool) or not isinstance(payload["rate"], (int, float))
+    ):
+        raise Xiaov2boardError("rate 必须是数字")
+    for field in ("tls_settings", "network_settings", "encryption_settings"):
+        if field in payload and payload[field] is not None:
+            if not isinstance(payload[field], dict):
+                raise Xiaov2boardError(f"{field} 必须是 JSON 对象")
+            sanitized = _without_generated_keys(payload[field])
+            if sanitized:
+                payload[field] = sanitized
+            else:
+                payload.pop(field)
+    return payload
+
+
+def list_nodes() -> list[dict[str, Any]]:
+    """Return only non-sensitive node fields for binding UI and diagnostics."""
+    config = runtime_config()
+    with httpx.Client(timeout=12, verify=config.verify_ssl) as client:
+        auth_data = _auth(client, config)
+        nodes = _nodes(client, auth_data, config)
+    return [
+        _public_node(item)
+        for item in nodes
+        if item.get("id") is not None and item.get("type") in SUPPORTED_NODE_TYPES
+    ]
+
+
+def get_node_status_from_nodes(
+    nodes: list[dict[str, Any]], node_type: str, node_id: int
+) -> dict[str, Any]:
+    """Read one node status from an already fetched panel snapshot without I/O."""
+    node = _node_by_id(nodes, node_type, node_id)
+    if node is None:
+        raise Xiaov2boardError(f"找不到 Xiaov2board 节点 {node_type}#{node_id}")
+    available_status = int(node.get("available_status") or 0)
+    return {
+        "online": available_status > 0,
+        "available_status": available_status,
+        "last_check_at": node.get("last_check_at"),
+        "name": node.get("name"),
+        "host": node.get("host"),
+        "port": node.get("port"),
+        "upload_bytes": int(
+            node.get("u") or node.get("upload") or node.get("upload_bytes") or 0
+        ),
+        "download_bytes": int(
+            node.get("d") or node.get("download") or node.get("download_bytes") or 0
+        ),
+    }
+
+
+def _port_value_like(original: Any, port: int | str) -> int | str:
+    if "-" in str(port):
+        return str(port)
+    return str(port) if isinstance(original, str) else int(port)
+
+
+def _validate_port_value(port: int | str) -> None:
+    text = str(port).strip()
+    parts = text.split("-", 1)
+    if not all(part.isdigit() for part in parts):
+        raise Xiaov2boardError("节点端口必须是 1-65535 的单端口或端口范围")
+    values = [int(part) for part in parts]
+    if any(value < 1 or value > 65535 for value in values) or (
+        len(values) == 2 and values[0] > values[1]
+    ):
+        raise Xiaov2boardError("节点端口必须是 1-65535 的单端口或端口范围")
+
+
+def sync_node_ip(
+    node_type: str, node_id: int, new_ip: str, new_port: int | str | None = None
+) -> dict[str, Any]:
+    """Fetch the full node and update its client-facing host, plus port when requested."""
+    if node_type not in SUPPORTED_NODE_TYPES:
+        raise Xiaov2boardError(f"不支持的节点类型: {node_type}")
+    config = runtime_config()
+    with httpx.Client(timeout=15, verify=config.verify_ssl) as client:
+        auth_data = _auth(client, config)
+        node = _node_by_id(_nodes(client, auth_data, config), node_type, node_id)
+        if node is None:
+            raise Xiaov2boardError(f"找不到 Xiaov2board 节点 {node_type}#{node_id}")
+
+        old_ip = node.get("host")
+        old_port = node.get("port")
+        payload = _editable_payload(node, node_id)
+        payload["host"] = new_ip
+        if new_port is not None:
+            _validate_port_value(new_port)
+            # port 是客户端连接端口；server_port 是节点后端监听端口，永不回写后者。
+            payload["port"] = _port_value_like(node.get("port"), new_port)
+        # save 接口要求 server_port；只能原样回传面板值，不能在 IP/入口切换中改写。
+        if payload.get("server_port") != node.get("server_port"):
+            raise Xiaov2boardError("内部保护：server_port 必须与面板读回的原值一致")
+        _save_node(client, auth_data, config, node_type, payload)
+        return {
+            "id": int(node_id),
+            "type": node_type,
+            "name": node.get("name"),
+            "old_ip": old_ip,
+            "new_ip": new_ip,
+            "old_port": old_port,
+            "new_port": new_port if new_port is not None else old_port,
+        }
+
+
+def create_node(
+    *,
+    group_id: list[int],
+    name: str,
+    host: str,
+    port: int,
+    server_port: int,
+    protocol: str,
+    tls: int,
+    network: str,
+    disable_sni: int,
+    zero_rtt_handshake: int,
+    rate: int | float,
+    **optional_fields: Any,
+) -> dict[str, Any]:
+    """Create one unified v2node; legacy per-protocol tables are intentionally unsupported."""
+    payload = _prepare_v2node_payload(
+        {
+            "group_id": group_id,
+            "name": name,
+            "host": host,
+            "port": port,
+            "server_port": server_port,
+            "protocol": protocol,
+            "tls": tls,
+            "network": network,
+            "disable_sni": disable_sni,
+            "zero_rtt_handshake": zero_rtt_handshake,
+            "rate": rate,
+            **{key: value for key, value in optional_fields.items() if value is not None},
+        },
+        require_all=True,
+    )
+    config = runtime_config()
+    with httpx.Client(timeout=15, verify=config.verify_ssl) as client:
+        auth_data = _auth(client, config)
+        _save_node(client, auth_data, config, "v2node", payload)
+    return {"created": True, "type": "v2node", "name": name}
+
+
+def _template_tags(value: Any) -> list[str]:
+    if isinstance(value, list):
+        return [str(tag).strip() for tag in value if str(tag).strip()]
+    if isinstance(value, str):
+        return [tag.strip() for tag in value.split(",") if tag.strip()]
+    return []
+
+
+def validate_reality_direct_auto_deploy_template(node: dict[str, Any]) -> str:
+    """Validate and identify one of the three supported direct REALITY profiles."""
+    network_settings = node.get("network_settings")
+    if node.get("protocol") != "vless":
+        raise Xiaov2boardError("自动部署只支持 protocol=vless 的 REALITY 模板")
+    if node.get("tls") not in {2, "2"}:
+        raise Xiaov2boardError("自动部署要求模板 tls=2（REALITY）")
+    if node.get("listen_ip") == "127.0.0.1":
+        raise Xiaov2boardError(
+            "该档位需要机器上有 Nginx 反代，尚未支持自动部署"
+        )
+    if node.get("listen_ip") != "0.0.0.0":
+        raise Xiaov2boardError("REALITY 直连模板必须设置 listen_ip=0.0.0.0")
+    if node.get("port") not in {443, "443"}:
+        raise Xiaov2boardError("REALITY 直连模板的客户端连接端口 port 必须是 443")
+    if node.get("server_port") not in {443, "443"}:
+        raise Xiaov2boardError("REALITY 直连模板的后端监听端口 server_port 必须是 443")
+
+    network = node.get("network")
+    flow = str(node.get("flow") or "").strip()
+    if network == "xhttp":
+        if flow:
+            raise Xiaov2boardError("XHTTP+REALITY 模板不能设置 flow")
+        if not isinstance(network_settings, dict):
+            raise Xiaov2boardError("XHTTP+REALITY 模板必须设置 network_settings.mode")
+        mode = network_settings.get("mode")
+        if mode not in {"auto", "packet-up"}:
+            raise Xiaov2boardError(
+                "XHTTP+REALITY 模板的 network_settings.mode 必须是 auto 或 packet-up"
+            )
+        return f"xhttp-{mode}"
+
+    if network == "tcp":
+        if flow != "xtls-rprx-vision":
+            raise Xiaov2boardError(
+                "TCP+REALITY 模板必须设置 flow=xtls-rprx-vision"
+            )
+        header = network_settings.get("header") if isinstance(network_settings, dict) else None
+        if not isinstance(header, dict) or header.get("type") != "none":
+            raise Xiaov2boardError(
+                "TCP+REALITY+Vision 模板必须设置 network_settings.header.type=none"
+            )
+        return "tcp-vision"
+
+    raise Xiaov2boardError("自动部署只支持 XHTTP 或 TCP+Vision 的 REALITY 直连模板")
+
+
+def validate_nginx_cover_auto_deploy_template(node: dict[str, Any]) -> dict[str, Any]:
+    """Validate the TLS/XHTTP loopback profile used behind the local Nginx cover."""
+    if node.get("protocol") != "vless":
+        raise Xiaov2boardError("Nginx 掩护模板必须设置 protocol=vless")
+    if node.get("tls") not in {1, "1"}:
+        raise Xiaov2boardError("Nginx 掩护模板必须设置 tls=1（真实证书）")
+    if node.get("listen_ip") != "127.0.0.1":
+        raise Xiaov2boardError("Nginx 掩护模板必须设置 listen_ip=127.0.0.1")
+    if node.get("port") not in {443, "443"}:
+        raise Xiaov2boardError("Nginx 掩护模板的客户端连接端口 port 必须是 443")
+    if node.get("server_port") not in {443, "443"}:
+        raise Xiaov2boardError("Nginx 掩护模板的后端监听端口 server_port 必须是 443")
+    if node.get("network") != "xhttp":
+        raise Xiaov2boardError("Nginx 掩护模板必须设置 network=xhttp")
+    network_settings = node.get("network_settings")
+    if not isinstance(network_settings, dict):
+        raise Xiaov2boardError("Nginx 掩护模板缺少 network_settings")
+    if network_settings.get("mode") != "packet-up":
+        raise Xiaov2boardError("Nginx 掩护模板必须设置 network_settings.mode=packet-up")
+    path = str(network_settings.get("path") or "").strip()
+    if (
+        path == "/"
+        or not re.fullmatch(r"/[A-Za-z0-9._~/-]+", path)
+        or "//" in path
+        or any(part in {".", ".."} for part in path.split("/"))
+    ):
+        raise Xiaov2boardError(
+            "Nginx 掩护模板的 network_settings.path 必须是非根、安全路径"
+        )
+    trusted = network_settings.get("trusted_x_forwarded_for")
+    if not isinstance(trusted, list) or "X-V2Node-Proxy" not in trusted:
+        raise Xiaov2boardError(
+            "Nginx 掩护模板的 trusted_x_forwarded_for 必须包含 X-V2Node-Proxy"
+        )
+    tls_settings = node.get("tls_settings")
+    if not isinstance(tls_settings, dict):
+        raise Xiaov2boardError("Nginx 掩护模板缺少 tls_settings")
+    cert_mode = str(tls_settings.get("cert_mode") or "").strip().lower()
+    if cert_mode not in {"dns", "http"}:
+        raise Xiaov2boardError("Nginx 掩护模板的 tls_settings.cert_mode 必须是 dns 或 http")
+    return {
+        "profile": "nginx-cover",
+        "cert_mode": cert_mode,
+        "xhttp_path": path,
+        "cert_file": str(tls_settings.get("cert_file") or "").strip() or None,
+        "key_file": str(tls_settings.get("key_file") or "").strip() or None,
+    }
+
+
+def validate_auto_deploy_template(node: dict[str, Any]) -> dict[str, Any]:
+    """Validate any supported unattended profile and return deployment metadata."""
+    if node.get("listen_ip") == "127.0.0.1" or node.get("tls") in {1, "1"}:
+        return validate_nginx_cover_auto_deploy_template(node)
+    return {
+        "profile": validate_reality_direct_auto_deploy_template(node),
+        "cert_mode": None,
+        "xhttp_path": None,
+        "cert_file": None,
+        "key_file": None,
+    }
+
+
+def _checked_template(nodes: list[dict[str, Any]], template_id: int) -> dict[str, Any]:
+    template = _node_by_id(nodes, "v2node", int(template_id))
+    if template is None:
+        raise Xiaov2boardError(f"找不到 v2node 模板 #{template_id}")
+    tags = _template_tags(template.get("tags"))
+    if "template" not in tags or bool(template.get("show", 0)):
+        raise Xiaov2boardError("所选节点不是 tags 含 template 且 show=0 的 v2node 模板")
+    return template
+
+
+def get_auto_deploy_template_profile(template_id: int) -> dict[str, Any]:
+    """Read and validate one template before any panel or AWS mutation occurs."""
+    config = runtime_config()
+    with httpx.Client(timeout=15, verify=config.verify_ssl) as client:
+        auth_data = _auth(client, config)
+        template = _checked_template(_nodes(client, auth_data, config), template_id)
+    return validate_auto_deploy_template(template)
+
+
+def _v2node_ids(nodes: list[dict[str, Any]]) -> set[int]:
+    result: set[int] = set()
+    for node in nodes:
+        if node.get("type") != "v2node":
+            continue
+        try:
+            result.add(int(node.get("id")))
+        except (TypeError, ValueError):
+            continue
+    return result
+
+
+def create_node_from_template(
+    template_id: int,
+    *,
+    name: str,
+    host: str,
+    port: int | None = None,
+    require_auto_deployable: bool = False,
+) -> dict[str, Any]:
+    """Create a v2node from a hidden tagged node and reliably discover its new ID."""
+    config = runtime_config()
+    with httpx.Client(timeout=15, verify=config.verify_ssl) as client:
+        auth_data = _auth(client, config)
+        before_nodes = _nodes(client, auth_data, config)
+    template = _checked_template(before_nodes, template_id)
+    tags = _template_tags(template.get("tags"))
+    deployment: dict[str, Any] | None = None
+    if require_auto_deployable:
+        deployment = validate_auto_deploy_template(template)
+
+    try:
+        target_port = int(port if port is not None else template.get("port"))
+    except (TypeError, ValueError) as exc:
+        raise Xiaov2boardError("模板缺少有效的客户端连接端口 port") from exc
+    fields = {
+        field: _without_generated_keys(template[field])
+        for field in V2NODE_FIELDS
+        if field in template and template[field] is not None
+    }
+    fields.update(
+        {
+            "name": name,
+            "host": host,
+            "port": target_port,
+            "tags": [tag for tag in tags if tag != "template"],
+        }
+    )
+    before_ids = _v2node_ids(before_nodes)
+    created = create_node(**fields)
+
+    try:
+        with httpx.Client(timeout=15, verify=config.verify_ssl) as client:
+            auth_data = _auth(client, config)
+            after_nodes = _nodes(client, auth_data, config)
+    except Xiaov2boardError as exc:
+        raise Xiaov2boardError(
+            f"模板节点已提交创建，但读取新节点 ID 失败，未自动绑定: {exc}"
+        ) from exc
+
+    candidates = []
+    for node in after_nodes:
+        try:
+            node_id = int(node.get("id"))
+        except (TypeError, ValueError):
+            continue
+        if (
+            node.get("type") == "v2node"
+            and node_id not in before_ids
+            and node.get("name") == name
+            and node.get("host") == host
+            and str(node.get("port")) == str(fields["port"])
+        ):
+            candidates.append(node_id)
+    if len(candidates) != 1:
+        raise Xiaov2boardError(
+            "模板节点已提交创建，但无法唯一识别新节点 ID，未自动绑定"
+        )
+    return {
+        **created,
+        "id": candidates[0],
+        "source_template_id": int(template_id),
+        "port": fields["port"],
+        "deployment": deployment,
+    }
+
+
+def update_node(node_id: int, **fields: Any) -> dict[str, Any]:
+    """Partially update one unified v2node through the save endpoint."""
+    payload = _prepare_v2node_payload(fields, require_all=False)
+    payload["id"] = int(node_id)
+    config = runtime_config()
+    with httpx.Client(timeout=15, verify=config.verify_ssl) as client:
+        auth_data = _auth(client, config)
+        _save_node(client, auth_data, config, "v2node", payload)
+    return {"updated": True, "type": "v2node", "id": int(node_id)}
+
+
+def copy_node(node_id: int) -> dict[str, Any]:
+    """Copy one unified v2node; the panel creates the clone with show=0."""
+    config = runtime_config()
+    with httpx.Client(timeout=15, verify=config.verify_ssl) as client:
+        auth_data = _auth(client, config)
+        try:
+            response = client.post(
+                f"{config.base_url}/api/v1/{config.admin_path}/server/v2node/copy",
+                json={"id": int(node_id)},
+                headers={"Authorization": auth_data},
+            )
+            response.raise_for_status()
+            body = response.json()
+        except (httpx.HTTPError, ValueError, TypeError) as exc:
+            raise Xiaov2boardError(
+                f"复制 Xiaov2board v2node 失败: {_exception_message(exc)}"
+            ) from exc
+        if body.get("data") is not True:
+            raise Xiaov2boardError("Xiaov2board 未确认节点复制")
+    return {"copied": True, "type": "v2node", "source_id": int(node_id)}
+
+
+def set_node_enabled(node_type: str, node_id: int, enabled: bool) -> dict[str, Any]:
+    if node_type not in SUPPORTED_NODE_TYPES:
+        raise Xiaov2boardError(f"不支持的节点类型: {node_type}")
+    config = runtime_config()
+    with httpx.Client(timeout=15, verify=config.verify_ssl) as client:
+        auth_data = _auth(client, config)
+        node = _node_by_id(_nodes(client, auth_data, config), node_type, node_id)
+        if node is None:
+            raise Xiaov2boardError(f"找不到 Xiaov2board 节点 {node_type}#{node_id}")
+        payload = _editable_payload(node, node_id)
+        # Laravel 的 v2node save 校验要求 show 命中 0/1，JSON boolean 会被 validation.in 拒绝。
+        payload["show"] = int(bool(enabled))
+        if "enabled" in node:
+            payload["enabled"] = bool(enabled)
+        _save_node(client, auth_data, config, node_type, payload)
+    return {"id": int(node_id), "type": node_type, "enabled": bool(enabled)}
+
+
+def delete_node(node_type: str, node_id: int) -> dict[str, Any]:
+    if node_type not in SUPPORTED_NODE_TYPES:
+        raise Xiaov2boardError(f"不支持的节点类型: {node_type}")
+    config = runtime_config()
+    with httpx.Client(timeout=15, verify=config.verify_ssl) as client:
+        auth_data = _auth(client, config)
+        try:
+            response = client.post(
+                f"{config.base_url}/api/v1/{config.admin_path}/server/{node_type}/drop",
+                json={"id": int(node_id)},
+                headers={"Authorization": auth_data},
+            )
+            response.raise_for_status()
+            body = response.json()
+        except (httpx.HTTPError, ValueError, TypeError) as exc:
+            raise Xiaov2boardError(
+                f"删除 Xiaov2board 节点失败: {_exception_message(exc)}"
+            ) from exc
+        if body.get("data") is not True:
+            raise Xiaov2boardError("Xiaov2board 未确认节点删除")
+    return {"id": int(node_id), "type": node_type, "deleted": True}

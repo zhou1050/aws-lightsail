@@ -44,6 +44,9 @@ class User(Base):
     operation_logs: Mapped[list["OperationLog"]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )
+    entry_points: Mapped[list["EntryPoint"]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
 
     @property
     def has_credentials(self) -> bool:
@@ -108,10 +111,102 @@ class InstanceSetting(Base):
     # 勾选后超限才自动关机；默认 False 仅告警
     auto_stop_on_limit: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     note: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    monitor_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    monitor_port: Mapped[int] = mapped_column(Integer, default=443, nullable=False)
+    monitor_failure_threshold: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
+    monitor_cooldown_minutes: Mapped[int] = mapped_column(Integer, default=360, nullable=False)
+    auto_change_ip: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    monitor_status: Mapped[str] = mapped_column(String(32), default="disabled", nullable=False)
+    monitor_failures: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    monitor_last_checked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    monitor_last_change_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    monitor_message: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    xiaov2board_node_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    xiaov2board_node_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    active_entry_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("entry_points.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    entry_failover_cooldown_minutes: Mapped[int] = mapped_column(
+        Integer, default=10, nullable=False
+    )
+    entry_failover_max_changes_per_day: Mapped[int] = mapped_column(
+        Integer, default=12, nullable=False
+    )
+    entry_last_failover_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     user: Mapped[User] = relationship(back_populates="instance_settings")
     credential: Mapped[AwsCredential] = relationship(back_populates="instance_settings")
+    active_entry: Mapped["EntryPoint | None"] = relationship(
+        back_populates="instance_settings", foreign_keys=[active_entry_id]
+    )
+
+
+class EntryPoint(Base):
+    __tablename__ = "entry_points"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    host: Mapped[str] = mapped_column(String(255), nullable=False)
+    service_port: Mapped[int] = mapped_column(Integer, nullable=False)
+    probe_port: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    management_mode: Mapped[str] = mapped_column(
+        String(16), default="direct", nullable=False
+    )
+    dnsmgr_domain_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    dnsmgr_record_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    note: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    status: Mapped[str] = mapped_column(String(32), default="unknown", nullable=False, index=True)
+    last_probe_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    user: Mapped[User] = relationship(back_populates="entry_points")
+    instance_settings: Mapped[list[InstanceSetting]] = relationship(
+        back_populates="active_entry", foreign_keys="InstanceSetting.active_entry_id"
+    )
+    probe_logs: Mapped[list["EntryProbeLog"]] = relationship(back_populates="entry")
+
+
+class EntryProbeLog(Base):
+    __tablename__ = "entry_probe_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    entry_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("entry_points.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    event: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    level: Mapped[str] = mapped_column(String(16), nullable=False, default="info", index=True)
+    summary: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, index=True
+    )
+
+    entry: Mapped[EntryPoint | None] = relationship(back_populates="probe_logs")
+
+
+class EntryPoolConfig(Base):
+    __tablename__ = "entry_pool_config"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    log_retention_hours: Mapped[int] = mapped_column(Integer, default=72, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
 
 
 class TrafficUsage(Base):
@@ -160,3 +255,50 @@ class OperationLog(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     user: Mapped[User] = relationship(back_populates="operation_logs")
+
+
+class Xiaov2boardConfig(Base):
+    """管理员维护的 Xiaov2board 连接配置；密码和 Server Token 均加密保存。"""
+
+    __tablename__ = "xiaov2board_config"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    base_url: Mapped[str] = mapped_column(String(512), nullable=False)
+    admin_path: Mapped[str] = mapped_column(String(128), nullable=False)
+    email: Mapped[str] = mapped_column(String(255), nullable=False)
+    password_enc: Mapped[str] = mapped_column(Text, nullable=False)
+    server_token_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
+    verify_ssl: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
+class DnsmgrConfig(Base):
+    """Single-admin dnsmgr actuator config; API key is encrypted at rest."""
+
+    __tablename__ = "dnsmgr_config"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    base_url: Mapped[str] = mapped_column(String(512), nullable=False)
+    uid: Mapped[int] = mapped_column(Integer, nullable=False)
+    apikey_enc: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
+class NotificationConfig(Base):
+    """单管理员部署使用的事件通知 webhook。URL 可能含 token，因此加密保存。"""
+
+    __tablename__ = "notification_config"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    provider: Mapped[str] = mapped_column(String(32), default="generic", nullable=False)
+    webhook_url_enc: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )

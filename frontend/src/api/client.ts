@@ -86,6 +86,8 @@ export interface InstanceTraffic {
   limit_gb: number | null
   over_limit: boolean
   year_month?: string | null
+  last_synced_at?: string | null
+  source?: string
 }
 
 export interface Instance {
@@ -107,6 +109,103 @@ export interface Instance {
   note?: string | null
   credential_id?: number | null
   account_label?: string | null
+  monitor_enabled?: boolean
+  monitor_port?: number
+  monitor_failure_threshold?: number
+  monitor_cooldown_minutes?: number
+  entry_failover_cooldown_minutes?: number
+  entry_failover_max_changes_per_day?: number
+  entry_last_failover_at?: string | null
+  auto_change_ip?: boolean
+  monitor_status?: string
+  monitor_failures?: number
+  monitor_last_checked_at?: string | null
+  monitor_last_change_at?: string | null
+  monitor_message?: string | null
+  xiaov2board_node_id?: number | null
+  xiaov2board_node_type?: string | null
+  active_entry_id?: number | null
+  active_entry?: EntryPoint | null
+}
+
+export interface EntryPoint {
+  id: number
+  name: string
+  host: string
+  service_port: number
+  probe_port?: number | null
+  management_mode: 'direct' | 'dns'
+  dnsmgr_domain_id?: number | null
+  dnsmgr_record_id?: string | null
+  note?: string | null
+  status: 'unknown' | 'healthy' | 'unhealthy' | string
+  last_probe_at?: string | null
+  created_at: string
+}
+
+export interface EntryProbeLog {
+  id: number
+  entry_id?: number | null
+  entry_name?: string | null
+  event: string
+  level: string
+  summary: string
+  created_at: string
+}
+
+export type V2NodeProtocol =
+  | 'shadowsocks'
+  | 'vmess'
+  | 'vless'
+  | 'trojan'
+  | 'tuic'
+  | 'hysteria2'
+  | 'anytls'
+
+export type V2NodeNetwork = 'tcp' | 'ws' | 'grpc' | 'http' | 'httpupgrade' | 'xhttp'
+
+export interface V2Node {
+  id: number
+  type: 'v2node'
+  name: string
+  host: string
+  port: number
+  server_port: number
+  group_id: number[]
+  protocol: V2NodeProtocol
+  tls: 0 | 1 | 2
+  network: V2NodeNetwork
+  disable_sni: 0 | 1
+  zero_rtt_handshake: 0 | 1
+  rate: number
+  route_id?: number | null
+  parent_id?: number | null
+  listen_ip?: string | null
+  tls_settings?: Record<string, unknown> | null
+  flow?: string | null
+  network_settings?: Record<string, unknown> | null
+  encryption?: string | null
+  encryption_settings?: Record<string, unknown> | null
+  udp_relay_mode?: string | null
+  congestion_control?: string | null
+  cipher?: string | null
+  up_mbps?: number | null
+  down_mbps?: number | null
+  obfs?: string | null
+  obfs_password?: string | null
+  padding_scheme?: unknown
+  tags?: string[] | null
+  show?: 0 | 1
+  sort?: number | null
+  available_status?: number | null
+  last_check_at?: number | string | null
+  enabled?: boolean
+}
+
+export interface V2NodeBatchDeleteResult {
+  message: string
+  succeeded: number[]
+  failed: { id: number; error: string }[]
 }
 
 export interface TrafficSummary {
@@ -123,6 +222,8 @@ export interface TrafficSummary {
     over_limit: boolean
     auto_stop_on_limit?: boolean
     year_month: string
+    last_synced_at?: string | null
+    source?: string
   }[]
   by_region: {
     region: string

@@ -173,6 +173,8 @@ def build_traffic_summary(
                 "over_limit": over,
                 "auto_stop_on_limit": auto_stop,
                 "year_month": ym,
+                "last_synced_at": r.last_synced_at,
+                "source": "AWS Lightsail Metrics",
             }
         )
         bucket = region_totals.setdefault(
@@ -187,7 +189,10 @@ def build_traffic_summary(
         "year_month": ym,
         "instances": instances,
         "by_region": by_region,
-        "note": "流量基于 Lightsail NetworkIn/NetworkOut 指标估算，与账单可能存在差异",
+        "note": (
+            "数据直接来自 AWS Lightsail NetworkIn/NetworkOut Metrics（UTC 自然月）；"
+            "Lightsail 套餐额度按入站+出站累计，最终费用以 AWS 账单为准"
+        ),
     }
 
 
@@ -218,6 +223,8 @@ def traffic_for_instance(
             "limit_gb": limit,
             "over_limit": False,
             "year_month": ym,
+            "last_synced_at": None,
+            "source": "AWS Lightsail Metrics",
         }
     total = (row.network_in_bytes or 0) + (row.network_out_bytes or 0)
     total_gb = bytes_to_gb(total)
@@ -228,4 +235,6 @@ def traffic_for_instance(
         "limit_gb": limit,
         "over_limit": limit is not None and total_gb > limit,
         "year_month": ym,
+        "last_synced_at": row.last_synced_at,
+        "source": "AWS Lightsail Metrics",
     }

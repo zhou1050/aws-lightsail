@@ -13,6 +13,15 @@ class Settings(BaseSettings):
     database_url: str = "sqlite:////data/app.db"
     collect_interval_minutes: int = 60
     instance_cache_ttl_seconds: int = 60
+    ip_monitor_interval_minutes: int = 2
+    ip_probe_timeout_seconds: int = 5
+    ip_monitor_max_changes_per_day: int = 1
+    entry_log_retention_hours: int = 72
+    xiaov2board_url: str = ""
+    xiaov2board_admin_path: str = ""
+    xiaov2board_email: str = ""
+    xiaov2board_password: str = ""
+    xiaov2board_verify_ssl: bool = True
     cors_origins: str = ""
     access_token_expire_minutes: int = 60 * 24 * 7  # 7 days
     jwt_algorithm: str = "HS256"

@@ -183,6 +183,43 @@ def migrate_schema() -> None:
             _add_column_if_missing(
                 "instance_settings", "auto_stop_on_limit BOOLEAN DEFAULT 0 NOT NULL"
             )
+        _add_column_if_missing(
+            "instance_settings", "monitor_enabled BOOLEAN DEFAULT 0 NOT NULL"
+        )
+        _add_column_if_missing(
+            "instance_settings", "monitor_port INTEGER DEFAULT 443 NOT NULL"
+        )
+        _add_column_if_missing(
+            "instance_settings", "monitor_failure_threshold INTEGER DEFAULT 3 NOT NULL"
+        )
+        _add_column_if_missing(
+            "instance_settings", "monitor_cooldown_minutes INTEGER DEFAULT 360 NOT NULL"
+        )
+        _add_column_if_missing(
+            "instance_settings", "auto_change_ip BOOLEAN DEFAULT 0 NOT NULL"
+        )
+        _add_column_if_missing(
+            "instance_settings", "monitor_status VARCHAR(32) DEFAULT 'disabled' NOT NULL"
+        )
+        _add_column_if_missing(
+            "instance_settings", "monitor_failures INTEGER DEFAULT 0 NOT NULL"
+        )
+        _add_column_if_missing("instance_settings", "monitor_last_checked_at DATETIME")
+        _add_column_if_missing("instance_settings", "monitor_last_change_at DATETIME")
+        _add_column_if_missing("instance_settings", "monitor_message VARCHAR(512)")
+        _add_column_if_missing("instance_settings", "xiaov2board_node_id INTEGER")
+        _add_column_if_missing("instance_settings", "xiaov2board_node_type VARCHAR(32)")
+        _add_column_if_missing(
+            "instance_settings",
+            "active_entry_id INTEGER REFERENCES entry_points(id) ON DELETE SET NULL",
+        )
+        _add_column_if_missing(
+            "instance_settings", "entry_failover_cooldown_minutes INTEGER DEFAULT 10 NOT NULL"
+        )
+        _add_column_if_missing(
+            "instance_settings", "entry_failover_max_changes_per_day INTEGER DEFAULT 12 NOT NULL"
+        )
+        _add_column_if_missing("instance_settings", "entry_last_failover_at DATETIME")
 
     if "traffic_usage" in tables:
         cols = _sqlite_columns("traffic_usage")
@@ -228,6 +265,16 @@ def migrate_schema() -> None:
                     )
                 )
                 conn.execute(text("DROP TABLE traffic_usage_old"))
+
+    if "xiaov2board_config" in tables:
+        _add_column_if_missing("xiaov2board_config", "server_token_enc TEXT")
+
+    if "entry_points" in tables:
+        _add_column_if_missing(
+            "entry_points", "management_mode VARCHAR(16) DEFAULT 'direct' NOT NULL"
+        )
+        _add_column_if_missing("entry_points", "dnsmgr_domain_id INTEGER")
+        _add_column_if_missing("entry_points", "dnsmgr_record_id VARCHAR(255)")
 
 
 def init_db() -> None:

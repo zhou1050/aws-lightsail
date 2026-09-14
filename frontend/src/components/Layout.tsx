@@ -6,8 +6,14 @@ import {
   PlusOutlined,
   TeamOutlined,
   LineChartOutlined,
+  ApiOutlined,
+  GlobalOutlined,
+  FileSearchOutlined,
+  DeploymentUnitOutlined,
 } from '@ant-design/icons'
 import { Layout, Menu, Typography, theme } from 'antd'
+import type { MenuProps } from 'antd'
+import type { MenuItemGroupType } from 'antd/es/menu/interface'
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../auth/AuthContext'
 
@@ -21,15 +27,38 @@ export default function AppLayout() {
 
   const selected = '/' + (location.pathname.split('/')[1] || '')
 
-  const items = [
+  const instanceGroup: MenuItemGroupType = {
+    type: 'group',
+    label: '实例管理',
+    children: [
+      { key: '/instances', icon: <CloudServerOutlined />, label: <Link to="/instances">实例列表</Link> },
+      { key: '/create', icon: <PlusOutlined />, label: <Link to="/create">开通实例</Link> },
+      { key: '/traffic', icon: <LineChartOutlined />, label: <Link to="/traffic">流量</Link> },
+      { key: '/credentials', icon: <KeyOutlined />, label: <Link to="/credentials">AWS 凭证</Link> },
+    ],
+  }
+  const entryGroup: MenuItemGroupType = {
+    type: 'group',
+    label: '入口与探活',
+    children: [
+      { key: '/entries', icon: <GlobalOutlined />, label: <Link to="/entries">入口池</Link> },
+      { key: '/entry-logs', icon: <FileSearchOutlined />, label: <Link to="/entry-logs">探活日志</Link> },
+    ],
+  }
+  const adminGroup: MenuItemGroupType = {
+    type: 'group',
+    label: '系统管理',
+    children: [
+      { key: '/nodes', icon: <DeploymentUnitOutlined />, label: <Link to="/nodes">节点管理</Link> },
+      { key: '/integrations', icon: <ApiOutlined />, label: <Link to="/integrations">面板联动</Link> },
+      { key: '/users', icon: <TeamOutlined />, label: <Link to="/users">用户管理</Link> },
+    ],
+  }
+  const items: MenuProps['items'] = [
     { key: '/', icon: <DashboardOutlined />, label: <Link to="/">总览</Link> },
-    { key: '/instances', icon: <CloudServerOutlined />, label: <Link to="/instances">实例</Link> },
-    { key: '/create', icon: <PlusOutlined />, label: <Link to="/create">开通实例</Link> },
-    { key: '/traffic', icon: <LineChartOutlined />, label: <Link to="/traffic">流量</Link> },
-    { key: '/credentials', icon: <KeyOutlined />, label: <Link to="/credentials">AWS 凭证</Link> },
-    ...(user?.is_admin
-      ? [{ key: '/users', icon: <TeamOutlined />, label: <Link to="/users">用户管理</Link> }]
-      : []),
+    instanceGroup,
+    entryGroup,
+    ...(user?.is_admin ? [adminGroup] : []),
   ]
 
   return (

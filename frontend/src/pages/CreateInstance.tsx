@@ -1,4 +1,17 @@
-import { Alert, Button, Card, Form, Input, Select, Switch, Typography, message, Space } from 'antd'
+import {
+  Alert,
+  Button,
+  Card,
+  Divider,
+  Form,
+  Input,
+  InputNumber,
+  Select,
+  Switch,
+  Typography,
+  message,
+  Space,
+} from 'antd'
 import { useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import api, { CredentialItem, CredentialOut, getErrorMessage } from '../api/client'
@@ -27,6 +40,24 @@ interface Blueprint {
   version?: string
   is_active: boolean
 }
+interface PanelNode {
+  id: number
+  type: string
+  name?: string | null
+  host?: string | null
+  port?: number | null
+  server_port?: number | null
+  protocol?: string | null
+  network?: string | null
+  tls?: number | null
+  listen_ip?: string | null
+  flow?: string | null
+  network_settings?: Record<string, unknown> | null
+  tls_settings?: Record<string, unknown> | null
+  tags?: string[] | null
+  show?: number | boolean | null
+  available_status?: number | null
+}
 
 /** 镜像下拉文案：必须带上版本，否则多个 Ubuntu/Debian 会显示成同一项 */
 function blueprintLabel(b: Blueprint): string {
@@ -41,6 +72,74 @@ function blueprintLabel(b: Blueprint): string {
   return `${base}  (${b.blueprint_id})`
 }
 
+function autoDeployBlockReason(node?: PanelNode): string | null {
+  if (!node) return '请先选择一个节点模板。'
+  if (node.protocol !== 'vless') return '自动部署只支持 protocol=vless 的模板。'
+  if (node.listen_ip === '127.0.0.1' || Number(node.tls) === 1) {
+    if (Number(node.tls) !== 1) return 'Nginx 掩护模板必须设置 tls=1（真实证书）。'
+    if (node.listen_ip !== '127.0.0.1') return 'Nginx 掩护模板必须设置 listen_ip=127.0.0.1。'
+    if (Number(node.port) !== 443 || Number(node.server_port) !== 443) {
+      return 'Nginx 掩护模板的 port 和 server_port 都必须是 443。'
+    }
+    if (node.network !== 'xhttp') return 'Nginx 掩护模板必须设置 network=xhttp。'
+    if (node.network_settings?.mode !== 'packet-up') {
+      return 'Nginx 掩护模板必须设置 network_settings.mode=packet-up。'
+    }
+    const path = String(node.network_settings?.path || '')
+    if (
+      path === '/'
+      || !/^\/[A-Za-z0-9._~/-]+$/.test(path)
+      || path.includes('//')
+      || path.split('/').some((part) => part === '.' || part === '..')
+    ) {
+      return 'Nginx 掩护模板必须设置非根且字符安全的 network_settings.path。'
+    }
+    const trusted = node.network_settings?.trusted_x_forwarded_for
+    if (!Array.isArray(trusted) || !trusted.includes('X-V2Node-Proxy')) {
+      return 'Nginx 掩护模板的 trusted_x_forwarded_for 必须包含 X-V2Node-Proxy。'
+    }
+    const certMode = node.tls_settings?.cert_mode
+    if (certMode !== 'dns' && certMode !== 'http') {
+      return 'Nginx 掩护模板的 tls_settings.cert_mode 必须是 dns 或 http。'
+    }
+    return null
+  }
+  if (Number(node.tls) !== 2) {
+    return 'REALITY 直连模板必须设置 tls=2。'
+  }
+  if (node.listen_ip !== '0.0.0.0') {
+    return 'REALITY 直连模板必须设置 listen_ip=0.0.0.0。'
+  }
+  if (Number(node.port) !== 443 || Number(node.server_port) !== 443) {
+    return '模板的客户端 port 和后端 server_port 都必须是 443。'
+  }
+  const flow = String(node.flow || '').trim()
+  if (node.network === 'xhttp') {
+    if (flow) return 'XHTTP+REALITY 模板不能设置 flow。'
+    const mode = node.network_settings?.mode
+    if (mode !== 'auto' && mode !== 'packet-up') {
+      return 'XHTTP 模板的 network_settings.mode 必须是 auto 或 packet-up。'
+    }
+    return null
+  }
+  if (node.network === 'tcp') {
+    if (flow !== 'xtls-rprx-vision') {
+      return 'TCP+REALITY 模板必须设置 flow=xtls-rprx-vision。'
+    }
+    const header = node.network_settings?.header
+    if (
+      !header
+      || typeof header !== 'object'
+      || Array.isArray(header)
+      || (header as Record<string, unknown>).type !== 'none'
+    ) {
+      return 'TCP+REALITY+Vision 模板必须设置 network_settings.header.type=none。'
+    }
+    return null
+  }
+  return '自动部署只支持 XHTTP 或 TCP+Vision 的 REALITY 直连模板。'
+}
+
 export default function CreateInstancePage() {
   const { user } = useAuth()
   const [form] = Form.useForm()
@@ -48,10 +147,26 @@ export default function CreateInstancePage() {
   const [regions, setRegions] = useState<Region[]>([])
   const [bundles, setBundles] = useState<Bundle[]>([])
   const [blueprints, setBlueprints] = useState<Blueprint[]>([])
+  const [panelNodes, setPanelNodes] = useState<PanelNode[]>([])
   const [loadingMeta, setLoadingMeta] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [selectedPlatform, setSelectedPlatform] = useState<string | undefined>()
+  const selectedTemplateId = Form.useWatch('node_template_id', form)
+  const autoDeployV2Node = Form.useWatch('auto_deploy_v2node', form)
   const navigate = useNavigate()
+
+  const templateNodes = panelNodes.filter(
+    (node) => node.type === 'v2node' && Array.isArray(node.tags) && node.tags.includes('template') && !node.show,
+  )
+  const bindablePanelNodes = panelNodes.filter(
+    (node) => !(node.type === 'v2node' && Array.isArray(node.tags) && node.tags.includes('template')),
+  )
+  const selectedTemplate = templateNodes.find((node) => node.id === Number(selectedTemplateId))
+  const autoDeployReason = autoDeployBlockReason(selectedTemplate)
+  const autoDeployableTemplate = Boolean(selectedTemplate && !autoDeployReason)
+  const nginxCoverSelected = Boolean(
+    selectedTemplate?.listen_ip === '127.0.0.1' && Number(selectedTemplate?.tls) === 1,
+  )
 
   useEffect(() => {
     if (!user?.has_credentials) return
@@ -70,6 +185,14 @@ export default function CreateInstancePage() {
       }
     })()
   }, [user?.has_credentials])
+
+  useEffect(() => {
+    if (!user?.is_admin) return
+    void api
+      .get<{ nodes: PanelNode[] }>('/integrations/xiaov2board/nodes')
+      .then((res) => setPanelNodes(res.data.nodes || []))
+      .catch(() => setPanelNodes([]))
+  }, [user?.is_admin])
 
   const loadRegions = async (credentialId: number) => {
     try {
@@ -135,14 +258,37 @@ export default function CreateInstancePage() {
         <Form
           form={form}
           layout="vertical"
-          initialValues={{ allocate_static_ip: true, open_all_ports: true }}
+          initialValues={{
+            allocate_static_ip: true,
+            open_all_ports: true,
+            enable_network_tuning: false,
+            startup_script_mode: 'once',
+            monitor_enabled: false,
+            monitor_port: 443,
+            monitor_failure_threshold: 3,
+            monitor_cooldown_minutes: 360,
+            auto_change_ip: false,
+            auto_deploy_v2node: false,
+          }}
           onFinish={async (values) => {
             setSubmitting(true)
             try {
-              const { password_confirm: _confirm, ...payload } = values
+              const {
+                password_confirm: _confirm,
+                node_binding: nodeBinding,
+                node_template_id: nodeTemplateId,
+                ...payload
+              } = values
+              if (nodeBinding) {
+                const [nodeType, nodeId] = String(nodeBinding).split(':')
+                payload.xiaov2board_node_type = nodeType
+                payload.xiaov2board_node_id = Number(nodeId)
+              }
+              if (nodeTemplateId) payload.xiaov2board_template_id = Number(nodeTemplateId)
               if (selectedPlatform) payload.platform = selectedPlatform
               // 未填写时不要传 password 字段，让后端走默认行为
               if (!payload.password) delete payload.password
+              if (!payload.startup_script) delete payload.startup_script
               const res = await api.post('/instances', payload, { timeout: 300000 })
               message.success(res.data.message || '创建请求已提交')
               navigate('/instances')
@@ -214,6 +360,10 @@ export default function CreateInstancePage() {
               onChange={(v) => {
                 const bp = blueprints.find((b) => b.blueprint_id === v)
                 setSelectedPlatform(bp?.platform)
+                if (bp?.platform?.toUpperCase().includes('WIN')) {
+                  form.setFieldValue('auto_deploy_v2node', false)
+                  form.setFieldValue('enable_network_tuning', false)
+                }
               }}
             />
           </Form.Item>
@@ -291,6 +441,195 @@ export default function CreateInstancePage() {
             extra="建议开启。一键换 IP 与删除清理均基于静态 IP。"
           >
             <Switch />
+          </Form.Item>
+
+          <Form.Item
+            name="enable_network_tuning"
+            label="网络优化（BBR + TCP 调优）"
+            valuePropName="checked"
+            extra="启用 BBR 拥塞控制并放宽文件描述符与 TCP 缓冲区上限，仅 Linux 实例生效"
+          >
+            <Switch disabled={Boolean(selectedPlatform?.toUpperCase().includes('WIN'))} />
+          </Form.Item>
+
+          <Divider orientation="left">节点联动与自愈</Divider>
+          {user?.is_admin ? (
+            <Form.Item
+              name="node_binding"
+              label="创建后绑定现有 XiaoV2board 节点"
+              extra="一台 Lightsail 实例只能绑定一个节点。创建成功后会把节点 Host 同步为新静态 IP。"
+            >
+              <Select
+                allowClear
+                showSearch
+                optionFilterProp="label"
+                placeholder={bindablePanelNodes.length ? '可选：选择一个现有节点' : '请先到“面板联动”配置并测试连接'}
+                options={bindablePanelNodes.map((node) => ({
+                  value: `${node.type}:${node.id}`,
+                  label: `${Number(node.available_status || 0) > 0 ? '在线' : '离线'} · ${node.name || '节点'} · ${node.type}#${node.id} · ${node.host || '-'}`,
+                }))}
+                onChange={(value) => {
+                  if (value) {
+                    form.setFieldValue('node_template_id', undefined)
+                    form.setFieldValue('auto_deploy_v2node', false)
+                  }
+                }}
+              />
+            </Form.Item>
+          ) : null}
+          {user?.is_admin ? (
+            <Form.Item
+              name="node_template_id"
+              label="从 v2node 模板创建并绑定"
+              extra="可选。模板是在“节点管理”中手工建立的 tags 含 template、show=0 的节点；直连档使用公网 IP，Nginx 掩护档使用每台实例独立的真实域名。"
+            >
+              <Select
+                allowClear
+                showSearch
+                optionFilterProp="label"
+                placeholder={templateNodes.length ? '可选：选择一个节点模板' : '暂无模板，请先到“节点管理”手工创建'}
+                options={templateNodes.map((node) => ({
+                  value: node.id,
+                  label: `${node.name || '模板'} · ${node.protocol || '-'} / ${node.network || '-'} / TLS ${node.tls ?? '-'} · 端口 ${node.port || '-'}`,
+                }))}
+                onChange={(value) => {
+                  if (value) form.setFieldValue('node_binding', undefined)
+                  form.setFieldValue('target_hostname', undefined)
+                  const template = templateNodes.find((node) => node.id === Number(value))
+                  if (autoDeployBlockReason(template)) {
+                    form.setFieldValue('auto_deploy_v2node', false)
+                  }
+                }}
+              />
+            </Form.Item>
+          ) : null}
+          {user?.is_admin ? (
+            <Form.Item
+              name="auto_deploy_v2node"
+              label="自动部署 v2node"
+              valuePropName="checked"
+              dependencies={["node_template_id"]}
+              extra={
+                autoDeployableTemplate
+                  ? nginxCoverSelected
+                    ? 'Nginx 掩护档：预建域名节点，更新 dnsmgr A 记录，再由开机脚本等待证书并配置本机 Nginx。'
+                    : '支持 XHTTP auto、XHTTP packet-up 和 TCP+Vision 三档 REALITY 直连。'
+                  : autoDeployReason
+              }
+              rules={[
+                () => ({
+                  validator: async (_, enabled) => {
+                    if (enabled && !autoDeployableTemplate) {
+                      throw new Error(autoDeployReason || '当前模板不支持自动部署')
+                    }
+                  },
+                }),
+              ]}
+            >
+              <Switch
+                disabled={
+                  !autoDeployableTemplate
+                  || Boolean(selectedPlatform?.toUpperCase().includes('WIN'))
+                }
+                onChange={(enabled) => {
+                  if (!enabled) form.setFieldValue('target_hostname', undefined)
+                }}
+              />
+            </Form.Item>
+          ) : null}
+          {user?.is_admin && autoDeployV2Node && nginxCoverSelected ? (
+            <Form.Item
+              name="target_hostname"
+              label="目标主机名"
+              extra="必须是 dnsmgr 已管理域名下、未被其他入口占用的独立 FQDN。面板节点将永久保留这个域名。"
+              rules={[
+                { required: true, message: '请输入该实例独享的目标主机名' },
+                {
+                  pattern: /^(?=.{3,253}\.?$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.?$/,
+                  message: '请输入有效的完整域名，例如 edge1.example.com',
+                },
+              ]}
+            >
+              <Input placeholder="edge1.example.com" autoComplete="off" />
+            </Form.Item>
+          ) : null}
+          {selectedTemplateId ? (
+            <Alert
+              type="info"
+              showIcon
+              style={{ marginBottom: 24 }}
+              message={autoDeployV2Node ? '先创建节点并注入无人值守部署脚本' : '实例成功后再创建模板节点'}
+              description={
+                autoDeployV2Node
+                  ? nginxCoverSelected
+                    ? '实例启动后先安装 v2node、等待 DNS 与面板证书，再让 Nginx 仅绑定真实网卡的 443；回环 127.0.0.1:443 始终留给 v2node。'
+                    : '支持 XHTTP auto、XHTTP packet-up 和 TCP+Vision 三档 REALITY 直连配置；实例启动后会安装 v2node 并等待它监听 0.0.0.0:443。'
+                  : '节点失败只会显示警告，不会回滚或删除已经创建的 AWS 实例；面板生成的 Reality/后量子密钥不会由本系统读取或保存。'
+              }
+            />
+          ) : null}
+          <Form.Item name="monitor_enabled" label="创建后开启 TCP 定时探测" valuePropName="checked">
+            <Switch />
+          </Form.Item>
+          <Form.Item name="monitor_port" label="节点 TCP 端口">
+            <InputNumber min={1} max={65535} style={{ width: '100%' }} />
+          </Form.Item>
+          <Form.Item name="monitor_failure_threshold" label="连续失败阈值">
+            <InputNumber min={2} max={10} style={{ width: '100%' }} />
+          </Form.Item>
+          <Form.Item name="monitor_cooldown_minutes" label="自动换 IP 冷却（分钟）">
+            <InputNumber min={30} max={10080} style={{ width: '100%' }} />
+          </Form.Item>
+          <Form.Item
+            name="auto_change_ip"
+            label="判定入口被封后自动恢复"
+            valuePropName="checked"
+            extra="TCP 连续失败但面板心跳仍在线时触发；有入口池先切健康入口，池耗尽才换 AWS 静态 IP。两路都失败只告警。"
+            dependencies={["monitor_enabled", "node_binding", "node_template_id", "allocate_static_ip"]}
+            rules={[
+              ({ getFieldValue }) => ({
+                validator: async (_, enabled) => {
+                  if (!enabled) return
+                  if (!getFieldValue('monitor_enabled')) throw new Error('请先开启 TCP 定时探测')
+                  if (!getFieldValue('node_binding') && !getFieldValue('node_template_id')) {
+                    throw new Error('请先选择现有面板节点或节点模板')
+                  }
+                  if (!getFieldValue('allocate_static_ip')) throw new Error('请开启静态 IP')
+                },
+              }),
+            ]}
+          >
+            <Switch />
+          </Form.Item>
+
+          <Form.Item
+            name="startup_script_mode"
+            label="自定义开机脚本运行方式"
+            extra="Windows 仅支持首次启动；Linux 可安装为 systemd 服务，在每次开机时执行。"
+          >
+            <Select
+              options={[
+                { value: 'once', label: '仅首次启动执行' },
+                {
+                  value: 'every_boot',
+                  label: 'Linux 每次开机执行',
+                  disabled: Boolean(selectedPlatform?.toUpperCase().includes('WIN')),
+                },
+              ]}
+            />
+          </Form.Item>
+
+          <Form.Item
+            name="startup_script"
+            label="开机脚本"
+            extra="通过 AWS Lightsail user data 注入且不保存到平台数据库。请勿在脚本中填写长期密钥。最大 14KB。"
+          >
+            <Input.TextArea
+              rows={10}
+              maxLength={14000}
+              showCount
+              placeholder={'#!/bin/bash\napt-get update -y\n# 在这里填写初始化命令'}
+            />
           </Form.Item>
 
           <Button type="primary" htmlType="submit" loading={submitting} block>

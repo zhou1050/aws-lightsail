@@ -5,7 +5,9 @@ from __future__ import annotations
 import base64
 import logging
 import re
+import shlex
 import time
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
@@ -29,6 +31,19 @@ class LightsailError(Exception):
         super().__init__(message)
         self.message = message
         self.code = code
+
+
+@dataclass(frozen=True)
+class V2NodeDeployConfig:
+    api_host: str
+    node_id: int
+    api_key: str = field(repr=False)
+    profile: str = "direct"
+    fqdn: str | None = None
+    cert_mode: str | None = None
+    xhttp_path: str | None = None
+    cert_file: str | None = None
+    key_file: str | None = None
 
 
 def make_client(access_key_id: str, secret_access_key: str, region: str = "us-east-1"):
@@ -521,6 +536,302 @@ def build_password_user_data(
     )
 
 
+def _nginx_cover_user_data(config: V2NodeDeployConfig) -> str:
+    if (
+        not config.fqdn
+        or config.cert_mode not in {"dns", "http"}
+        or not config.xhttp_path
+    ):
+        raise LightsailError("Nginx 掩护自动部署参数不完整", code="InvalidUserData")
+    fqdn = shlex.quote(config.fqdn)
+    cert_mode = shlex.quote(config.cert_mode)
+    xhttp_path = shlex.quote(config.xhttp_path)
+    cert_file = shlex.quote(
+        config.cert_file or f"/etc/v2node/vless{int(config.node_id)}.cer"
+    )
+    key_file = shlex.quote(
+        config.key_file or f"/etc/v2node/vless{int(config.node_id)}.key"
+    )
+    return (
+        "\n# unattended v2node + local Nginx cover deployment\n"
+        f"V2NODE_FQDN={fqdn}\n"
+        f"V2NODE_CERT_MODE={cert_mode}\n"
+        f"V2NODE_XHTTP_PATH={xhttp_path}\n"
+        f"V2NODE_CERT_FILE={cert_file}\n"
+        f"V2NODE_KEY_FILE={key_file}\n"
+        "nginx_cover_log() { echo \"[$(date -Is)] $*\"; }\n"
+        "valid_cert_pair() {\n"
+        "  [ -s \"$1\" ] && [ -s \"$2\" ] || return 1\n"
+        "  openssl x509 -in \"$1\" -noout >/dev/null 2>&1 || return 1\n"
+        "  openssl x509 -in \"$1\" -checkend 0 -noout >/dev/null 2>&1 || return 1\n"
+        "  openssl x509 -in \"$1\" -checkhost \"$V2NODE_FQDN\" -noout >/dev/null 2>&1 || return 1\n"
+        "  cph=$(openssl x509 -in \"$1\" -pubkey -noout 2>/dev/null | openssl pkey -pubin -outform DER 2>/dev/null | sha256sum | awk '{print $1}')\n"
+        "  kph=$(openssl pkey -in \"$2\" -pubout -outform DER 2>/dev/null | sha256sum | awk '{print $1}')\n"
+        "  [ -n \"$cph\" ] && [ \"$cph\" = \"$kph\" ]\n"
+        "}\n"
+        "deploy_nginx_cover() {\n"
+        "  nginx_cover_log \"starting Nginx cover profile (cert_mode=$V2NODE_CERT_MODE)\"\n"
+        "  case \"$V2NODE_CERT_MODE\" in\n"
+        "    http) nginx_cover_log 'HTTP-01 mode: port 80 was preflighted before agent install; Nginx stays uninstalled until the certificate exists';;\n"
+        "    dns) nginx_cover_log 'DNS mode: certificate issuance uses the provider credentials stored in the panel; waiting for A record for client reachability';;\n"
+        "    *) nginx_cover_log 'unsupported certificate mode'; return 1;;\n"
+        "  esac\n"
+        "  if ! command -v apt-get >/dev/null 2>&1; then nginx_cover_log 'only apt-based Linux images are supported'; return 1; fi\n"
+        "  DEBIAN_FRONTEND=noninteractive apt-get update -qq || return 1\n"
+        "  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq dnsutils openssl curl ca-certificates iproute2 >/dev/null || return 1\n"
+        "  public_ip=''\n"
+        "  attempt=0\n"
+        "  while [ \"$attempt\" -lt 120 ]; do\n"
+        "    public_ip=$(curl -fsS --max-time 3 http://169.254.169.254/latest/meta-data/public-ipv4 2>/dev/null || true)\n"
+        "    resolved=$(dig +short A \"$V2NODE_FQDN\" 2>/dev/null | sed 's/\\.$//' | grep -Fx \"$public_ip\" | head -n1)\n"
+        "    if [ -n \"$public_ip\" ] && [ \"$resolved\" = \"$public_ip\" ]; then break; fi\n"
+        "    attempt=$((attempt + 1)); sleep 5\n"
+        "  done\n"
+        "  if [ -z \"$public_ip\" ] || [ -z \"$resolved\" ]; then nginx_cover_log \"DNS did not resolve $V2NODE_FQDN to this instance before timeout\"; return 1; fi\n"
+        "  nginx_cover_log \"DNS now points $V2NODE_FQDN to $public_ip\"\n"
+        "  cert=${V2NODE_CERT_FILE//\\{domain\\}/$V2NODE_FQDN}\n"
+        "  key=${V2NODE_KEY_FILE//\\{domain\\}/$V2NODE_FQDN}\n"
+        "  attempt=0\n"
+        "  while [ \"$attempt\" -lt 180 ]; do\n"
+        "    if valid_cert_pair \"$cert\" \"$key\"; then break; fi\n"
+        "    found=''\n"
+        "    for candidate in $(find /etc/v2node -maxdepth 1 -type f -name 'vless*.cer' -printf '%T@ %p\\n' 2>/dev/null | sort -rn | awk '{print $2}'); do\n"
+        "      candidate_key=${candidate%.cer}.key\n"
+        "      if valid_cert_pair \"$candidate\" \"$candidate_key\"; then cert=$candidate; key=$candidate_key; found=1; break; fi\n"
+        "    done\n"
+        "    [ -n \"$found\" ] && break\n"
+        "    attempt=$((attempt + 1)); sleep 5\n"
+        "  done\n"
+        "  if ! valid_cert_pair \"$cert\" \"$key\"; then nginx_cover_log \"no valid certificate/key pair appeared (cert_mode=$V2NODE_CERT_MODE)\"; return 1; fi\n"
+        "  nginx_cover_log \"validated certificate $cert before installing Nginx\"\n"
+        "  if ! DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nginx jq >/dev/null; then nginx_cover_log 'Nginx installation failed; v2node left untouched'; return 1; fi\n"
+        "  if ! systemctl is-active --quiet v2node 2>/dev/null || ! ss -H -ltn 2>/dev/null | awk '{print $4}' | grep -qx '127.0.0.1:443'; then nginx_cover_log 'v2node is not listening on 127.0.0.1:443'; return 1; fi\n"
+        "  listeners=$(ss -H -ltn 2>/dev/null | awk '$4 ~ /:443$/ {print $4}' | grep -v '^127\\.0\\.0\\.1:443$' || true)\n"
+        "  if [ -n \"$listeners\" ]; then nginx_cover_log \"port 443 has unexpected listeners: $listeners\"; return 1; fi\n"
+        "  if nginx -T 2>&1 | grep -E '^[[:space:]]*listen[[:space:]]+' | grep -E '(^|[[:space:]])(443|0\\.0\\.0\\.0:443|\\*:443|\\[::\\]:443)([[:space:];]|$)' >/dev/null; then nginx_cover_log 'existing Nginx configuration contains wildcard 443'; return 1; fi\n"
+        "  addresses=$(ip -o addr show up scope global | awk '$3 ~ /^inet/ && $2 !~ /^(lo|docker|veth|br-|virbr|cni)/ {sub(/\\/.*/,\"\",$4); print $3\" \"$4}')\n"
+        "  if [ -z \"$addresses\" ]; then nginx_cover_log 'no eligible real interface address found'; return 1; fi\n"
+        "  while read -r family address; do\n"
+        "    [ -n \"$address\" ] || continue\n"
+        "    listen_address=$address:443; [ \"$family\" = inet6 ] && listen_address=[$address]:443\n"
+        "    if ss -H -ltn 2>/dev/null | awk '{print $4}' | grep -Fqx \"$listen_address\"; then nginx_cover_log \"$listen_address is occupied\"; return 1; fi\n"
+        "  done <<EOF_ADDRS\n$addresses\nEOF_ADDRS\n"
+        "  install -d -m 0750 /etc/nginx/v2node-certs /var/www/v2node-cover/assets /var/www/v2node-cover/about /var/www/v2node-cover/help /var/www/v2node-cover/api/status\n"
+        "  install -m 0644 \"$cert\" /etc/nginx/v2node-certs/site.crt\n"
+        "  install -m 0600 \"$key\" /etc/nginx/v2node-certs/site.key\n"
+        "  printf \"SOURCE_CERT=%q\\nSOURCE_KEY=%q\\nFQDN=%q\\n\" \"$cert\" \"$key\" \"$V2NODE_FQDN\" >/etc/nginx/v2node-certs/source.env\n"
+        "  cat >/usr/local/sbin/sync-v2node-nginx-cert <<'EOF_SYNC'\n#!/bin/bash\nset -u\n. /etc/nginx/v2node-certs/source.env\nD=/etc/nginx/v2node-certs\nif cmp -s \"$SOURCE_CERT\" \"$D/site.crt\" && cmp -s \"$SOURCE_KEY\" \"$D/site.key\"; then exit 0; fi\nopenssl x509 -in \"$SOURCE_CERT\" -checkend 0 -noout >/dev/null 2>&1 || exit 1\nopenssl x509 -in \"$SOURCE_CERT\" -checkhost \"$FQDN\" -noout >/dev/null 2>&1 || exit 1\ncph=$(openssl x509 -in \"$SOURCE_CERT\" -pubkey -noout 2>/dev/null | openssl pkey -pubin -outform DER 2>/dev/null | sha256sum | awk '{print $1}')\nkph=$(openssl pkey -in \"$SOURCE_KEY\" -pubout -outform DER 2>/dev/null | sha256sum | awk '{print $1}')\n[ -n \"$cph\" ] && [ \"$cph\" = \"$kph\" ] || exit 1\ninstall -m 0644 \"$SOURCE_CERT\" \"$D/site.crt.new\" && install -m 0600 \"$SOURCE_KEY\" \"$D/site.key.new\" || exit 1\nmv \"$D/site.crt.new\" \"$D/site.crt\"; mv \"$D/site.key.new\" \"$D/site.key\"\nnginx -t && systemctl reload nginx\nEOF_SYNC\n"
+        "  chmod 0750 /usr/local/sbin/sync-v2node-nginx-cert\n"
+        "  cat >/etc/systemd/system/v2node-nginx-cert-sync.service <<'EOF_SERVICE'\n[Unit]\nDescription=Sync renewed v2node certificate into Nginx\n[Service]\nType=oneshot\nExecStart=/usr/local/sbin/sync-v2node-nginx-cert\nEOF_SERVICE\n"
+        "  cat >/etc/systemd/system/v2node-nginx-cert-sync.timer <<'EOF_TIMER'\n[Unit]\nDescription=Watch v2node certificate for Nginx\n[Timer]\nOnBootSec=5min\nOnUnitActiveSec=5min\nPersistent=true\n[Install]\nWantedBy=timers.target\nEOF_TIMER\n"
+        "  cat >/var/www/v2node-cover/assets/site.css <<'EOF_CSS'\nbody{font-family:system-ui,sans-serif;max-width:760px;margin:12vh auto;padding:0 24px;color:#1f2937}nav a{margin-right:18px;color:#2563eb;text-decoration:none}.card{margin-top:36px;padding:28px;border:1px solid #e5e7eb;border-radius:16px}small{color:#6b7280}\nEOF_CSS\n"
+        "  cat >/var/www/v2node-cover/index.html <<'EOF_HOME'\n<!doctype html><html><head><meta charset=utf-8><title>Service Portal</title><link rel=stylesheet href=/assets/site.css></head><body><nav><a href=/>Home</a><a href=/about/>About</a><a href=/help/>Help</a></nav><div class=card><h1>Service Portal</h1><p>Systems are operating normally.</p><small>Secure edge services</small></div></body></html>\nEOF_HOME\n"
+        "  sed 's/Service Portal/About this service/;s/Systems are operating normally./This endpoint provides secure application delivery./' /var/www/v2node-cover/index.html >/var/www/v2node-cover/about/index.html\n"
+        "  sed 's/Service Portal/Help Center/;s/Systems are operating normally./Contact your administrator if you cannot reach an application./' /var/www/v2node-cover/index.html >/var/www/v2node-cover/help/index.html\n"
+        "  printf '%s\\n' '{\"status\":\"ok\"}' >/var/www/v2node-cover/api/status/index.html\n"
+        "  conf=/etc/nginx/sites-available/v2node-cover\n"
+        "  : >\"$conf\"\n"
+        "  while read -r family address; do\n"
+        "    [ -n \"$address\" ] || continue\n"
+        "    if [ \"$family\" = inet6 ]; then printf 'listen [%s]:443 ssl;\\n' \"$address\" >>\"$conf\"; else printf 'listen %s:443 ssl;\\n' \"$address\" >>\"$conf\"; fi\n"
+        "  done <<EOF_ADDRS\n$addresses\nEOF_ADDRS\n"
+        "  cat >>\"$conf\" <<EOF_NGINX\nserver_name $V2NODE_FQDN;\nssl_certificate /etc/nginx/v2node-certs/site.crt;\nssl_certificate_key /etc/nginx/v2node-certs/site.key;\nssl_protocols TLSv1.2 TLSv1.3;\nroot /var/www/v2node-cover;\nlocation ^~ $V2NODE_XHTTP_PATH {\n proxy_pass https://127.0.0.1:443;\n proxy_ssl_verify off;\n proxy_ssl_server_name on;\n proxy_ssl_name \\$host;\n proxy_http_version 1.1;\n proxy_request_buffering off;\n proxy_buffering off;\n proxy_read_timeout 300s;\n proxy_send_timeout 300s;\n client_max_body_size 0;\n proxy_set_header Host \\$host;\n proxy_set_header X-V2Node-Proxy 1;\n proxy_set_header X-Forwarded-For \\$remote_addr;\n proxy_set_header X-Real-IP \\$remote_addr;\n proxy_set_header X-Forwarded-Proto https;\n}\nlocation = /api/status { default_type application/json; try_files /api/status/index.html =404; }\nlocation / { try_files \\$uri \\$uri/ =404; }\n}\nEOF_NGINX\n"
+        "  rm -f /etc/nginx/sites-enabled/default\n"
+        "  ln -sfn \"$conf\" /etc/nginx/sites-enabled/v2node-cover\n"
+        "  if ! nginx -t; then nginx_cover_log 'generated Nginx configuration failed validation; v2node left running'; return 1; fi\n"
+        "  if nginx -T 2>&1 | grep -E '^[[:space:]]*listen[[:space:]]+' | grep -E '(^|[[:space:]])(443|0\\.0\\.0\\.0:443|\\*:443|\\[::\\]:443)([[:space:];]|$)' >/dev/null; then nginx_cover_log 'refusing wildcard 443 after configuration'; return 1; fi\n"
+        "  systemctl enable nginx >/dev/null 2>&1; systemctl restart nginx || return 1\n"
+        "  systemctl daemon-reload; systemctl enable --now v2node-nginx-cert-sync.timer >/dev/null 2>&1 || nginx_cover_log 'certificate sync timer could not be enabled'\n"
+        "  bind_ip=$(printf '%s\\n' \"$addresses\" | awk '$1==\"inet\"{print $2;exit}')\n"
+        "  [ -n \"$bind_ip\" ] || bind_ip=$(printf '%s\\n' \"$addresses\" | awk '{print $2;exit}')\n"
+        "  home_code=$(curl -ksS --resolve \"$V2NODE_FQDN:443:$bind_ip\" -o /dev/null -w '%{http_code}' \"https://$V2NODE_FQDN/\")\n"
+        "  miss_code=$(curl -ksS --resolve \"$V2NODE_FQDN:443:$bind_ip\" -o /dev/null -w '%{http_code}' \"https://$V2NODE_FQDN/__missing_$(date +%s)\")\n"
+        "  xhttp_code=$(curl -ksS --resolve \"$V2NODE_FQDN:443:$bind_ip\" -X POST -o /dev/null -w '%{http_code}' \"https://$V2NODE_FQDN$V2NODE_XHTTP_PATH\" || true)\n"
+        "  [ \"$home_code\" = 200 ] || { nginx_cover_log \"cover home check failed: HTTP $home_code\"; return 1; }\n"
+        "  [ \"$miss_code\" = 404 ] || { nginx_cover_log \"cover 404 check failed: HTTP $miss_code\"; return 1; }\n"
+        "  case \"$xhttp_code\" in 000|502|503|504|'') nginx_cover_log \"XHTTP proxy check failed: HTTP $xhttp_code\"; return 1;; esac\n"
+        "  nginx_cover_log \"Nginx cover ready; home=200 missing=404 xhttp=$xhttp_code\"\n"
+        "}\n"
+        "if ! deploy_nginx_cover >>\"$V2NODE_DEPLOY_LOG\" 2>&1; then\n"
+        "  systemctl stop nginx >>\"$V2NODE_DEPLOY_LOG\" 2>&1 || true\n"
+        "  nginx_cover_log 'Nginx cover setup stopped; v2node was left intact for manual completion' >>\"$V2NODE_DEPLOY_LOG\"\n"
+        "fi\n"
+    )
+
+
+def _v2node_agent_user_data(config: V2NodeDeployConfig) -> str:
+    if not config.api_host.strip() or int(config.node_id) < 1 or not config.api_key:
+        raise LightsailError("v2node 自动部署参数不完整", code="InvalidUserData")
+    api_host = shlex.quote(config.api_host.rstrip("/"))
+    api_key = shlex.quote(config.api_key)
+    listen_host = "127.0.0.1" if config.profile == "nginx-cover" else "0.0.0.0"
+    cert_mode = config.cert_mode or ""
+    return (
+        "\n# unattended v2node agent deployment\n"
+        f"V2NODE_API_HOST={api_host}\n"
+        f"V2NODE_NODE_ID={int(config.node_id)}\n"
+        f"V2NODE_API_KEY={api_key}\n"
+        f"V2NODE_LISTEN_HOST={listen_host}\n"
+        f"V2NODE_DEPLOY_PROFILE={shlex.quote(config.profile)}\n"
+        f"V2NODE_BOOT_CERT_MODE={shlex.quote(cert_mode)}\n"
+        "V2NODE_DEPLOY_LOG=/var/log/lightsail-v2node-deploy.log\n"
+        "deploy_v2node_agent() {\n"
+        "  if [ \"$V2NODE_DEPLOY_PROFILE\" = nginx-cover ] && [ \"$V2NODE_BOOT_CERT_MODE\" = http ]; then\n"
+        "    if awk '$4==\"0A\" && $2 ~ /:0050$/ {found=1} END {exit !found}' /proc/net/tcp /proc/net/tcp6 2>/dev/null; then\n"
+        "      echo \"[$(date -Is)] HTTP-01 requires free port 80 before v2node installation\"\n"
+        "      return 1\n"
+        "    fi\n"
+        "  fi\n"
+        "  echo \"[$(date -Is)] downloading official v2node installer\"\n"
+        "  install -d -m 0700 /var/lib/lightsail-v2node\n"
+        "  cd /var/lib/lightsail-v2node || return 1\n"
+        "  if ! wget -q --timeout=30 --tries=3 "
+        "https://raw.githubusercontent.com/wyx2685/v2node/master/script/install.sh "
+        "-O install.sh; then\n"
+        "    echo \"[$(date -Is)] failed to download v2node installer\"\n"
+        "    return 1\n"
+        "  fi\n"
+        "  chmod 0700 install.sh\n"
+        "  if ! bash install.sh --api-host \"$V2NODE_API_HOST\" "
+        "--node-id \"$V2NODE_NODE_ID\" --api-key \"$V2NODE_API_KEY\"; then\n"
+        "    echo \"[$(date -Is)] v2node installer failed\"\n"
+        "    return 1\n"
+        "  fi\n"
+        "  attempt=0\n"
+        "  while [ \"$attempt\" -lt 60 ]; do\n"
+        "    if systemctl is-active --quiet v2node 2>/dev/null "
+        "&& ss -H -ltn 2>/dev/null | awk '{print $4}' | grep -Fqx "
+        "\"$V2NODE_LISTEN_HOST:443\"; then\n"
+        "      echo \"[$(date -Is)] v2node is listening on $V2NODE_LISTEN_HOST:443\"\n"
+        "      return 0\n"
+        "    fi\n"
+        "    attempt=$((attempt + 1))\n"
+        "    sleep 2\n"
+        "  done\n"
+        "  echo \"[$(date -Is)] timed out waiting for v2node on $V2NODE_LISTEN_HOST:443\"\n"
+        "  systemctl status v2node --no-pager 2>/dev/null || true\n"
+        "  return 1\n"
+        "}\n"
+        "deploy_v2node_agent >>\"$V2NODE_DEPLOY_LOG\" 2>&1 || "
+        "echo \"[$(date -Is)] unattended v2node deployment did not complete\" "
+        ">>\"$V2NODE_DEPLOY_LOG\"\n"
+        "unset V2NODE_API_KEY\n"
+        + (_nginx_cover_user_data(config) if config.profile == "nginx-cover" else "")
+    )
+
+
+def _network_tuning_user_data(*, has_v2node_deploy: bool) -> str:
+    log_path = (
+        "/var/log/lightsail-v2node-deploy.log"
+        if has_v2node_deploy
+        else "/var/log/lightsail-tuning.log"
+    )
+    return (
+        "\n# BBR and proxy-server OS tuning (persistent via sysctl.d)\n"
+        "cat >/etc/sysctl.d/99-lightsail-proxy.conf <<'EOF'\n"
+        "net.core.default_qdisc=fq\n"
+        "net.ipv4.tcp_congestion_control=bbr\n"
+        "net.core.rmem_max=16777216\n"
+        "net.core.wmem_max=16777216\n"
+        "net.ipv4.tcp_rmem=4096 87380 16777216\n"
+        "net.ipv4.tcp_wmem=4096 65536 16777216\n"
+        "net.core.somaxconn=32768\n"
+        "net.ipv4.tcp_max_syn_backlog=8192\n"
+        "net.ipv4.tcp_fastopen=3\n"
+        "net.ipv4.tcp_slow_start_after_idle=0\n"
+        "net.ipv4.ip_local_port_range=10000 65000\n"
+        "fs.file-max=1048576\n"
+        "EOF\n"
+        "cat >/etc/security/limits.d/99-lightsail-proxy.conf <<'EOF'\n"
+        "* soft nofile 1048576\n"
+        "* hard nofile 1048576\n"
+        "root soft nofile 1048576\n"
+        "root hard nofile 1048576\n"
+        "EOF\n"
+        f"NETWORK_TUNING_LOG={log_path}\n"
+        "sysctl --system >>\"$NETWORK_TUNING_LOG\" 2>&1 || "
+        "echo \"[$(date -Is)] warning: sysctl tuning was not fully applied\" "
+        ">>\"$NETWORK_TUNING_LOG\"\n"
+        "if [ \"$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null)\" != bbr ]; then\n"
+        "  echo \"[$(date -Is)] warning: BBR is not active after network tuning\" "
+        ">>\"$NETWORK_TUNING_LOG\"\n"
+        "fi\n"
+    )
+
+
+def build_instance_user_data(
+    password: str | None,
+    startup_script: str | None,
+    startup_script_mode: str = "once",
+    platform: str | None = None,
+    blueprint_id: str | None = None,
+    v2node_deploy: V2NodeDeployConfig | None = None,
+    enable_network_tuning: bool = False,
+) -> str | None:
+    """合并密码初始化和自定义脚本；自定义内容仅提交给 AWS，不在平台落库。"""
+    script = (startup_script or "").strip()
+    if not password and not script and v2node_deploy is None and not enable_network_tuning:
+        return None
+    windows = _is_windows_platform(platform, blueprint_id)
+    if startup_script_mode not in {"once", "every_boot"}:
+        raise LightsailError("未知的开机脚本模式", code="InvalidUserData")
+    if windows and startup_script_mode == "every_boot" and script:
+        raise LightsailError(
+            "Windows 暂只支持首次启动脚本；每次开机模式仅支持 Linux",
+            code="InvalidUserData",
+        )
+    if windows and v2node_deploy is not None:
+        raise LightsailError("v2node 自动部署仅支持 Linux 实例", code="InvalidUserData")
+    if windows and enable_network_tuning:
+        raise LightsailError("网络优化仅支持 Linux 实例", code="InvalidUserData")
+
+    password_data = (
+        build_password_user_data(password, platform=platform, blueprint_id=blueprint_id)
+        if password
+        else ""
+    )
+    if windows:
+        combined = password_data
+        if script:
+            combined += "\n# custom startup script\n" + script + "\n"
+    else:
+        base = password_data or "#!/bin/bash\nset +e\n"
+        if not base.startswith("#!"):
+            base = "#!/bin/bash\nset +e\n" + base
+        if enable_network_tuning:
+            base += _network_tuning_user_data(
+                has_v2node_deploy=v2node_deploy is not None
+            )
+        if v2node_deploy is not None:
+            base += _v2node_agent_user_data(v2node_deploy)
+        if script.startswith("#!"):
+            script = "\n".join(script.splitlines()[1:]).lstrip()
+        if script and startup_script_mode == "once":
+            combined = base + "\n# custom first-boot script\n" + script + "\n"
+        elif script:
+            encoded = base64.b64encode((script + "\n").encode("utf-8")).decode("ascii")
+            combined = (
+                base
+                + "\n# install a systemd oneshot service that runs on every boot\n"
+                + "install -d -m 0755 /usr/local/sbin\n"
+                + f"printf '%s' '{encoded}' | base64 -d > /usr/local/sbin/lightsail-custom-boot.sh\n"
+                + "chmod 0700 /usr/local/sbin/lightsail-custom-boot.sh\n"
+                + "cat > /etc/systemd/system/lightsail-custom-boot.service <<'EOF'\n"
+                + "[Unit]\nDescription=Lightsail custom boot script\nWants=network-online.target\nAfter=network-online.target\n\n"
+                + "[Service]\nType=oneshot\nExecStart=/bin/bash /usr/local/sbin/lightsail-custom-boot.sh\nTimeoutStartSec=15min\n\n"
+                + "[Install]\nWantedBy=multi-user.target\nEOF\n"
+                + "systemctl daemon-reload\n"
+                + "systemctl enable lightsail-custom-boot.service\n"
+                + "systemctl start lightsail-custom-boot.service || true\n"
+            )
+        else:
+            combined = base
+
+    if len(combined.encode("utf-8")) > 16000:
+        raise LightsailError("合并后的开机脚本超过 16KB，请精简脚本", code="InvalidUserData")
+    return combined
+
+
 def open_all_instance_ports(client, instance_name: str) -> None:
     """
     将实例公网防火墙设为：
@@ -578,6 +889,10 @@ def create_instance(
     password: str | None = None,
     platform: str | None = None,
     open_all_ports: bool = True,
+    startup_script: str | None = None,
+    startup_script_mode: str = "once",
+    v2node_deploy: V2NodeDeployConfig | None = None,
+    enable_network_tuning: bool = False,
 ) -> dict[str, Any]:
     try:
         client = make_client(access_key_id, secret_access_key, region)
@@ -594,10 +909,17 @@ def create_instance(
             "blueprintId": blueprint_id,
             "bundleId": bundle_id,
         }
-        if password:
-            create_kwargs["userData"] = build_password_user_data(
-                password, platform=platform, blueprint_id=blueprint_id
-            )
+        user_data = build_instance_user_data(
+            password,
+            startup_script,
+            startup_script_mode,
+            platform=platform,
+            blueprint_id=blueprint_id,
+            v2node_deploy=v2node_deploy,
+            enable_network_tuning=enable_network_tuning,
+        )
+        if user_data:
+            create_kwargs["userData"] = user_data
 
         client.create_instances(**create_kwargs)
 
@@ -642,6 +964,11 @@ def create_instance(
             parts.append("自动绑定静态 IP 失败，可稍后使用「换 IP」功能")
         if password:
             parts.append("已注入自定义密码（首次启动后生效）")
+        if startup_script:
+            label = "每次开机" if startup_script_mode == "every_boot" else "首次启动"
+            parts.append(f"已注入{label}脚本")
+        if v2node_deploy is not None:
+            parts.append("已注入 v2node 无人值守部署脚本")
 
         return {
             "name": instance_name,
@@ -694,7 +1021,11 @@ def reboot_instance(access_key_id: str, secret_access_key: str, region: str, nam
 
 
 def change_static_ip(
-    access_key_id: str, secret_access_key: str, region: str, name: str
+    access_key_id: str,
+    secret_access_key: str,
+    region: str,
+    name: str,
+    release_old: bool = True,
 ) -> dict[str, Any]:
     """分配新静态 IP → detach 旧 → attach 新 → release 旧。"""
     client = make_client(access_key_id, secret_access_key, region)
@@ -726,7 +1057,7 @@ def change_static_ip(
         client.attach_static_ip(staticIpName=new_sip_name, instanceName=name)
         new_attached = True
 
-        if old_sip_name:
+        if old_sip_name and release_old:
             try:
                 client.release_static_ip(staticIpName=old_sip_name)
             except Exception:  # noqa: BLE001
@@ -745,6 +1076,7 @@ def change_static_ip(
             "region": region,
             "old_ip": old_ip,
             "new_ip": new_ip,
+            "old_static_ip_name": old_sip_name,
             "static_ip_name": new_sip_name,
             "message": "已更换静态 IP",
         }
@@ -759,6 +1091,40 @@ def change_static_ip(
         )
         _raise_from_aws(exc)
         return {}
+
+
+def release_static_ip(
+    access_key_id: str,
+    secret_access_key: str,
+    region: str,
+    static_ip_name: str,
+) -> None:
+    try:
+        make_client(access_key_id, secret_access_key, region).release_static_ip(
+            staticIpName=static_ip_name
+        )
+    except Exception as exc:  # noqa: BLE001
+        _raise_from_aws(exc)
+
+
+def restore_static_ip_change(
+    access_key_id: str,
+    secret_access_key: str,
+    region: str,
+    instance_name: str,
+    old_static_ip_name: str,
+    new_static_ip_name: str,
+) -> None:
+    """Restore the retained old static IP and release the newly allocated address."""
+    client = make_client(access_key_id, secret_access_key, region)
+    _rollback_ip_change(
+        client,
+        instance_name,
+        old_static_ip_name,
+        new_static_ip_name,
+        old_detached=True,
+        new_attached=True,
+    )
 
 
 def _rollback_ip_change(

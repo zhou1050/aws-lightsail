@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from threading import Lock
 from time import monotonic
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -11,18 +10,25 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.config import get_settings
 from app.deps import get_current_user
-from app.models import InstanceSetting, OperationLog, User
+from app.models import EntryPoint, InstanceSetting, OperationLog, User
 from app.schemas import (
     ChangeIpResponse,
     CreateInstanceResponse,
     InstanceCreate,
+    InstanceEntryUpdate,
     InstanceOut,
     InstanceSettingsUpdate,
     InstanceTraffic,
     OperationResult,
+    ProbeResult,
 )
 from app.services import lightsail as ls
 from app.services import instance_cache
+from app.services import dnsmgr, notifications, xiaov2board
+from app.services.ip_monitor import probe_tcp
+from app.services.entry_points import add_log as add_entry_log
+from app.services.entry_points import probe_target
+from app.services.operation_locks import instance_operation_lock
 from app.services.traffic import (
     NoCredentialsError,
     effective_auto_stop,
@@ -35,17 +41,7 @@ from app.services.traffic import (
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/instances", tags=["instances"])
 
-_op_locks: dict[str, Lock] = {}
-_op_locks_guard = Lock()
 _background_scans: set[asyncio.Task] = set()
-
-
-def _lock_for(user_id: int, credential_id: int, region: str, name: str) -> Lock:
-    key = f"{user_id}:{credential_id}:{region}:{name}"
-    with _op_locks_guard:
-        if key not in _op_locks:
-            _op_locks[key] = Lock()
-        return _op_locks[key]
 
 
 def _keys(user: User, credential_id: int | None = None):
@@ -76,6 +72,32 @@ def _log(
             message=message,
         )
     )
+
+
+def _validate_unique_node_binding(
+    db: Session,
+    user_id: int,
+    node_type: str | None,
+    node_id: int | None,
+    current_setting_id: int | None = None,
+) -> None:
+    if bool(node_type) != bool(node_id):
+        raise HTTPException(status_code=400, detail="面板节点类型和节点 ID 必须同时设置")
+    if not node_type or not node_id:
+        return
+    query = db.query(InstanceSetting).filter(
+        InstanceSetting.user_id == user_id,
+        InstanceSetting.xiaov2board_node_type == node_type,
+        InstanceSetting.xiaov2board_node_id == node_id,
+    )
+    if current_setting_id is not None:
+        query = query.filter(InstanceSetting.id != current_setting_id)
+    bound = query.first()
+    if bound:
+        raise HTTPException(
+            status_code=409,
+            detail=f"该面板节点已绑定实例 {bound.region}/{bound.instance_name}",
+        )
 
 
 def _to_out(
@@ -112,6 +134,27 @@ def _to_out(
         note=setting.note if setting else None,
         credential_id=credential_id,
         account_label=account_label,
+        monitor_enabled=bool(setting.monitor_enabled) if setting else False,
+        monitor_port=int(setting.monitor_port or 443) if setting else 443,
+        monitor_failure_threshold=int(setting.monitor_failure_threshold or 3) if setting else 3,
+        monitor_cooldown_minutes=int(setting.monitor_cooldown_minutes or 360) if setting else 360,
+        entry_failover_cooldown_minutes=(
+            int(setting.entry_failover_cooldown_minutes or 10) if setting else 10
+        ),
+        entry_failover_max_changes_per_day=(
+            int(setting.entry_failover_max_changes_per_day or 12) if setting else 12
+        ),
+        entry_last_failover_at=setting.entry_last_failover_at if setting else None,
+        auto_change_ip=bool(setting.auto_change_ip) if setting else False,
+        monitor_status=setting.monitor_status if setting else "disabled",
+        monitor_failures=int(setting.monitor_failures or 0) if setting else 0,
+        monitor_last_checked_at=setting.monitor_last_checked_at if setting else None,
+        monitor_last_change_at=setting.monitor_last_change_at if setting else None,
+        monitor_message=setting.monitor_message if setting else None,
+        xiaov2board_node_id=setting.xiaov2board_node_id if setting else None,
+        xiaov2board_node_type=setting.xiaov2board_node_type if setting else None,
+        active_entry_id=setting.active_entry_id if setting else None,
+        active_entry=setting.active_entry if setting else None,
     )
 
 
@@ -289,10 +332,108 @@ async def create_instance(
     db: Session = Depends(get_db),
 ) -> CreateInstanceResponse:
     ak, sk, cred = _keys(user, body.credential_id)
-    lock = _lock_for(user.id, cred.id, body.region, body.instance_name)
+    _validate_unique_node_binding(
+        db, user.id, body.xiaov2board_node_type, body.xiaov2board_node_id
+    )
+    if body.xiaov2board_template_id and (
+        body.xiaov2board_node_id or body.xiaov2board_node_type
+    ):
+        raise HTTPException(status_code=400, detail="现有节点绑定和模板创建只能选择一种")
+    has_panel_linkage = bool(
+        body.xiaov2board_node_id or body.xiaov2board_template_id
+    )
+    if has_panel_linkage and not user.is_admin:
+        raise HTTPException(status_code=403, detail="只有管理员可以绑定或创建 Xiaov2board 节点")
+    if has_panel_linkage and not body.allocate_static_ip:
+        raise HTTPException(status_code=400, detail="节点联动时必须同时分配静态 IP")
+    if body.auto_change_ip and not body.monitor_enabled:
+        raise HTTPException(status_code=400, detail="开启自动换 IP 前必须先开启定时探测")
+    if body.auto_change_ip and not has_panel_linkage:
+        raise HTTPException(status_code=400, detail="双信号自动换 IP 要求绑定节点或选择节点模板")
+    if body.auto_deploy_v2node and not body.xiaov2board_template_id:
+        raise HTTPException(status_code=400, detail="自动部署 v2node 前必须选择节点模板")
+    lock = instance_operation_lock(user.id, cred.id, body.region, body.instance_name)
     if not lock.acquire(blocking=False):
         raise HTTPException(status_code=409, detail="该实例正在执行其他操作，请稍后")
+    precreated_node_id: int | None = None
+    v2node_deploy: ls.V2NodeDeployConfig | None = None
+    auto_deploy_profile: dict | None = None
+    target_hostname: str | None = None
     try:
+        if body.auto_deploy_v2node:
+            try:
+                api_host, server_token = xiaov2board.agent_install_config()
+                auto_deploy_profile = await asyncio.to_thread(
+                    xiaov2board.get_auto_deploy_template_profile,
+                    body.xiaov2board_template_id,
+                )
+                if auto_deploy_profile.get("profile") == "nginx-cover":
+                    if not body.target_hostname:
+                        raise dnsmgr.DnsmgrError("Nginx 掩护档必须填写目标主机名")
+                    dns_target = await asyncio.to_thread(
+                        dnsmgr.split_fqdn, body.target_hostname
+                    )
+                    target_hostname = str(dns_target["host"])
+                    existing_entry = (
+                        db.query(EntryPoint)
+                        .filter(
+                            EntryPoint.user_id == user.id,
+                            EntryPoint.host == target_hostname,
+                        )
+                        .first()
+                    )
+                    if existing_entry is not None:
+                        raise dnsmgr.DnsmgrError(
+                            f"目标主机名 {target_hostname} 已被入口占用，请为实例使用独立 FQDN"
+                        )
+                    node_host = target_hostname
+                else:
+                    if body.target_hostname:
+                        raise xiaov2board.Xiaov2boardError(
+                            "目标主机名只用于 Nginx 掩护自动部署档"
+                        )
+                    node_host = "pending"
+                deploy_kwargs = {
+                    "profile": str(auto_deploy_profile.get("profile") or "direct"),
+                    "fqdn": target_hostname,
+                    "cert_mode": auto_deploy_profile.get("cert_mode"),
+                    "xhttp_path": auto_deploy_profile.get("xhttp_path"),
+                    "cert_file": auto_deploy_profile.get("cert_file"),
+                    "key_file": auto_deploy_profile.get("key_file"),
+                }
+                # 先校验平台、脚本模式和 16KB 限制，避免节点创建后才发现 userData 无效。
+                await asyncio.to_thread(
+                    ls.build_instance_user_data,
+                    body.password,
+                    body.startup_script,
+                    body.startup_script_mode,
+                    body.platform,
+                    body.blueprint_id,
+                    ls.V2NodeDeployConfig(api_host, 1, server_token, **deploy_kwargs),
+                    body.enable_network_tuning,
+                )
+                created_node = await asyncio.to_thread(
+                    xiaov2board.create_node_from_template,
+                    body.xiaov2board_template_id,
+                    name=body.instance_name,
+                    host=node_host,
+                    require_auto_deployable=True,
+                )
+                precreated_node_id = int(created_node["id"])
+                v2node_deploy = ls.V2NodeDeployConfig(
+                    api_host=api_host,
+                    node_id=precreated_node_id,
+                    api_key=server_token,
+                    **deploy_kwargs,
+                )
+            except (
+                dnsmgr.DnsmgrError,
+                xiaov2board.Xiaov2boardError,
+                ls.LightsailError,
+            ) as exc:
+                raise HTTPException(
+                    status_code=400, detail=f"无法准备 v2node 自动部署: {exc}"
+                ) from exc
         result = await asyncio.to_thread(
             ls.create_instance,
             ak,
@@ -306,6 +447,10 @@ async def create_instance(
             body.password,
             body.platform,
             body.open_all_ports,
+            body.startup_script,
+            body.startup_script_mode,
+            v2node_deploy,
+            body.enable_network_tuning,
         )
         # 写入默认设置（含用户级 auto_stop 默认）
         setting = get_setting(db, user.id, body.region, body.instance_name, cred.id)
@@ -318,6 +463,122 @@ async def create_instance(
                 auto_stop_on_limit=bool(user.auto_stop_on_limit_default),
             )
             db.add(setting)
+        setting.monitor_enabled = bool(body.monitor_enabled)
+        setting.monitor_port = int(body.monitor_port)
+        setting.monitor_failure_threshold = int(body.monitor_failure_threshold)
+        setting.monitor_cooldown_minutes = int(body.monitor_cooldown_minutes)
+        setting.auto_change_ip = bool(body.auto_change_ip)
+        setting.xiaov2board_node_id = body.xiaov2board_node_id
+        setting.xiaov2board_node_type = body.xiaov2board_node_type
+        panel_message = ""
+        if body.auto_deploy_v2node and precreated_node_id:
+            setting.xiaov2board_node_id = precreated_node_id
+            setting.xiaov2board_node_type = "v2node"
+            try:
+                raw = await asyncio.to_thread(
+                    ls.get_instance, ak, sk, body.region, body.instance_name
+                )
+                public_ip = raw.get("public_ip")
+                if not public_ip:
+                    raise RuntimeError("AWS 尚未返回实例公网 IP")
+                if auto_deploy_profile and auto_deploy_profile.get("profile") == "nginx-cover":
+                    if not target_hostname:
+                        raise RuntimeError("Nginx 掩护档目标主机名丢失")
+                    dns_result = await asyncio.to_thread(
+                        dnsmgr.ensure_record_points_to_ip,
+                        target_hostname,
+                        public_ip,
+                    )
+                    entry = EntryPoint(
+                        user_id=user.id,
+                        name=f"{body.instance_name} DNS 入口",
+                        host=target_hostname,
+                        service_port=int(created_node.get("port") or 443),
+                        probe_port=443,
+                        management_mode="dns",
+                        dnsmgr_domain_id=int(dns_result["domain_id"]),
+                        dnsmgr_record_id=str(dns_result["record_id"]),
+                        note="Nginx 掩护档自动创建；面板 host 保持域名不变",
+                        status="propagating",
+                    )
+                    db.add(entry)
+                    db.flush()
+                    setting.active_entry_id = entry.id
+                    panel_message = (
+                        "，已注入 v2node/Nginx 自动部署脚本并更新 DNS；"
+                        "等待下一轮探测确认生效"
+                    )
+                else:
+                    await asyncio.to_thread(
+                        xiaov2board.sync_node_ip,
+                        "v2node",
+                        precreated_node_id,
+                        public_ip,
+                    )
+                    panel_message = "，已注入 v2node 自动部署脚本并同步节点公网 IP"
+            except Exception as exc:  # noqa: BLE001
+                setting.monitor_status = "error"
+                if auto_deploy_profile and auto_deploy_profile.get("profile") == "nginx-cover":
+                    setting.auto_change_ip = False
+                    failure_target = "DNS 更新"
+                else:
+                    failure_target = "节点 IP 同步"
+                setting.monitor_message = (
+                    f"v2node 已创建并注入部署脚本，但{failure_target}失败: {exc}"
+                )
+                panel_message = f"，v2node 已安排自动部署，但{failure_target}失败: {exc}"
+                logger.warning(
+                    "实例 %s 已创建并注入 v2node，但%s失败: %s",
+                    body.instance_name,
+                    failure_target,
+                    exc,
+                )
+        elif body.xiaov2board_template_id:
+            try:
+                raw = await asyncio.to_thread(
+                    ls.get_instance, ak, sk, body.region, body.instance_name
+                )
+                public_ip = raw.get("public_ip")
+                if not public_ip:
+                    raise RuntimeError("AWS 尚未返回实例公网 IP")
+                created_node = await asyncio.to_thread(
+                    xiaov2board.create_node_from_template,
+                    body.xiaov2board_template_id,
+                    name=body.instance_name,
+                    host=public_ip,
+                )
+                setting.xiaov2board_node_id = int(created_node["id"])
+                setting.xiaov2board_node_type = "v2node"
+                panel_message = "，已从模板创建并绑定面板节点"
+            except Exception as exc:  # noqa: BLE001
+                setting.monitor_status = "error"
+                setting.auto_change_ip = False
+                setting.monitor_message = f"实例已创建，但模板节点创建或绑定失败: {exc}"
+                panel_message = f"，模板节点创建或绑定失败，实例本身不受影响: {exc}"
+                logger.warning(
+                    "实例 %s 已创建，但从模板创建面板节点失败: %s",
+                    body.instance_name,
+                    exc,
+                )
+        elif body.xiaov2board_node_id and body.xiaov2board_node_type:
+            try:
+                raw = await asyncio.to_thread(
+                    ls.get_instance, ak, sk, body.region, body.instance_name
+                )
+                public_ip = raw.get("public_ip")
+                if not public_ip:
+                    raise RuntimeError("AWS 尚未返回实例公网 IP")
+                await asyncio.to_thread(
+                    xiaov2board.sync_node_ip,
+                    body.xiaov2board_node_type,
+                    body.xiaov2board_node_id,
+                    public_ip,
+                )
+                panel_message = "，已绑定并同步面板节点"
+            except Exception as exc:  # noqa: BLE001
+                setting.monitor_status = "error"
+                setting.monitor_message = f"实例已创建，但面板节点同步失败: {exc}"
+                panel_message = f"，面板节点同步失败，请到监控设置重试: {exc}"
         _log(
             db,
             user.id,
@@ -334,9 +595,20 @@ async def create_instance(
             region=result["region"],
             credential_id=cred.id,
             static_ip_name=result.get("static_ip_name"),
-            message=result.get("message") or "已提交",
+            message=(result.get("message") or "已提交") + panel_message,
         )
     except ls.LightsailError as exc:
+        if precreated_node_id is not None:
+            try:
+                await asyncio.to_thread(
+                    xiaov2board.delete_node, "v2node", precreated_node_id
+                )
+            except Exception as cleanup_exc:  # noqa: BLE001
+                logger.warning(
+                    "AWS 创建失败后清理预建 v2node#%s 失败: %s",
+                    precreated_node_id,
+                    cleanup_exc,
+                )
         _log(db, user.id, "create_instance", body.region, body.instance_name, "error", exc.message)
         db.commit()
         raise HTTPException(status_code=400, detail=exc.message)
@@ -387,7 +659,7 @@ async def _simple_op(
     credential_id: int | None,
 ) -> OperationResult:
     ak, sk, cred = _keys(user, credential_id)
-    lock = _lock_for(user.id, cred.id, region, name)
+    lock = instance_operation_lock(user.id, cred.id, region, name)
     if not lock.acquire(blocking=False):
         raise HTTPException(status_code=409, detail="该实例正在执行其他操作，请稍后")
     labels = {"start": "开机", "stop": "关机", "reboot": "重启"}
@@ -421,11 +693,68 @@ async def change_ip(
     db: Session = Depends(get_db),
 ) -> ChangeIpResponse:
     ak, sk, cred = _keys(user, credential_id)
-    lock = _lock_for(user.id, cred.id, region, name)
+    lock = instance_operation_lock(user.id, cred.id, region, name)
     if not lock.acquire(blocking=False):
         raise HTTPException(status_code=409, detail="该实例正在执行其他操作，请稍后")
     try:
-        result = await asyncio.to_thread(ls.change_static_ip, ak, sk, region, name)
+        setting = get_setting(db, user.id, region, name, cred.id)
+        has_panel_binding = bool(setting and setting.xiaov2board_node_id)
+        if has_panel_binding:
+            current = await asyncio.to_thread(ls.get_instance, ak, sk, region, name)
+            if not current.get("is_static_ip") or not current.get("static_ip_name"):
+                raise ls.LightsailError("绑定面板节点后换 IP 要求实例先使用静态 IP")
+        result = await asyncio.to_thread(
+            ls.change_static_ip,
+            ak,
+            sk,
+            region,
+            name,
+            not has_panel_binding,
+        )
+        if has_panel_binding:
+            old_sip = result.get("old_static_ip_name")
+            new_sip = result.get("static_ip_name")
+            old_ip = result.get("old_ip")
+            new_ip = result.get("new_ip")
+            try:
+                if not setting or not setting.xiaov2board_node_type or not new_ip:
+                    raise RuntimeError("Xiaov2board 节点绑定不完整或 AWS 未返回新 IP")
+                check = await asyncio.to_thread(probe_tcp, new_ip, setting.monitor_port)
+                if not check["reachable"]:
+                    await asyncio.sleep(3)
+                    check = await asyncio.to_thread(probe_tcp, new_ip, setting.monitor_port)
+                if not check["reachable"]:
+                    raise RuntimeError(f"新 IP 连通性验证失败: {check['message']}")
+                await asyncio.to_thread(
+                    xiaov2board.sync_node_ip,
+                    setting.xiaov2board_node_type,
+                    setting.xiaov2board_node_id,
+                    new_ip,
+                )
+                if old_sip:
+                    await asyncio.to_thread(ls.release_static_ip, ak, sk, region, old_sip)
+            except Exception as exc:  # noqa: BLE001
+                if old_sip and new_sip:
+                    await asyncio.to_thread(
+                        ls.restore_static_ip_change,
+                        ak,
+                        sk,
+                        region,
+                        name,
+                        old_sip,
+                        new_sip,
+                    )
+                if old_ip and setting and setting.xiaov2board_node_type:
+                    try:
+                        await asyncio.to_thread(
+                            xiaov2board.sync_node_ip,
+                            setting.xiaov2board_node_type,
+                            setting.xiaov2board_node_id,
+                            old_ip,
+                        )
+                    except Exception:  # noqa: BLE001
+                        logger.exception("手动换 IP 后回滚 Xiaov2board 失败")
+                raise ls.LightsailError(f"面板同步失败，已尝试恢复旧 IP: {exc}") from exc
         cache_fields = {
             "is_static_ip": True,
             "static_ip_name": result.get("static_ip_name"),
@@ -446,6 +775,13 @@ async def change_ip(
             f"{result.get('old_ip')} -> {result.get('new_ip')} (cred=#{cred.id})",
         )
         db.commit()
+        await asyncio.to_thread(
+            notifications.send_notification,
+            "change_ip",
+            "Lightsail IP 已更换",
+            f"{region}/{name}: {result.get('old_ip')} -> {result.get('new_ip')}",
+            {"region": region, "name": name, "credential_id": cred.id},
+        )
         return ChangeIpResponse(**result)
     except ls.LightsailError as exc:
         status = 409 if exc.code == "Pending" else 400
@@ -461,18 +797,47 @@ async def delete_instance(
     region: str,
     name: str,
     credential_id: int | None = Query(None),
+    panel_action: str = Query("keep", pattern="^(keep|disable|delete)$"),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> OperationResult:
     ak, sk, cred = _keys(user, credential_id)
-    lock = _lock_for(user.id, cred.id, region, name)
+    lock = instance_operation_lock(user.id, cred.id, region, name)
     if not lock.acquire(blocking=False):
         raise HTTPException(status_code=409, detail="该实例正在执行其他操作，请稍后")
     try:
+        setting = get_setting(db, user.id, region, name, cred.id)
         result = await asyncio.to_thread(
             ls.delete_instance_and_static_ips, ak, sk, region, name
         )
-        setting = get_setting(db, user.id, region, name, cred.id)
+        panel_warning = ""
+        if (
+            setting
+            and setting.xiaov2board_node_id
+            and setting.xiaov2board_node_type
+            and panel_action != "keep"
+        ):
+            try:
+                if panel_action == "disable":
+                    await asyncio.to_thread(
+                        xiaov2board.set_node_enabled,
+                        setting.xiaov2board_node_type,
+                        setting.xiaov2board_node_id,
+                        False,
+                    )
+                else:
+                    await asyncio.to_thread(
+                        xiaov2board.delete_node,
+                        setting.xiaov2board_node_type,
+                        setting.xiaov2board_node_id,
+                    )
+                result["message"] = (
+                    (result.get("message") or "实例已删除")
+                    + ("；面板节点已停用" if panel_action == "disable" else "；面板节点已删除")
+                )
+            except Exception as exc:  # noqa: BLE001
+                panel_warning = f"；面板节点清理失败，请在面板联动页处理: {exc}"
+                result["message"] = (result.get("message") or "实例已删除") + panel_warning
         if setting:
             db.delete(setting)
         instance_cache.remove_instance((user.id, cred.id), region, name)
@@ -497,6 +862,9 @@ async def update_settings(
     db: Session = Depends(get_db),
 ) -> InstanceOut:
     ak, sk, cred = _keys(user, credential_id)
+    panel_fields = {"xiaov2board_node_id", "xiaov2board_node_type"}
+    if panel_fields.intersection(body.model_fields_set) and not user.is_admin:
+        raise HTTPException(status_code=403, detail="只有管理员可以绑定 Xiaov2board 节点")
     setting = get_setting(db, user.id, region, name, cred.id)
     if setting is None:
         setting = InstanceSetting(
@@ -507,12 +875,60 @@ async def update_settings(
             auto_stop_on_limit=bool(user.auto_stop_on_limit_default),
         )
         db.add(setting)
+    requested_type = (
+        body.xiaov2board_node_type
+        if "xiaov2board_node_type" in body.model_fields_set
+        else setting.xiaov2board_node_type
+    )
+    requested_id = (
+        body.xiaov2board_node_id
+        if "xiaov2board_node_id" in body.model_fields_set
+        else setting.xiaov2board_node_id
+    )
+    _validate_unique_node_binding(db, user.id, requested_type, requested_id, setting.id)
+    if body.auto_change_ip is True and not (
+        body.monitor_enabled if body.monitor_enabled is not None else setting.monitor_enabled
+    ):
+        raise HTTPException(status_code=400, detail="开启自动换 IP 前必须先开启定时探测")
+    if (
+        body.auto_change_ip is True
+        and not requested_id
+    ):
+        raise HTTPException(status_code=400, detail="双信号自动换 IP 要求先绑定面板节点")
+    if panel_fields.intersection(body.model_fields_set) and requested_id and requested_type:
+        try:
+            raw_for_binding = await asyncio.to_thread(ls.get_instance, ak, sk, region, name)
+            public_ip = raw_for_binding.get("public_ip")
+            if not public_ip:
+                raise RuntimeError("实例没有公网 IP")
+            await asyncio.to_thread(
+                xiaov2board.sync_node_ip, requested_type, requested_id, public_ip
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=400, detail=f"绑定节点失败: {exc}") from exc
     if "monthly_limit_gb" in body.model_fields_set:
         setting.monthly_limit_gb = body.monthly_limit_gb
     if "auto_stop_on_limit" in body.model_fields_set and body.auto_stop_on_limit is not None:
         setting.auto_stop_on_limit = bool(body.auto_stop_on_limit)
     if "note" in body.model_fields_set:
         setting.note = body.note
+    for field in (
+        "monitor_enabled",
+        "monitor_port",
+        "monitor_failure_threshold",
+        "monitor_cooldown_minutes",
+        "entry_failover_cooldown_minutes",
+        "entry_failover_max_changes_per_day",
+        "auto_change_ip",
+        "xiaov2board_node_id",
+        "xiaov2board_node_type",
+    ):
+        if field in body.model_fields_set:
+            setattr(setting, field, getattr(body, field))
+    if not setting.monitor_enabled:
+        setting.monitor_status = "disabled"
+        setting.monitor_failures = 0
+        setting.monitor_message = None
     db.add(setting)
     db.commit()
 
@@ -531,4 +947,213 @@ async def update_settings(
             note=setting.note,
             credential_id=cred.id,
             account_label=cred.account_label,
+            monitor_enabled=bool(setting.monitor_enabled),
+            monitor_port=int(setting.monitor_port or 443),
+            monitor_failure_threshold=int(setting.monitor_failure_threshold or 3),
+            monitor_cooldown_minutes=int(setting.monitor_cooldown_minutes or 360),
+            entry_failover_cooldown_minutes=int(
+                setting.entry_failover_cooldown_minutes or 10
+            ),
+            entry_failover_max_changes_per_day=int(
+                setting.entry_failover_max_changes_per_day or 12
+            ),
+            entry_last_failover_at=setting.entry_last_failover_at,
+            auto_change_ip=bool(setting.auto_change_ip),
+            monitor_status=setting.monitor_status or "disabled",
+            monitor_failures=int(setting.monitor_failures or 0),
+            monitor_last_checked_at=setting.monitor_last_checked_at,
+            monitor_last_change_at=setting.monitor_last_change_at,
+            monitor_message=setting.monitor_message,
+            xiaov2board_node_id=setting.xiaov2board_node_id,
+            xiaov2board_node_type=setting.xiaov2board_node_type,
+            active_entry_id=setting.active_entry_id,
+            active_entry=setting.active_entry,
         )
+
+
+@router.patch("/{region}/{name}/entry", response_model=InstanceOut)
+async def update_instance_entry(
+    region: str,
+    name: str,
+    body: InstanceEntryUpdate,
+    credential_id: int | None = Query(None),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> InstanceOut:
+    if not user.is_admin:
+        raise HTTPException(status_code=403, detail="只有管理员可以切换面板入口")
+    ak, sk, cred = _keys(user, credential_id)
+    setting = get_setting(db, user.id, region, name, cred.id)
+    if not setting or not setting.xiaov2board_node_id or not setting.xiaov2board_node_type:
+        raise HTTPException(status_code=400, detail="请先为实例绑定 Xiaov2board 节点")
+
+    has_entry = "entry_id" in body.model_fields_set and body.entry_id is not None
+    has_manual = bool(body.manual_host or body.manual_port)
+    is_unbind = body.model_fields_set == {"entry_id"} and body.entry_id is None
+    if sum((has_entry, has_manual, is_unbind)) != 1:
+        raise HTTPException(
+            status_code=400,
+            detail="请选择一个入口，或同时填写 manual_host/manual_port；传 entry_id:null 可恢复实例入口",
+        )
+    if has_manual and (not body.manual_host or not body.manual_port):
+        raise HTTPException(status_code=400, detail="manual_host 和 manual_port 必须同时填写")
+
+    target_entry: EntryPoint | None = None
+    if has_entry:
+        target_entry = (
+            db.query(EntryPoint)
+            .filter(EntryPoint.id == body.entry_id, EntryPoint.user_id == user.id)
+            .first()
+        )
+        if not target_entry:
+            raise HTTPException(status_code=404, detail="入口不存在")
+        result = await asyncio.to_thread(
+            probe_target,
+            target_entry.host,
+            target_entry.probe_port or target_entry.service_port,
+        )
+        # 探测结果独立落库；目标不可达时保证不会调用面板保存接口。
+        target_entry.status = "healthy" if result["reachable"] else "unhealthy"
+        target_entry.last_probe_at = result["checked_at"]
+        add_entry_log(
+            db,
+            target_entry.id,
+            "dns_resolve",
+            "info" if result["dns_ok"] else "error",
+            result["dns_summary"],
+        )
+        add_entry_log(
+            db,
+            target_entry.id,
+            "tcping",
+            "info" if result["reachable"] else "warn",
+            result["message"],
+        )
+        db.commit()
+        if not result["reachable"]:
+            raise HTTPException(status_code=400, detail=f"目标入口不可达: {result['message']}")
+        target_host = target_entry.host
+        target_port = target_entry.service_port
+    elif has_manual:
+        target_host = body.manual_host or ""
+        target_port = int(body.manual_port or 0)
+        result = await asyncio.to_thread(probe_target, target_host, target_port)
+        if not result["reachable"]:
+            raise HTTPException(status_code=400, detail=f"手动入口不可达: {result['message']}")
+    else:
+        try:
+            raw = await asyncio.to_thread(ls.get_instance, ak, sk, region, name)
+        except ls.LightsailError as exc:
+            raise HTTPException(status_code=400, detail=exc.message) from exc
+        target_host = raw.get("public_ip") or ""
+        target_port = int(setting.monitor_port or 443)
+        if not target_host:
+            raise HTTPException(status_code=400, detail="实例没有公网 IP")
+        result = await asyncio.to_thread(probe_target, target_host, target_port)
+        if not result["reachable"]:
+            raise HTTPException(status_code=400, detail=f"实例入口不可达: {result['message']}")
+
+    try:
+        panel_nodes = await asyncio.to_thread(xiaov2board.list_nodes)
+        old_target = xiaov2board.get_node_status_from_nodes(
+            panel_nodes,
+            setting.xiaov2board_node_type,
+            setting.xiaov2board_node_id,
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=f"读取面板节点失败: {exc}") from exc
+    try:
+        await asyncio.to_thread(
+            xiaov2board.sync_node_ip,
+            setting.xiaov2board_node_type,
+            setting.xiaov2board_node_id,
+            target_host,
+            target_port,
+        )
+    except Exception as exc:  # noqa: BLE001
+        if old_target.get("host") and old_target.get("port"):
+            try:
+                await asyncio.to_thread(
+                    xiaov2board.sync_node_ip,
+                    setting.xiaov2board_node_type,
+                    setting.xiaov2board_node_id,
+                    old_target["host"],
+                    old_target["port"],
+                )
+            except Exception:  # noqa: BLE001
+                logger.exception("入口同步失败后恢复原面板地址也失败")
+        raise HTTPException(status_code=400, detail=f"面板入口同步失败: {exc}") from exc
+
+    if has_manual:
+        target_entry = (
+            db.query(EntryPoint)
+            .filter(
+                EntryPoint.user_id == user.id,
+                EntryPoint.host == target_host,
+                EntryPoint.service_port == target_port,
+            )
+            .first()
+        )
+        if not target_entry:
+            target_entry = EntryPoint(
+                user_id=user.id,
+                name=f"手动 {target_host}:{target_port}",
+                host=target_host,
+                service_port=target_port,
+                status="healthy",
+                last_probe_at=result["checked_at"],
+                note="由实例详情页手动入口自动保存",
+            )
+            db.add(target_entry)
+            db.flush()
+            add_entry_log(
+                db,
+                target_entry.id,
+                "entry_added",
+                "info",
+                f"由 {region}/{name} 手动切换创建入口",
+            )
+            add_entry_log(db, target_entry.id, "tcping", "info", result["message"])
+        else:
+            target_entry.status = "healthy"
+            target_entry.last_probe_at = result["checked_at"]
+            add_entry_log(db, target_entry.id, "tcping", "info", result["message"])
+
+    old_entry_id = setting.active_entry_id
+    setting.active_entry_id = target_entry.id if target_entry else None
+    setting.monitor_failures = 0
+    setting.monitor_status = "healthy"
+    setting.monitor_message = f"当前入口已切换为 {target_host}:{target_port}"
+    db.add(setting)
+    _log(
+        db,
+        user.id,
+        "set_entry",
+        region,
+        name,
+        "success",
+        f"entry {old_entry_id or 'instance'} -> {setting.active_entry_id or 'instance'} ({target_host}:{target_port})",
+    )
+    db.commit()
+    raw = await asyncio.to_thread(ls.get_instance, ak, sk, region, name)
+    return _to_out(db, user, raw, cred.id, cred.account_label)
+
+
+@router.post("/{region}/{name}/probe", response_model=ProbeResult)
+async def probe_instance(
+    region: str,
+    name: str,
+    port: int = Query(443, ge=1, le=65535),
+    credential_id: int | None = Query(None),
+    user: User = Depends(get_current_user),
+) -> ProbeResult:
+    ak, sk, _cred = _keys(user, credential_id)
+    try:
+        instance = await asyncio.to_thread(ls.get_instance, ak, sk, region, name)
+    except ls.LightsailError as exc:
+        raise HTTPException(status_code=400, detail=exc.message) from exc
+    public_ip = instance.get("public_ip")
+    if not public_ip:
+        raise HTTPException(status_code=400, detail="实例没有公网 IP")
+    result = await asyncio.to_thread(probe_tcp, public_ip, port)
+    return ProbeResult(**result)

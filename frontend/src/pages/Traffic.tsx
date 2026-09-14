@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom'
 import api, { CredentialItem, CredentialOut, TrafficSummary, getErrorMessage } from '../api/client'
 import { useAuth } from '../auth/AuthContext'
 import { formatRegion } from '../utils/regions'
+import dayjs from 'dayjs'
 
 export default function TrafficPage() {
   const { user } = useAuth()
@@ -100,9 +101,12 @@ export default function TrafficPage() {
       </div>
 
       <Alert
-        type="warning"
+        type="info"
         showIcon
-        message={data?.note || '流量基于 Lightsail 指标估算，与账单可能存在差异'}
+        message={
+          data?.note ||
+          '数据直接来自 AWS Lightsail NetworkIn/NetworkOut Metrics，最终费用以 AWS 账单为准'
+        }
         description={
           <>
             统计月份（UTC）：{data?.year_month || '-'}。默认仅告警；仅当实例勾选「超限自动关机」时才会 stop。
@@ -178,6 +182,12 @@ export default function TrafficPage() {
             { title: '入站 GB', dataIndex: 'in_gb', width: 90 },
             { title: '出站 GB', dataIndex: 'out_gb', width: 90 },
             { title: '合计 GB', dataIndex: 'total_gb', width: 90 },
+            {
+              title: 'AWS 同步时间',
+              dataIndex: 'last_synced_at',
+              width: 150,
+              render: (v: string | null) => (v ? dayjs(v).format('MM-DD HH:mm') : '-'),
+            },
             {
               title: '限额 GB',
               dataIndex: 'limit_gb',

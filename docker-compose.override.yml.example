@@ -1,0 +1,4 @@
+services:
+  backend:
+    volumes:
+      - /var/backups/aws-lightsail:/backups

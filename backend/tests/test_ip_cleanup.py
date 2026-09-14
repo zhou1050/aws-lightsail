@@ -3,10 +3,33 @@ from unittest.mock import MagicMock, patch
 
 from botocore.exceptions import ClientError
 
-from app.services.lightsail import _release_static_ip_after_delete, _rollback_ip_change
+from app.services.lightsail import (
+    _release_static_ip_after_delete,
+    _rollback_ip_change,
+    change_static_ip,
+)
 
 
 class StaticIpCleanupTest(unittest.TestCase):
+    @patch("app.services.lightsail.time.sleep", return_value=None)
+    @patch("app.services.lightsail.make_client")
+    def test_two_phase_change_retains_old_address(self, make_client, _sleep):
+        client = make_client.return_value
+        client.get_instance.side_effect = [
+            {"instance": {"state": {"name": "running"}, "publicIpAddress": "198.51.100.1"}},
+            {"instance": {"publicIpAddress": "203.0.113.2"}},
+        ]
+        client.get_static_ips.return_value = {
+            "staticIps": [
+                {"name": "old-ip", "isAttached": True, "attachedTo": "server-1"}
+            ]
+        }
+
+        result = change_static_ip("ak", "sk", "ap-east-1", "server-1", release_old=False)
+
+        self.assertEqual(result["old_static_ip_name"], "old-ip")
+        client.release_static_ip.assert_not_called()
+
     def test_change_ip_rollback_restores_old_address(self):
         client = MagicMock()
 

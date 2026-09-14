@@ -1,6 +1,7 @@
 from datetime import datetime
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class TokenResponse(BaseModel):
@@ -110,12 +111,44 @@ class InstanceCreate(BaseModel):
     platform: str | None = None
     # 创建后开放全部防火墙端口（0-65535 / all / 任意 IPv4+IPv6）
     open_all_ports: bool = True
+    # AWS Lightsail userData；只在创建请求中使用，不写入数据库
+    startup_script: str | None = Field(default=None, max_length=14000)
+    startup_script_mode: str = Field(default="once", pattern="^(once|every_boot)$")
+    enable_network_tuning: bool = False
+    # 可选：创建完成后同时绑定一个现有面板节点
+    xiaov2board_node_id: int | None = Field(default=None, ge=1)
+    xiaov2board_node_type: str | None = Field(
+        default=None,
+        pattern="^(shadowsocks|vmess|vless|trojan|tuic|hysteria|anytls|v2node)$",
+    )
+    # 可选：从一个 tags 含 template、show=0 的 v2node 创建新节点并绑定。
+    xiaov2board_template_id: int | None = Field(default=None, ge=1)
+    auto_deploy_v2node: bool = False
+    # Nginx 掩护档专用；服务端还会校验它属于 dnsmgr 已管理域名。
+    target_hostname: str | None = Field(default=None, min_length=3, max_length=253)
+    monitor_enabled: bool = False
+    monitor_port: int = Field(default=443, ge=1, le=65535)
+    monitor_failure_threshold: int = Field(default=3, ge=2, le=10)
+    monitor_cooldown_minutes: int = Field(default=360, ge=30, le=10080)
+    auto_change_ip: bool = False
 
 
 class InstanceSettingsUpdate(BaseModel):
     monthly_limit_gb: float | None = None
     auto_stop_on_limit: bool | None = None
     note: str | None = None
+    monitor_enabled: bool | None = None
+    monitor_port: int | None = Field(default=None, ge=1, le=65535)
+    monitor_failure_threshold: int | None = Field(default=None, ge=2, le=10)
+    monitor_cooldown_minutes: int | None = Field(default=None, ge=30, le=10080)
+    entry_failover_cooldown_minutes: int | None = Field(default=None, ge=1, le=1440)
+    entry_failover_max_changes_per_day: int | None = Field(default=None, ge=1, le=144)
+    auto_change_ip: bool | None = None
+    xiaov2board_node_id: int | None = Field(default=None, ge=1)
+    xiaov2board_node_type: str | None = Field(
+        default=None,
+        pattern="^(shadowsocks|vmess|vless|trojan|tuic|hysteria|anytls|v2node)$",
+    )
 
 
 class InstanceTraffic(BaseModel):
@@ -125,6 +158,8 @@ class InstanceTraffic(BaseModel):
     limit_gb: float | None = None
     over_limit: bool = False
     year_month: str | None = None
+    last_synced_at: datetime | None = None
+    source: str = "AWS Lightsail Metrics"
 
 
 class InstanceOut(BaseModel):
@@ -146,6 +181,98 @@ class InstanceOut(BaseModel):
     note: str | None = None
     credential_id: int | None = None
     account_label: str | None = None
+    monitor_enabled: bool = False
+    monitor_port: int = 443
+    monitor_failure_threshold: int = 3
+    monitor_cooldown_minutes: int = 360
+    entry_failover_cooldown_minutes: int = 10
+    entry_failover_max_changes_per_day: int = 12
+    entry_last_failover_at: datetime | None = None
+    auto_change_ip: bool = False
+    monitor_status: str = "disabled"
+    monitor_failures: int = 0
+    monitor_last_checked_at: datetime | None = None
+    monitor_last_change_at: datetime | None = None
+    monitor_message: str | None = None
+    xiaov2board_node_id: int | None = None
+    xiaov2board_node_type: str | None = None
+    active_entry_id: int | None = None
+    active_entry: "EntryPointOut | None" = None
+
+
+class EntryPointBase(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    host: str = Field(min_length=1, max_length=255)
+    service_port: int = Field(ge=1, le=65535)
+    probe_port: int | None = Field(default=None, ge=1, le=65535)
+    management_mode: Literal["direct", "dns"] = "direct"
+    dnsmgr_domain_id: int | None = Field(default=None, ge=1)
+    dnsmgr_record_id: str | None = Field(default=None, min_length=1, max_length=255)
+    note: str | None = Field(default=None, max_length=255)
+
+    @field_validator("name", "host")
+    @classmethod
+    def strip_required(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("不能为空")
+        return normalized
+
+
+class EntryPointCreate(EntryPointBase):
+    pass
+
+
+class EntryPointUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=128)
+    host: str | None = Field(default=None, min_length=1, max_length=255)
+    service_port: int | None = Field(default=None, ge=1, le=65535)
+    probe_port: int | None = Field(default=None, ge=1, le=65535)
+    management_mode: Literal["direct", "dns"] | None = None
+    dnsmgr_domain_id: int | None = Field(default=None, ge=1)
+    dnsmgr_record_id: str | None = Field(default=None, min_length=1, max_length=255)
+    note: str | None = Field(default=None, max_length=255)
+
+
+class EntryPointOut(EntryPointBase):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    status: str
+    last_probe_at: datetime | None = None
+    created_at: datetime
+
+
+class EntryProbeLogOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    entry_id: int | None = None
+    entry_name: str | None = None
+    event: str
+    level: str
+    summary: str
+    created_at: datetime
+
+
+class EntryPoolConfigUpdate(BaseModel):
+    log_retention_hours: int = Field(default=72, ge=1, le=8760)
+
+
+class EntryPoolConfigOut(BaseModel):
+    log_retention_hours: int = 72
+    updated_at: datetime | None = None
+
+
+class InstanceEntryUpdate(BaseModel):
+    entry_id: int | None = Field(default=None, ge=1)
+    manual_host: str | None = Field(default=None, min_length=1, max_length=255)
+    manual_port: int | None = Field(default=None, ge=1, le=65535)
+
+    @field_validator("manual_host")
+    @classmethod
+    def strip_manual_host(cls, value: str | None) -> str | None:
+        return value.strip() if value is not None else None
 
 
 class CreateInstanceResponse(BaseModel):
@@ -177,6 +304,8 @@ class TrafficInstanceRow(BaseModel):
     over_limit: bool = False
     auto_stop_on_limit: bool = False
     year_month: str
+    last_synced_at: datetime | None = None
+    source: str = "AWS Lightsail Metrics"
 
 
 class TrafficRegionRow(BaseModel):
@@ -189,7 +318,220 @@ class TrafficSummary(BaseModel):
     year_month: str
     instances: list[TrafficInstanceRow]
     by_region: list[TrafficRegionRow]
-    note: str = "流量基于 Lightsail NetworkIn/NetworkOut 指标估算，与账单可能存在差异"
+    note: str = (
+        "数据直接来自 AWS Lightsail NetworkIn/NetworkOut Metrics；"
+        "套餐额度按入站+出站累计，最终费用以 AWS 账单为准"
+    )
+
+
+class ProbeResult(BaseModel):
+    reachable: bool
+    host: str
+    port: int
+    latency_ms: float | None = None
+    message: str
+
+
+class Xiaov2boardConfigUpdate(BaseModel):
+    enabled: bool = True
+    base_url: str = Field(min_length=1, max_length=512)
+    admin_path: str = Field(min_length=1, max_length=128)
+    email: str = Field(min_length=1, max_length=255)
+    password: str | None = Field(default=None, min_length=1, max_length=1024)
+    server_token: str | None = Field(default=None, min_length=1, max_length=2048)
+    verify_ssl: bool = True
+
+    @field_validator("base_url")
+    @classmethod
+    def validate_base_url(cls, value: str) -> str:
+        from urllib.parse import urlsplit
+
+        normalized = value.strip().rstrip("/")
+        parsed = urlsplit(normalized)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise ValueError("面板地址必须是完整的 http:// 或 https:// URL")
+        if parsed.username or parsed.password:
+            raise ValueError("面板地址中不能包含账号或密码")
+        return normalized
+
+    @field_validator("admin_path")
+    @classmethod
+    def normalize_admin_path(cls, value: str) -> str:
+        normalized = value.strip().strip("/")
+        if not normalized or "/" in normalized:
+            raise ValueError("管理员路径只填写后台路径标识，不包含 /api/v1/")
+        return normalized
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, value: str) -> str:
+        return value.strip()
+
+    @field_validator("server_token")
+    @classmethod
+    def normalize_server_token(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("Server Token 不能为空")
+        return normalized
+
+
+class Xiaov2boardConfigOut(BaseModel):
+    configured: bool
+    enabled: bool
+    base_url: str
+    admin_path: str
+    email: str
+    password_set: bool
+    server_token_set: bool
+    verify_ssl: bool
+    source: str
+    updated_at: datetime | None = None
+
+
+class DnsmgrConfigUpdate(BaseModel):
+    enabled: bool = False
+    base_url: str = Field(min_length=1, max_length=512)
+    uid: int = Field(ge=1)
+    apikey: str | None = Field(default=None, min_length=1, max_length=2048)
+
+    @field_validator("base_url")
+    @classmethod
+    def validate_dnsmgr_base_url(cls, value: str) -> str:
+        from urllib.parse import urlsplit
+
+        normalized = value.strip().rstrip("/")
+        parsed = urlsplit(normalized)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise ValueError("dnsmgr 地址必须是完整的 http:// 或 https:// URL")
+        if parsed.username or parsed.password:
+            raise ValueError("dnsmgr 地址中不能包含账号或密码")
+        return normalized
+
+    @field_validator("apikey")
+    @classmethod
+    def normalize_dnsmgr_apikey(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("API Key 不能为空")
+        return normalized
+
+
+class DnsmgrConfigOut(BaseModel):
+    configured: bool
+    enabled: bool
+    base_url: str
+    uid: int | None = None
+    apikey_set: bool
+    updated_at: datetime | None = None
+
+
+V2NodeProtocol = Literal[
+    "shadowsocks", "vmess", "vless", "trojan", "tuic", "hysteria2", "anytls"
+]
+V2NodeNetwork = Literal["tcp", "ws", "grpc", "http", "httpupgrade", "xhttp"]
+
+
+class V2NodeFields(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    group_id: list[int] | None = None
+    name: str | None = Field(default=None, min_length=1, max_length=255)
+    host: str | None = Field(default=None, min_length=1, max_length=255)
+    port: int | None = Field(default=None, ge=1, le=65535)
+    server_port: int | None = Field(default=None, ge=1, le=65535)
+    protocol: V2NodeProtocol | None = None
+    tls: Literal[0, 1, 2] | None = None
+    network: V2NodeNetwork | None = None
+    disable_sni: Literal[0, 1] | None = None
+    zero_rtt_handshake: Literal[0, 1] | None = None
+    rate: float | None = None
+    route_id: int | None = None
+    parent_id: int | None = None
+    listen_ip: str | None = Field(default=None, max_length=255)
+    tls_settings: dict[str, Any] | None = None
+    flow: str | None = None
+    network_settings: dict[str, Any] | None = None
+    encryption: str | None = None
+    encryption_settings: dict[str, Any] | None = None
+    udp_relay_mode: str | None = None
+    congestion_control: str | None = None
+    cipher: str | None = None
+    up_mbps: int | None = Field(default=None, ge=0)
+    down_mbps: int | None = Field(default=None, ge=0)
+    obfs: str | None = None
+    obfs_password: str | None = None
+    padding_scheme: Any | None = None
+    tags: list[str] | None = None
+    show: Literal[0, 1] | None = None
+    sort: int | None = None
+
+    @field_validator("group_id")
+    @classmethod
+    def validate_group_ids(cls, value: list[int] | None) -> list[int] | None:
+        if value is not None and (not value or any(item < 1 for item in value)):
+            raise ValueError("group_id 必须是非空的正整数数组")
+        return value
+
+
+class V2NodeCreate(V2NodeFields):
+    group_id: list[int]
+    name: str = Field(min_length=1, max_length=255)
+    host: str = Field(min_length=1, max_length=255)
+    port: int = Field(ge=1, le=65535)
+    server_port: int = Field(ge=1, le=65535)
+    protocol: V2NodeProtocol
+    tls: Literal[0, 1, 2]
+    network: V2NodeNetwork
+    disable_sni: Literal[0, 1]
+    zero_rtt_handshake: Literal[0, 1]
+    rate: float
+
+
+class V2NodeUpdate(V2NodeFields):
+    pass
+
+
+class V2NodeBatchDelete(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=100)
+
+    @field_validator("ids")
+    @classmethod
+    def validate_ids(cls, value: list[int]) -> list[int]:
+        if any(item < 1 for item in value):
+            raise ValueError("节点 ID 必须是正整数")
+        return list(dict.fromkeys(value))
+
+
+class NotificationConfigUpdate(BaseModel):
+    enabled: bool = False
+    provider: str = Field(default="generic", pattern="^(generic|telegram|bark|wecom)$")
+    webhook_url: str | None = Field(default=None, min_length=8, max_length=2048)
+
+    @field_validator("webhook_url")
+    @classmethod
+    def validate_webhook_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        from urllib.parse import urlsplit
+
+        normalized = value.strip()
+        parsed = urlsplit(normalized)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise ValueError("Webhook 必须是完整的 http:// 或 https:// URL")
+        return normalized
+
+
+class NotificationConfigOut(BaseModel):
+    configured: bool
+    enabled: bool
+    provider: str
+    webhook_url_set: bool
+    updated_at: datetime | None = None
 
 
 class MetricPoint(BaseModel):
