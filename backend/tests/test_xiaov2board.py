@@ -4,10 +4,16 @@ from unittest.mock import MagicMock, patch
 
 import httpx
 
-from app.services import xiaov2board
+from app.services import xiaov2board, xiaov2board_cache
 
 
 class Xiaov2boardTest(unittest.TestCase):
+    def setUp(self):
+        xiaov2board_cache.clear()
+
+    def tearDown(self):
+        xiaov2board_cache.clear()
+
     def test_http_status_error_includes_laravel_validation_details(self):
         request = httpx.Request("POST", "https://panel.example.com/server/v2node/save")
         response = httpx.Response(
@@ -216,24 +222,91 @@ class Xiaov2boardTest(unittest.TestCase):
 
     @patch("app.services.xiaov2board.runtime_config")
     @patch("app.services.xiaov2board._auth", return_value="jwt")
+    @patch("app.services.xiaov2board._nodes")
     @patch("app.services.xiaov2board.httpx.Client")
-    def test_update_v2node_sends_only_requested_fields(
-        self, client_cls, _auth, runtime_config
+    def test_update_v2node_sends_full_panel_payload_and_preserves_original_fields(
+        self, client_cls, nodes, _auth, runtime_config
     ):
         runtime_config.return_value = xiaov2board.RuntimeConfig(
             True, "https://panel.example.com", "admin", "a@b.c", "pwd", True, "database"
         )
+        nodes.return_value = [
+            {
+                "id": 17,
+                "type": "v2node",
+                "group_id": [1],
+                "name": "旧名称",
+                "host": "203.0.113.17",
+                "port": 443,
+                "server_port": 2443,
+                "protocol": "vless",
+                "tls": 2,
+                "network": "tcp",
+                "disable_sni": 0,
+                "zero_rtt_handshake": 0,
+                "rate": 1,
+                "show": 1,
+                "tls_settings": {"dest": "old.example.com:443"},
+                "online": 3,
+                "available_status": 1,
+            }
+        ]
         client = MagicMock()
         client_cls.return_value.__enter__.return_value = client
         client.post.return_value.json.return_value = {"data": True}
 
         result = xiaov2board.update_node(17, name="新名称", show=0)
 
-        self.assertEqual(
-            client.post.call_args.kwargs["json"],
-            {"id": 17, "name": "新名称", "show": 0},
-        )
+        payload = client.post.call_args.kwargs["json"]
+        self.assertTrue(xiaov2board.V2NODE_REQUIRED_FIELDS.issubset(payload))
+        self.assertEqual(payload["id"], 17)
+        self.assertEqual(payload["name"], "新名称")
+        self.assertEqual(payload["show"], 0)
+        self.assertEqual(payload["host"], "203.0.113.17")
+        self.assertEqual(payload["port"], 443)
+        self.assertEqual(payload["server_port"], 2443)
+        self.assertEqual(payload["protocol"], "vless")
+        self.assertEqual(payload["tls_settings"], {"dest": "old.example.com:443"})
+        self.assertNotIn("online", payload)
+        self.assertNotIn("available_status", payload)
         self.assertTrue(result["updated"])
+
+    @patch("app.services.xiaov2board.runtime_config")
+    @patch("app.services.xiaov2board._auth", return_value="jwt")
+    @patch("app.services.xiaov2board._nodes")
+    @patch("app.services.xiaov2board.httpx.Client")
+    def test_update_v2node_rejects_server_port_change(
+        self, client_cls, nodes, _auth, runtime_config
+    ):
+        runtime_config.return_value = xiaov2board.RuntimeConfig(
+            True, "https://panel.example.com", "admin", "a@b.c", "pwd", True, "database"
+        )
+        nodes.return_value = [
+            {
+                "id": 17,
+                "type": "v2node",
+                "group_id": [1],
+                "name": "Tokyo",
+                "host": "203.0.113.17",
+                "port": 443,
+                "server_port": 2443,
+                "protocol": "vless",
+                "tls": 2,
+                "network": "tcp",
+                "disable_sni": 0,
+                "zero_rtt_handshake": 0,
+                "rate": 1,
+            }
+        ]
+        client = MagicMock()
+        client_cls.return_value.__enter__.return_value = client
+
+        with self.assertRaisesRegex(
+            xiaov2board.Xiaov2boardError, "server_port 必须与面板读回的原值一致"
+        ):
+            xiaov2board.update_node(17, server_port=443)
+
+        client.post.assert_not_called()
 
     @patch("app.services.xiaov2board.runtime_config")
     @patch("app.services.xiaov2board._auth", return_value="jwt")
@@ -541,6 +614,198 @@ class Xiaov2boardTest(unittest.TestCase):
         self.assertTrue(client.post.call_args.args[0].endswith("/server/v2node/drop"))
         self.assertEqual(client.post.call_args.kwargs["json"], {"id": 11})
         self.assertTrue(result["deleted"])
+
+    @patch("app.services.xiaov2board.get_settings")
+    @patch("app.services.xiaov2board.runtime_config")
+    @patch("app.services.xiaov2board._auth", return_value="jwt")
+    @patch("app.services.xiaov2board._nodes")
+    @patch("app.services.xiaov2board.httpx.Client")
+    def test_list_nodes_reuses_fresh_panel_snapshot(
+        self, client_cls, nodes, _auth, runtime_config, settings
+    ):
+        settings.return_value = SimpleNamespace(
+            xiaov2board_node_cache_ttl_seconds=60
+        )
+        runtime_config.return_value = xiaov2board.RuntimeConfig(
+            True, "https://panel.example.com", "admin", "a@b.c", "pwd", True, "database"
+        )
+        nodes.return_value = [
+            {
+                "id": 8,
+                "type": "v2node",
+                "name": "Tokyo",
+                "host": "203.0.113.8",
+                "port": 443,
+            }
+        ]
+        client_cls.return_value.__enter__.return_value = MagicMock()
+
+        first = xiaov2board.list_nodes()
+        first[0]["name"] = "caller mutation"
+        second = xiaov2board.list_nodes()
+
+        self.assertEqual(second[0]["name"], "Tokyo")
+        nodes.assert_called_once()
+
+    @patch("app.services.xiaov2board.get_settings")
+    @patch("app.services.xiaov2board.runtime_config")
+    @patch("app.services.xiaov2board._auth", return_value="jwt")
+    @patch("app.services.xiaov2board._save_node", return_value=True)
+    @patch("app.services.xiaov2board._nodes")
+    @patch("app.services.xiaov2board.httpx.Client")
+    def test_node_write_invalidates_snapshot_cache(
+        self, client_cls, nodes, _save_node, _auth, runtime_config, settings
+    ):
+        settings.return_value = SimpleNamespace(
+            xiaov2board_node_cache_ttl_seconds=60
+        )
+        runtime_config.return_value = xiaov2board.RuntimeConfig(
+            True, "https://panel.example.com", "admin", "a@b.c", "pwd", True, "database"
+        )
+        nodes.return_value = [
+            {
+                "id": 8,
+                "type": "v2node",
+                "name": "Tokyo",
+                "host": "203.0.113.8",
+                "port": 443,
+            }
+        ]
+        client_cls.return_value.__enter__.return_value = MagicMock()
+
+        xiaov2board.list_nodes()
+        xiaov2board.list_nodes()
+        xiaov2board.create_node(
+            group_id=[1],
+            name="new-node",
+            host="203.0.113.18",
+            port=443,
+            server_port=443,
+            protocol="vless",
+            tls=2,
+            network="tcp",
+            disable_sni=0,
+            zero_rtt_handshake=0,
+            rate=1,
+        )
+        xiaov2board.list_nodes()
+
+        self.assertEqual(nodes.call_count, 2)
+
+    @patch("app.services.xiaov2board.xiaov2board_cache.invalidate_nodes")
+    @patch("app.services.xiaov2board.runtime_config")
+    @patch("app.services.xiaov2board._auth", return_value="jwt")
+    @patch("app.services.xiaov2board._save_node", return_value=True)
+    @patch("app.services.xiaov2board._nodes")
+    @patch("app.services.xiaov2board.httpx.Client")
+    def test_every_panel_write_invalidates_node_snapshot(
+        self,
+        client_cls,
+        nodes,
+        _save_node,
+        _auth,
+        runtime_config,
+        invalidate_nodes,
+    ):
+        runtime_config.return_value = xiaov2board.RuntimeConfig(
+            True, "https://panel.example.com", "admin", "a@b.c", "pwd", True, "database"
+        )
+        nodes.return_value = [
+            {
+                "id": 8,
+                "type": "v2node",
+                "group_id": [1],
+                "name": "Tokyo",
+                "host": "203.0.113.8",
+                "port": 443,
+                "server_port": 2443,
+                "protocol": "vless",
+                "tls": 2,
+                "network": "tcp",
+                "disable_sni": 0,
+                "zero_rtt_handshake": 0,
+                "rate": 1,
+                "show": 1,
+            }
+        ]
+        client = MagicMock()
+        client.post.return_value.json.return_value = {"data": True}
+        client_cls.return_value.__enter__.return_value = client
+
+        xiaov2board.sync_node_ip("v2node", 8, "203.0.113.18")
+        xiaov2board.update_node(8, name="Tokyo new")
+        xiaov2board.create_node(
+            group_id=[1],
+            name="new-node",
+            host="203.0.113.28",
+            port=443,
+            server_port=443,
+            protocol="vless",
+            tls=2,
+            network="tcp",
+            disable_sni=0,
+            zero_rtt_handshake=0,
+            rate=1,
+        )
+        xiaov2board.copy_node(8)
+        xiaov2board.set_node_enabled("v2node", 8, False)
+        xiaov2board.delete_node("v2node", 8)
+
+        self.assertEqual(invalidate_nodes.call_count, 6)
+
+    @patch("app.services.xiaov2board.get_settings")
+    def test_auth_cache_avoids_repeated_panel_login(self, settings):
+        settings.return_value = SimpleNamespace(
+            xiaov2board_auth_cache_ttl_seconds=600
+        )
+        config = xiaov2board.RuntimeConfig(
+            True, "https://panel.example.com", "admin", "a@b.c", "pwd", True, "database"
+        )
+        client = MagicMock()
+        client.post.return_value.json.return_value = {
+            "data": {"auth_data": "cached-jwt"}
+        }
+
+        self.assertEqual(xiaov2board._auth(client, config), "cached-jwt")
+        self.assertEqual(xiaov2board._auth(client, config), "cached-jwt")
+
+        client.post.assert_called_once()
+
+    @patch("app.services.xiaov2board.get_settings")
+    def test_auth_failure_invalidates_session_and_relogs_in(self, settings):
+        settings.return_value = SimpleNamespace(
+            xiaov2board_auth_cache_ttl_seconds=600
+        )
+        config = xiaov2board.RuntimeConfig(
+            True, "https://panel.example.com", "admin", "a@b.c", "pwd", True, "database"
+        )
+        cache_key = xiaov2board._cache_key(config)
+        xiaov2board_cache.store_auth_snapshot(cache_key, "expired-jwt")
+        client = MagicMock()
+        client.post.return_value.json.return_value = {
+            "data": {"auth_data": "new-jwt"}
+        }
+        request = httpx.Request("GET", "https://panel.example.com/getNodes")
+        response = httpx.Response(401, request=request)
+        http_error = httpx.HTTPStatusError(
+            "401 Unauthorized", request=request, response=response
+        )
+        seen: list[str] = []
+
+        def operation(auth_data: str) -> str:
+            seen.append(auth_data)
+            if auth_data == "expired-jwt":
+                try:
+                    raise http_error
+                except httpx.HTTPStatusError as exc:
+                    raise xiaov2board.Xiaov2boardError("鉴权失败") from exc
+            return "ok"
+
+        result = xiaov2board._with_auth_retry(client, config, operation)
+
+        self.assertEqual(result, "ok")
+        self.assertEqual(seen, ["expired-jwt", "new-jwt"])
+        client.post.assert_called_once()
 
 
 if __name__ == "__main__":

@@ -18,6 +18,8 @@ class Settings(BaseSettings):
     ip_monitor_max_changes_per_day: int = 1
     entry_log_retention_hours: int = 72
     operation_log_retention_days: int = 90
+    xiaov2board_node_cache_ttl_seconds: int = 60
+    xiaov2board_auth_cache_ttl_seconds: int = 600
     xiaov2board_url: str = ""
     xiaov2board_admin_path: str = ""
     xiaov2board_email: str = ""

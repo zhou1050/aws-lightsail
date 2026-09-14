@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable, TypeVar
 
 import httpx
 from sqlalchemy.exc import SQLAlchemyError
@@ -13,6 +14,7 @@ from app.config import get_settings
 from app.database import SessionLocal
 from app.models import Xiaov2boardConfig
 from app.security import decrypt_secret
+from app.services import xiaov2board_cache
 
 
 SUPPORTED_NODE_TYPES = {
@@ -76,6 +78,9 @@ _GENERATED_KEY_NAMES = frozenset(
 
 class Xiaov2boardError(RuntimeError):
     pass
+
+
+_T = TypeVar("_T")
 
 
 def _exception_message(exc: Exception) -> str:
@@ -190,24 +195,83 @@ def is_configured() -> bool:
         return False
 
 
-def _auth(client: httpx.Client, config: RuntimeConfig) -> str:
+def _cache_key(config: RuntimeConfig) -> xiaov2board_cache.CacheKey:
+    password_digest = hashlib.sha256(config.password.encode("utf-8")).hexdigest()
+    return (
+        config.base_url,
+        config.admin_path,
+        config.email,
+        password_digest,
+        config.verify_ssl,
+    )
+
+
+def _auth(
+    client: httpx.Client, config: RuntimeConfig, *, force_refresh: bool = False
+) -> str:
     if not config.configured:
         raise Xiaov2boardError("Xiaov2board 尚未启用或配置不完整")
+    cache_key = _cache_key(config)
+    ttl_seconds = get_settings().xiaov2board_auth_cache_ttl_seconds
+    if not force_refresh:
+        snapshot = xiaov2board_cache.get_auth_snapshot(cache_key)
+        if snapshot and xiaov2board_cache.is_fresh(snapshot.refreshed_at, ttl_seconds):
+            return snapshot.auth_data
+
+    with xiaov2board_cache.auth_refresh_lock():
+        if not force_refresh:
+            snapshot = xiaov2board_cache.get_auth_snapshot(cache_key)
+            if snapshot and xiaov2board_cache.is_fresh(
+                snapshot.refreshed_at, ttl_seconds
+            ):
+                return snapshot.auth_data
+        try:
+            response = client.post(
+                f"{config.base_url}/api/v1/passport/auth/login",
+                json={
+                    "email": config.email,
+                    "password": config.password,
+                },
+            )
+            response.raise_for_status()
+            auth_data = (
+                ((response.json().get("data") or {}).get("auth_data") or "").strip()
+            )
+        except (httpx.HTTPError, ValueError, TypeError) as exc:
+            raise Xiaov2boardError(
+                f"Xiaov2board 登录失败: {_exception_message(exc)}"
+            ) from exc
+        if not auth_data:
+            raise Xiaov2boardError("Xiaov2board 登录响应缺少 auth_data")
+        xiaov2board_cache.store_auth_snapshot(cache_key, auth_data)
+        return auth_data
+
+
+def _is_auth_failure(exc: Xiaov2boardError) -> bool:
+    cause: BaseException | None = exc
+    while cause is not None:
+        if (
+            isinstance(cause, httpx.HTTPStatusError)
+            and cause.response.status_code in {401, 403}
+        ):
+            return True
+        cause = cause.__cause__ or cause.__context__
+    return False
+
+
+def _with_auth_retry(
+    client: httpx.Client,
+    config: RuntimeConfig,
+    operation: Callable[[str], _T],
+) -> _T:
+    auth_data = _auth(client, config)
     try:
-        response = client.post(
-            f"{config.base_url}/api/v1/passport/auth/login",
-            json={
-                "email": config.email,
-                "password": config.password,
-            },
-        )
-        response.raise_for_status()
-        auth_data = ((response.json().get("data") or {}).get("auth_data") or "").strip()
-    except (httpx.HTTPError, ValueError, TypeError) as exc:
-        raise Xiaov2boardError(f"Xiaov2board 登录失败: {_exception_message(exc)}") from exc
-    if not auth_data:
-        raise Xiaov2boardError("Xiaov2board 登录响应缺少 auth_data")
-    return auth_data
+        return operation(auth_data)
+    except Xiaov2boardError as exc:
+        if not _is_auth_failure(exc):
+            raise
+        xiaov2board_cache.invalidate_auth(_cache_key(config))
+        return operation(_auth(client, config, force_refresh=True))
 
 
 def _nodes(
@@ -394,14 +458,29 @@ def _prepare_v2node_payload(
 def list_nodes() -> list[dict[str, Any]]:
     """Return only non-sensitive node fields for binding UI and diagnostics."""
     config = runtime_config()
-    with httpx.Client(timeout=12, verify=config.verify_ssl) as client:
-        auth_data = _auth(client, config)
-        nodes = _nodes(client, auth_data, config)
-    return [
-        _public_node(item)
-        for item in nodes
-        if item.get("id") is not None and item.get("type") in SUPPORTED_NODE_TYPES
-    ]
+    cache_key = _cache_key(config)
+    ttl_seconds = get_settings().xiaov2board_node_cache_ttl_seconds
+    snapshot = xiaov2board_cache.get_node_snapshot(cache_key)
+    if snapshot and xiaov2board_cache.is_fresh(snapshot.refreshed_at, ttl_seconds):
+        return snapshot.nodes
+
+    with xiaov2board_cache.node_refresh_lock():
+        snapshot = xiaov2board_cache.get_node_snapshot(cache_key)
+        if snapshot and xiaov2board_cache.is_fresh(snapshot.refreshed_at, ttl_seconds):
+            return snapshot.nodes
+        with httpx.Client(timeout=12, verify=config.verify_ssl) as client:
+            nodes = _with_auth_retry(
+                client, config, lambda auth_data: _nodes(client, auth_data, config)
+            )
+        public_nodes = [
+            _public_node(item)
+            for item in nodes
+            if item.get("id") is not None
+            and item.get("type") in SUPPORTED_NODE_TYPES
+        ]
+        return xiaov2board_cache.store_node_snapshot(
+            cache_key, public_nodes
+        ).nodes
 
 
 def get_node_status_from_nodes(
@@ -466,8 +545,10 @@ def sync_node_ip(
         raise Xiaov2boardError(f"不支持的节点类型: {node_type}")
     config = runtime_config()
     with httpx.Client(timeout=15, verify=config.verify_ssl) as client:
-        auth_data = _auth(client, config)
-        node = _node_by_id(_nodes(client, auth_data, config), node_type, node_id)
+        nodes = _with_auth_retry(
+            client, config, lambda auth_data: _nodes(client, auth_data, config)
+        )
+        node = _node_by_id(nodes, node_type, node_id)
         if node is None:
             raise Xiaov2boardError(f"找不到 Xiaov2board 节点 {node_type}#{node_id}")
 
@@ -482,7 +563,14 @@ def sync_node_ip(
         # save 接口要求 server_port；只能原样回传面板值，不能在 IP/入口切换中改写。
         if payload.get("server_port") != node.get("server_port"):
             raise Xiaov2boardError("内部保护：server_port 必须与面板读回的原值一致")
-        _save_node(client, auth_data, config, node_type, payload)
+        _with_auth_retry(
+            client,
+            config,
+            lambda auth_data: _save_node(
+                client, auth_data, config, node_type, payload
+            ),
+        )
+        xiaov2board_cache.invalidate_nodes()
         return {
             "id": int(node_id),
             "type": node_type,
@@ -529,8 +617,14 @@ def create_node(
     )
     config = runtime_config()
     with httpx.Client(timeout=15, verify=config.verify_ssl) as client:
-        auth_data = _auth(client, config)
-        _save_node(client, auth_data, config, "v2node", payload)
+        _with_auth_retry(
+            client,
+            config,
+            lambda auth_data: _save_node(
+                client, auth_data, config, "v2node", payload
+            ),
+        )
+    xiaov2board_cache.invalidate_nodes()
     return {"created": True, "type": "v2node", "name": name}
 
 
@@ -723,8 +817,10 @@ def get_auto_deploy_template_profile(template_id: int) -> dict[str, Any]:
     """Read and validate one template before any panel or AWS mutation occurs."""
     config = runtime_config()
     with httpx.Client(timeout=15, verify=config.verify_ssl) as client:
-        auth_data = _auth(client, config)
-        template = _checked_template(_nodes(client, auth_data, config), template_id)
+        nodes = _with_auth_retry(
+            client, config, lambda auth_data: _nodes(client, auth_data, config)
+        )
+        template = _checked_template(nodes, template_id)
     return validate_auto_deploy_template(template)
 
 
@@ -732,8 +828,10 @@ def get_auto_deploy_node_profile(node_id: int) -> dict[str, Any]:
     """Read and validate one live v2node without applying template-only rules."""
     config = runtime_config()
     with httpx.Client(timeout=15, verify=config.verify_ssl) as client:
-        auth_data = _auth(client, config)
-        node = _node_by_id(_nodes(client, auth_data, config), "v2node", int(node_id))
+        nodes = _with_auth_retry(
+            client, config, lambda auth_data: _nodes(client, auth_data, config)
+        )
+        node = _node_by_id(nodes, "v2node", int(node_id))
     if node is None:
         raise Xiaov2boardError(f"找不到 v2node 节点 #{node_id}")
     try:
@@ -768,8 +866,9 @@ def create_node_from_template(
     """Create a v2node from a hidden tagged node and reliably discover its new ID."""
     config = runtime_config()
     with httpx.Client(timeout=15, verify=config.verify_ssl) as client:
-        auth_data = _auth(client, config)
-        before_nodes = _nodes(client, auth_data, config)
+        before_nodes = _with_auth_retry(
+            client, config, lambda auth_data: _nodes(client, auth_data, config)
+        )
     template = _checked_template(before_nodes, template_id)
     tags = _template_tags(template.get("tags"))
     deployment: dict[str, Any] | None = None
@@ -798,8 +897,9 @@ def create_node_from_template(
 
     try:
         with httpx.Client(timeout=15, verify=config.verify_ssl) as client:
-            auth_data = _auth(client, config)
-            after_nodes = _nodes(client, auth_data, config)
+            after_nodes = _with_auth_retry(
+                client, config, lambda auth_data: _nodes(client, auth_data, config)
+            )
     except Xiaov2boardError as exc:
         raise Xiaov2boardError(
             f"模板节点已提交创建，但读取新节点 ID 失败，未自动绑定: {exc}"
@@ -833,13 +933,45 @@ def create_node_from_template(
 
 
 def update_node(node_id: int, **fields: Any) -> dict[str, Any]:
-    """Partially update one unified v2node through the save endpoint."""
-    payload = _prepare_v2node_payload(fields, require_all=False)
-    payload["id"] = int(node_id)
+    """Merge requested fields into the panel's full v2node save payload."""
+    updates = _prepare_v2node_payload(fields, require_all=False)
     config = runtime_config()
     with httpx.Client(timeout=15, verify=config.verify_ssl) as client:
-        auth_data = _auth(client, config)
-        _save_node(client, auth_data, config, "v2node", payload)
+        nodes = _with_auth_retry(
+            client, config, lambda auth_data: _nodes(client, auth_data, config)
+        )
+        node = _node_by_id(nodes, "v2node", int(node_id))
+        if node is None:
+            raise Xiaov2boardError(f"找不到 Xiaov2board 节点 v2node#{node_id}")
+        original_server_port = node.get("server_port")
+        if (
+            "server_port" in updates
+            and updates["server_port"] != original_server_port
+        ):
+            raise Xiaov2boardError(
+                "内部保护：server_port 必须与面板读回的原值一致"
+            )
+        payload = _editable_payload(node, node_id)
+        payload.update(updates)
+        missing = sorted(
+            field for field in V2NODE_REQUIRED_FIELDS if payload.get(field) is None
+        )
+        if missing:
+            raise Xiaov2boardError(
+                f"更新 v2node 缺少面板必填字段: {', '.join(missing)}"
+            )
+        if payload.get("server_port") != original_server_port:
+            raise Xiaov2boardError(
+                "内部保护：server_port 必须与面板读回的原值一致"
+            )
+        _with_auth_retry(
+            client,
+            config,
+            lambda auth_data: _save_node(
+                client, auth_data, config, "v2node", payload
+            ),
+        )
+    xiaov2board_cache.invalidate_nodes()
     return {"updated": True, "type": "v2node", "id": int(node_id)}
 
 
@@ -847,21 +979,25 @@ def copy_node(node_id: int) -> dict[str, Any]:
     """Copy one unified v2node; the panel creates the clone with show=0."""
     config = runtime_config()
     with httpx.Client(timeout=15, verify=config.verify_ssl) as client:
-        auth_data = _auth(client, config)
-        try:
-            response = client.post(
-                f"{config.base_url}/api/v1/{config.admin_path}/server/v2node/copy",
-                json={"id": int(node_id)},
-                headers={"Authorization": auth_data},
-            )
-            response.raise_for_status()
-            body = response.json()
-        except (httpx.HTTPError, ValueError, TypeError) as exc:
-            raise Xiaov2boardError(
-                f"复制 Xiaov2board v2node 失败: {_exception_message(exc)}"
-            ) from exc
-        if body.get("data") is not True:
-            raise Xiaov2boardError("Xiaov2board 未确认节点复制")
+        def perform(auth_data: str) -> dict[str, Any]:
+            try:
+                response = client.post(
+                    f"{config.base_url}/api/v1/{config.admin_path}/server/v2node/copy",
+                    json={"id": int(node_id)},
+                    headers={"Authorization": auth_data},
+                )
+                response.raise_for_status()
+                body = response.json()
+            except (httpx.HTTPError, ValueError, TypeError) as exc:
+                raise Xiaov2boardError(
+                    f"复制 Xiaov2board v2node 失败: {_exception_message(exc)}"
+                ) from exc
+            if body.get("data") is not True:
+                raise Xiaov2boardError("Xiaov2board 未确认节点复制")
+            return body
+
+        _with_auth_retry(client, config, perform)
+    xiaov2board_cache.invalidate_nodes()
     return {"copied": True, "type": "v2node", "source_id": int(node_id)}
 
 
@@ -870,8 +1006,10 @@ def set_node_enabled(node_type: str, node_id: int, enabled: bool) -> dict[str, A
         raise Xiaov2boardError(f"不支持的节点类型: {node_type}")
     config = runtime_config()
     with httpx.Client(timeout=15, verify=config.verify_ssl) as client:
-        auth_data = _auth(client, config)
-        node = _node_by_id(_nodes(client, auth_data, config), node_type, node_id)
+        nodes = _with_auth_retry(
+            client, config, lambda auth_data: _nodes(client, auth_data, config)
+        )
+        node = _node_by_id(nodes, node_type, node_id)
         if node is None:
             raise Xiaov2boardError(f"找不到 Xiaov2board 节点 {node_type}#{node_id}")
         payload = _editable_payload(node, node_id)
@@ -879,7 +1017,14 @@ def set_node_enabled(node_type: str, node_id: int, enabled: bool) -> dict[str, A
         payload["show"] = int(bool(enabled))
         if "enabled" in node:
             payload["enabled"] = bool(enabled)
-        _save_node(client, auth_data, config, node_type, payload)
+        _with_auth_retry(
+            client,
+            config,
+            lambda auth_data: _save_node(
+                client, auth_data, config, node_type, payload
+            ),
+        )
+    xiaov2board_cache.invalidate_nodes()
     return {"id": int(node_id), "type": node_type, "enabled": bool(enabled)}
 
 
@@ -888,19 +1033,23 @@ def delete_node(node_type: str, node_id: int) -> dict[str, Any]:
         raise Xiaov2boardError(f"不支持的节点类型: {node_type}")
     config = runtime_config()
     with httpx.Client(timeout=15, verify=config.verify_ssl) as client:
-        auth_data = _auth(client, config)
-        try:
-            response = client.post(
-                f"{config.base_url}/api/v1/{config.admin_path}/server/{node_type}/drop",
-                json={"id": int(node_id)},
-                headers={"Authorization": auth_data},
-            )
-            response.raise_for_status()
-            body = response.json()
-        except (httpx.HTTPError, ValueError, TypeError) as exc:
-            raise Xiaov2boardError(
-                f"删除 Xiaov2board 节点失败: {_exception_message(exc)}"
-            ) from exc
-        if body.get("data") is not True:
-            raise Xiaov2boardError("Xiaov2board 未确认节点删除")
+        def perform(auth_data: str) -> dict[str, Any]:
+            try:
+                response = client.post(
+                    f"{config.base_url}/api/v1/{config.admin_path}/server/{node_type}/drop",
+                    json={"id": int(node_id)},
+                    headers={"Authorization": auth_data},
+                )
+                response.raise_for_status()
+                body = response.json()
+            except (httpx.HTTPError, ValueError, TypeError) as exc:
+                raise Xiaov2boardError(
+                    f"删除 Xiaov2board 节点失败: {_exception_message(exc)}"
+                ) from exc
+            if body.get("data") is not True:
+                raise Xiaov2boardError("Xiaov2board 未确认节点删除")
+            return body
+
+        _with_auth_retry(client, config, perform)
+    xiaov2board_cache.invalidate_nodes()
     return {"id": int(node_id), "type": node_type, "deleted": True}
