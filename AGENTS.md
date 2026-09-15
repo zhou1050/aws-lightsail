@@ -67,8 +67,9 @@ Hysteria2/TUIC 的 `network` 只是保存接口兼容占位，面板 UI 不展�
 
 传输配置：`ws`/`httpupgrade` 至少需要 `path`，`grpc` 需要 `service_name`，`xhttp` 读取
 `path`/`host`/`mode`/`headers`，Shadowsocks 的 `http` 读取 HTTP 混淆配置；纯 `tcp` 通常无需
-`network_settings`。端口跳跃是客户端连接 `port` 范围与单个 `server_port` 的组合，范围必须覆盖
-服务端口，且机器上必须另配 UDP NAT 把跳跃端口转发到实际监听端口。
+`network_settings`。端口跳跃是客户端连接 `port` 范围与单个 `server_port` 的组合，机器上必须另配 UDP NAT 把跳跃端口
+转发到实际监听端口；**范围不需要包含监听端口**（Hysteria 官方端口跳跃文档示例即把 `20000:50000`
+重定向到 `443`，https://v2.hysteria.network/docs/advanced/Port-Hopping/）。
 
 **依据（固定到本次核对的上游提交）**：
 

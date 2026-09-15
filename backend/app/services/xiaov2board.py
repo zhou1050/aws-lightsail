@@ -1368,27 +1368,24 @@ def _protocol_config_issues(
             for client_start, client_end in client_intervals
             for server_start, server_end in server_intervals
         )
-        if not overlaps:
-            issues.append(
-                _config_issue(
-                    "port_range_does_not_include_server_port",
-                    "port",
-                    f"客户端端口范围 {client_port} 与服务端监听端口 {server_port} 完全不重叠。",
-                    f"请在机器上配置 UDP NAT，把 {client_port} 转发到 {server_port}，或调整范围使其包含监听端口。",
-                )
+        # Hysteria's own port-hopping guide redirects 20000:50000 to a 443 listener:
+        # the range need not include the listener, it only needs UDP NAT to reach it.
+        without_nat = (
+            "否则只有恰好命中监听端口的连接可用"
+            if overlaps
+            else "否则所有连接都会失败"
+        )
+        issues.append(
+            _config_issue(
+                "port_hopping_nat_required",
+                "port",
+                f"客户端端口 {client_port} 是跳跃范围，服务端监听 {server_port}；范围不需要包含监听端口。",
+                "由 NodeKeeper 开通并自动部署的实例已自动下发持久化 UDP NAT，无需处理；"
+                f"手工搭建或外部节点仍需自行把 UDP {client_port} 转发到 {server_port}，"
+                f"{without_nat}。",
+                severity="warning",
             )
-        else:
-            issues.append(
-                _config_issue(
-                    "port_hopping_nat_required",
-                    "port",
-                    f"客户端端口 {client_port} 是范围，而服务端监听 {server_port}。",
-                    "由 NodeKeeper 开通并自动部署的实例已自动下发持久化 UDP NAT，无需处理；"
-                    f"手工搭建或外部节点仍需自行把 UDP {client_port} 转发到 {server_port}，"
-                    "否则只有恰好命中监听端口的连接可用。",
-                    severity="warning",
-                )
-            )
+        )
     return issues
 
 

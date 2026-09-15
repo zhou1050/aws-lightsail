@@ -193,15 +193,18 @@ class NodeProtocolMatrixTest(unittest.TestCase):
         )
         self.assertNotIn("loopback_without_reverse_proxy", _codes(nginx_node))
 
-    def test_port_hopping_range_must_include_server_port(self):
+    def test_port_hopping_range_need_not_include_server_port(self):
         node = _node("hysteria2", port="50000-53000", server_port=443)
         report = xiaov2board.inspect_v2node_config(node)
+        codes = [issue["code"] for issue in report["issues"]]
+        self.assertNotIn("port_range_does_not_include_server_port", codes)
         issue = next(
-            issue
-            for issue in report["issues"]
-            if issue["code"] == "port_range_does_not_include_server_port"
+            issue for issue in report["issues"] if issue["code"] == "port_hopping_nat_required"
         )
-        self.assertIn("UDP NAT", issue["fix"])
+        self.assertEqual(issue["severity"], "warning")
+        self.assertIn("范围不需要包含监听端口", issue["message"])
+        self.assertIn("否则所有连接都会失败", issue["fix"])
+        self.assertFalse(report["has_errors"], report["issues"])
 
     def test_port_hopping_range_that_includes_listener_still_warns_about_nat(self):
         self.assertIn(

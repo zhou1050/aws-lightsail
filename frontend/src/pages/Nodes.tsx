@@ -334,7 +334,7 @@ export default function NodesPage() {
     <Col xs={24} md={8}><Form.Item name="group_id" label="用户组 ID" rules={[{ required: true, message: '至少填写一个用户组 ID' }]}><Select mode="tags" tokenSeparators={[',']} /></Form.Item></Col>
     <Col xs={24} md={8}><Form.Item name="name" label={mode === 'template' ? '模板名称' : '节点名称'} rules={[{ required: true }]}><Input placeholder={mode === 'template' ? '例如：HY2-真实证书-100M' : undefined} /></Form.Item></Col>
     <Col xs={24} md={8}><Form.Item name="host" label="客户端 Host" rules={mode === 'node' ? [{ required: true }] : []}><Input disabled={mode === 'template'} placeholder={mode === 'template' ? '系统自动写入 0.0.0.0' : undefined} /></Form.Item></Col>
-    <Col xs={12} md={6}><Form.Item name="port" label="客户端端口 port" extra={protocolCapability?.allows_port_range ? '可填单端口或起-止范围；范围必须覆盖服务端口' : '当前协议只允许单端口'} rules={[{ required: true }, { validator: (_, value) => {
+    <Col xs={12} md={6}><Form.Item name="port" label="客户端端口 port" extra={protocolCapability?.allows_port_range ? '可填单端口或起-止范围（端口跳跃）；范围不需要包含后端端口，靠 UDP NAT 转发到后端端口' : '当前协议只允许单端口'} rules={[{ required: true }, { validator: (_, value) => {
       try { normalizeClientPort(value, Boolean(protocolCapability?.allows_port_range)); return Promise.resolve() }
       catch (error) { return Promise.reject(error) }
     } }]}><Input placeholder={protocolCapability?.allows_port_range ? '例如 52000-53000' : '例如 443'} /></Form.Item></Col>

@@ -180,7 +180,7 @@ class CreateServerPortTest(unittest.TestCase):
 
 
 class PortHoppingCoverageTest(unittest.TestCase):
-    """Coverage of server_port is enforced by auto-deploy validation, not by save."""
+    """A hopping range need not cover server_port; auto-deploy redirects the range to it."""
 
     def _profile(self, **overrides):
         node = _hy2_node(
@@ -196,9 +196,11 @@ class PortHoppingCoverageTest(unittest.TestCase):
         self.assertEqual(profile["transport"], "udp")
         self.assertEqual(profile["port_hopping"], [(52000, 53000)])
 
-    def test_hy2_range_not_covering_server_port_is_refused(self):
-        with self.assertRaisesRegex(xiaov2board.Xiaov2boardError, "完全不重叠"):
-            self._profile(port="52000-53000", server_port=443)
+    def test_hy2_range_not_covering_server_port_redirects_to_listener(self):
+        profile = self._profile(port="52000-53000", server_port=443)
+        self.assertEqual(profile["listen_port"], 443)
+        self.assertEqual(profile["transport"], "udp")
+        self.assertEqual(profile["port_hopping"], [(52000, 53000)])
 
 
 if __name__ == "__main__":
