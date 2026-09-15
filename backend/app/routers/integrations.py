@@ -1,3 +1,4 @@
+import ipaddress
 import logging
 from datetime import datetime, timezone
 
@@ -8,6 +9,7 @@ from app.config import get_settings
 from app.database import get_db
 from app.deps import get_current_admin
 from app.models import (
+    AwsCredential,
     DnsmgrConfig,
     InstanceSetting,
     NotificationConfig,
@@ -16,6 +18,7 @@ from app.models import (
     Xiaov2boardConfig,
 )
 from app.schemas import (
+    DnsRecordPoint,
     DnsmgrConfigOut,
     DnsmgrConfigUpdate,
     NotificationConfigOut,
@@ -29,6 +32,8 @@ from app.schemas import (
 )
 from app.security import encrypt_secret
 from app.services import dnsmgr, notifications, sni_library, xiaov2board
+from app.services import lightsail as ls
+from app.services.traffic import get_credential_keys
 
 router = APIRouter(prefix="/integrations", tags=["integrations"])
 logger = logging.getLogger(__name__)
@@ -257,6 +262,86 @@ def list_dnsmgr_records(
     except dnsmgr.DnsmgrError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"records": records}
+
+
+@router.post("/dnsmgr/records/point")
+def point_dnsmgr_record(
+    body: DnsRecordPoint,
+    user: User = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Point one managed hostname at an IPv4 address; never silently repoint a live record."""
+    try:
+        target_ip = str(ipaddress.IPv4Address(body.ip.strip()))
+    except ipaddress.AddressValueError as exc:
+        raise HTTPException(status_code=400, detail="解析目标必须是有效的 IPv4 地址") from exc
+    try:
+        binding = dnsmgr.split_fqdn(body.fqdn)
+        existing = dnsmgr.existing_a_records(binding["host"], binding)
+    except dnsmgr.DnsmgrError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    values = [dnsmgr.record_value_text(record).strip() for record in existing]
+    if existing and all(value == target_ip for value in values):
+        return {"changed": False, "host": binding["host"], "new_value": target_ip}
+    if existing and not body.confirm_overwrite:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"{binding['host']} 已有 A 记录指向 {'、'.join(values)}，"
+                f"如确认改指向 {target_ip} 请勾选确认"
+            ),
+        )
+    try:
+        result = dnsmgr.ensure_record_points_to_ip(binding["host"], target_ip)
+    except dnsmgr.DnsmgrError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    db.add(
+        OperationLog(
+            user_id=user.id,
+            action="dnsmgr_record_point",
+            target=binding["host"],
+            status="success",
+            message=f"A 记录 {'、'.join(values) or '（新建）'} -> {target_ip}",
+        )
+    )
+    db.commit()
+    return {"changed": True, **result}
+
+
+@router.get("/xiaov2board/v2nodes/{node_id}/instance-ip")
+def v2node_bound_instance_ip(
+    node_id: int,
+    user: User = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Public IP of the instance (or external node) bound to one v2node, for DNS targets."""
+    setting = (
+        db.query(InstanceSetting)
+        .filter(
+            InstanceSetting.xiaov2board_node_type == "v2node",
+            InstanceSetting.xiaov2board_node_id == int(node_id),
+        )
+        .first()
+    )
+    if setting is None:
+        return {"bound": False, "public_ip": None}
+    base = {"bound": True, "region": setting.region, "name": setting.instance_name}
+    if setting.credential_id is None:
+        host = str(setting.external_host or "").strip()
+        try:
+            ipaddress.IPv4Address(host)
+        except ipaddress.AddressValueError:
+            return {**base, "public_ip": None, "error": "外部节点的探测地址不是 IPv4"}
+        return {**base, "public_ip": host, "source": "external"}
+    credential = db.query(AwsCredential).filter(AwsCredential.id == setting.credential_id).first()
+    if credential is None:
+        return {**base, "public_ip": None, "error": "实例绑定的 AWS 凭证不存在"}
+    try:
+        access_key, secret_key = get_credential_keys(credential)
+        raw = ls.get_instance(access_key, secret_key, setting.region, setting.instance_name)
+    except Exception as exc:  # noqa: BLE001
+        return {**base, "public_ip": None, "error": f"读取实例公网 IP 失败: {exc}"}
+    return {**base, "public_ip": raw.get("public_ip"), "source": "aws"}
 
 
 @router.post("/xiaov2board/nodes/{node_type}/{node_id}/{action}")

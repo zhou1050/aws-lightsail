@@ -52,3 +52,14 @@ test('matchingARecords only matches A records with the same hostname', () => {
   assert.deepEqual(found.map(mod.recordValueText), ['198.51.100.7', '198.51.100.8, 198.51.100.9'])
   assert.deepEqual(mod.matchingARecords('example.com', records, 'new.example.com'), [])
 })
+
+test('splitManagedHostname picks the longest managed suffix and rejects apex or unmanaged hosts', () => {
+  const domains = [{ id: 1, name: 'example.com' }, { id: 2, name: 'cdn.example.com' }, { id: 3, name: 'Other.NET.' }]
+  assert.deepEqual(mod.splitManagedHostname('hk1.example.com', domains), { domainId: 1, subdomain: 'hk1' })
+  assert.deepEqual(mod.splitManagedHostname('edge.hk.CDN.example.com.', domains), { domainId: 2, subdomain: 'edge.hk' })
+  assert.deepEqual(mod.splitManagedHostname('a.other.net', domains), { domainId: 3, subdomain: 'a' })
+  assert.equal(mod.splitManagedHostname('example.com', domains), null)
+  assert.equal(mod.splitManagedHostname('hk1.unmanaged.org', domains), null)
+  assert.equal(mod.splitManagedHostname('203.0.113.9', domains), null)
+  assert.equal(mod.splitManagedHostname('', domains), null)
+})

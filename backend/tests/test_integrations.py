@@ -105,5 +105,86 @@ class DnsmgrConfigTest(unittest.TestCase):
         list_domains.assert_called_once_with()
 
 
+class DnsRecordPointTest(unittest.TestCase):
+    _binding = {"domain_id": 3, "domain_name": "example.com", "record_name": "hk1", "host": "hk1.example.com"}
+
+    def _call(self, records, **body):
+        from app.schemas import DnsRecordPoint
+
+        db = MagicMock()
+        payload = {"fqdn": "HK1.example.com", "ip": "203.0.113.20", **body}
+        with (
+            patch.object(integrations.dnsmgr, "split_fqdn", return_value=self._binding),
+            patch.object(integrations.dnsmgr, "existing_a_records", return_value=records),
+            patch.object(integrations.dnsmgr, "ensure_record_points_to_ip", return_value={"record_id": "r7"}) as ensure,
+        ):
+            try:
+                result = integrations.point_dnsmgr_record(DnsRecordPoint(**payload), user=SimpleNamespace(id=1), db=db)
+            except integrations.HTTPException as exc:
+                return exc, ensure, db
+        return result, ensure, db
+
+    def test_existing_record_elsewhere_requires_confirmation(self):
+        records = [{"RecordId": "r7", "Name": "hk1", "Type": "A", "Value": "198.51.100.8"}]
+        raised, ensure, db = self._call(records)
+        self.assertEqual(raised.status_code, 409)
+        self.assertIn("已有 A 记录指向 198.51.100.8", raised.detail)
+        ensure.assert_not_called()
+
+        result, ensure, db = self._call(records, confirm_overwrite=True)
+        self.assertTrue(result["changed"])
+        ensure.assert_called_once_with("hk1.example.com", "203.0.113.20")
+        db.commit.assert_called_once()
+
+    def test_new_or_already_matching_record(self):
+        result, ensure, _db = self._call([])
+        self.assertTrue(result["changed"])
+        ensure.assert_called_once()
+
+        same = [{"RecordId": "r7", "Name": "hk1", "Type": "A", "Value": "203.0.113.20"}]
+        result, ensure, _db = self._call(same)
+        self.assertFalse(result["changed"])
+        ensure.assert_not_called()
+
+    def test_invalid_ip_and_unmanaged_domain_are_rejected(self):
+        raised, ensure, _db = self._call([], ip="not-an-ip")
+        self.assertEqual(raised.status_code, 400)
+        ensure.assert_not_called()
+
+        from app.schemas import DnsRecordPoint
+
+        with patch.object(integrations.dnsmgr, "split_fqdn", side_effect=integrations.dnsmgr.DnsmgrError("不属于 dnsmgr 已管理的任何域名")):
+            with self.assertRaises(integrations.HTTPException) as unmanaged:
+                integrations.point_dnsmgr_record(
+                    DnsRecordPoint(fqdn="hk1.other.com", ip="203.0.113.20"), user=SimpleNamespace(id=1), db=MagicMock()
+                )
+        self.assertEqual(unmanaged.exception.status_code, 400)
+
+
+class BoundInstanceIpTest(unittest.TestCase):
+    def _db(self, setting, credential=None):
+        db = MagicMock()
+        db.query.return_value.filter.return_value.first.side_effect = [setting, credential]
+        return db
+
+    def test_unbound_external_and_aws_instances(self):
+        self.assertEqual(
+            integrations.v2node_bound_instance_ip(7, user=SimpleNamespace(id=1), db=self._db(None)),
+            {"bound": False, "public_ip": None},
+        )
+        external = SimpleNamespace(region="hk", instance_name="ext", credential_id=None, external_host="198.51.100.30")
+        result = integrations.v2node_bound_instance_ip(7, user=SimpleNamespace(id=1), db=self._db(external))
+        self.assertEqual((result["public_ip"], result["source"]), ("198.51.100.30", "external"))
+
+        aws = SimpleNamespace(region="ap-northeast-1", instance_name="jp", credential_id=2, external_host=None)
+        with (
+            patch.object(integrations, "get_credential_keys", return_value=("ak", "sk")),
+            patch.object(integrations.ls, "get_instance", return_value={"public_ip": "52.68.167.130"}) as get_instance,
+        ):
+            result = integrations.v2node_bound_instance_ip(7, user=SimpleNamespace(id=1), db=self._db(aws, SimpleNamespace(id=2)))
+        get_instance.assert_called_once_with("ak", "sk", "ap-northeast-1", "jp")
+        self.assertEqual((result["public_ip"], result["source"], result["name"]), ("52.68.167.130", "aws", "jp"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,11 +1,11 @@
 import {
-  Alert, Button, Card, Col, Collapse, Form, Input, InputNumber, Modal, Popconfirm,
-  Row, Segmented, Select, Space, Spin, Switch, Table, Tabs, Tag, Typography, message,
+  Alert, Button, Card, Checkbox, Col, Collapse, Form, Input, InputNumber, Modal, Popconfirm,
+  Radio, Row, Segmented, Select, Space, Spin, Switch, Table, Tabs, Tag, Typography, message,
 } from 'antd'
 import PageHeader, { PageContainer } from '../components/PageHeader'
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import api, {
-  NodeFormCapabilityCatalog, NodeFormFieldDefinition, NodeFormMode, NodeFormSection,
+  DnsmgrDomain, DnsmgrRecord, NodeFormCapabilityCatalog, NodeFormFieldDefinition, NodeFormMode, NodeFormSection,
   SniEntry, V2Node, V2NodeBatchDeleteResult, V2NodeConfigHealth, getErrorMessage,
 } from '../api/client'
 import {
@@ -21,6 +21,11 @@ import { nodePresets } from '../utils/nodePresets'
 import { sniGuidance } from '../utils/sniGuidance'
 import { fillSni, filterSniOption, saveNodeWithSni, sniOptions } from '../utils/nodeSni'
 import { templateSniColumnText } from '../utils/nodeTemplates'
+import {
+  buildTargetHostname, matchingARecords, recordValueText, splitManagedHostname, subdomainError,
+} from '../utils/instanceDomain'
+
+type BoundInstanceIp = { bound: boolean; public_ip?: string | null; region?: string; name?: string; error?: string }
 
 type JsonField = (typeof NODE_JSON_FIELDS)[number]
 type NodeFormValues = Partial<Omit<V2Node, JsonField | 'group_id'>> & {
@@ -76,6 +81,17 @@ export default function NodesPage() {
   const [selectedSniId, setSelectedSniId] = useState<number>()
   const [manualSni, setManualSni] = useState(false)
   const [creationUnresolved, setCreationUnresolved] = useState(false)
+  const [dnsDomains, setDnsDomains] = useState<DnsmgrDomain[]>([])
+  const [dnsStatus, setDnsStatus] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle')
+  const [dnsError, setDnsError] = useState<string>()
+  const [dnsRecords, setDnsRecords] = useState<Record<number, DnsmgrRecord[] | 'loading' | { error: string }>>({})
+  const [hostDomainId, setHostDomainId] = useState<number>()
+  const [hostSubdomain, setHostSubdomain] = useState('')
+  const [dnsTarget, setDnsTarget] = useState<'instance' | 'manual' | 'none'>('none')
+  const [manualDnsIp, setManualDnsIp] = useState('')
+  const [boundIp, setBoundIp] = useState<BoundInstanceIp & { loading?: boolean }>({ bound: false })
+  const [confirmDnsOverwrite, setConfirmDnsOverwrite] = useState(false)
+  const hostPickerInitialized = useRef(false)
   const selectedProtocol = Form.useWatch('protocol', form)
   const selectedTls = Form.useWatch('tls', form)
   const selectedNetwork = Form.useWatch('network', form)
@@ -93,6 +109,49 @@ export default function NodesPage() {
   }) : null, [catalog, selectedProtocol, selectedTls, selectedNetwork, certMode, mode, selectedObfs, selectedListenIp])
   const protocolCapability = catalog && selectedProtocol ? catalog.protocols[selectedProtocol] : undefined
   const realitySni = Number(selectedTls) === 2 && Boolean(protocolCapability?.reality_sni_library)
+  // Real certificates (HTTP-01/DNS-01) need a hostname; nodes pick it from dnsmgr instead of typing it.
+  const needsDomainHost = mode === 'node' && Number(selectedTls) === 1 && ['http', 'dns'].includes(certMode)
+  const selectedHostDomain = dnsDomains.find((domain) => domain.id === hostDomainId)
+  const hostSubdomainProblem = subdomainError(hostSubdomain, selectedHostDomain?.name)
+  const pickedHostname = selectedHostDomain && !hostSubdomainProblem
+    ? buildTargetHostname(hostSubdomain, selectedHostDomain.name)
+    : undefined
+  const dnsTargetIp = dnsTarget === 'instance' ? boundIp.public_ip || undefined
+    : dnsTarget === 'manual' ? manualDnsIp.trim() || undefined : undefined
+  const hostRecords = selectedHostDomain ? dnsRecords[selectedHostDomain.id] : undefined
+  const conflictingHostRecords = pickedHostname && selectedHostDomain && Array.isArray(hostRecords)
+    ? matchingARecords(selectedHostDomain.name, hostRecords, pickedHostname)
+      .filter((record) => recordValueText(record).trim() !== dnsTargetIp)
+    : []
+  const currentHost = String(form.getFieldValue('host') || '')
+  const hostUnmanaged = needsDomainHost && dnsStatus === 'ready' && !hostDomainId && Boolean(currentHost) &&
+    !splitManagedHostname(currentHost, dnsDomains)
+
+  useEffect(() => {
+    if (!needsDomainHost || dnsStatus !== 'idle') return
+    setDnsStatus('loading')
+    void api.get<{ domains: DnsmgrDomain[] }>('/integrations/dnsmgr/domains')
+      .then((res) => { setDnsDomains(res.data.domains || []); setDnsStatus('ready') })
+      .catch((err) => { setDnsError(getErrorMessage(err)); setDnsStatus('error') })
+  }, [needsDomainHost, dnsStatus])
+
+  useEffect(() => {
+    if (!needsDomainHost || dnsStatus !== 'ready' || hostPickerInitialized.current) return
+    hostPickerInitialized.current = true
+    const split = splitManagedHostname(form.getFieldValue('host'), dnsDomains)
+    if (split) { setHostDomainId(split.domainId); setHostSubdomain(split.subdomain) }
+  }, [needsDomainHost, dnsStatus, dnsDomains, modalOpen])
+
+  useEffect(() => {
+    const domainId = selectedHostDomain?.id
+    if (!needsDomainHost || domainId === undefined || dnsRecords[domainId] !== undefined) return
+    setDnsRecords((current) => ({ ...current, [domainId]: 'loading' }))
+    void api.get<{ records: DnsmgrRecord[] }>(`/integrations/dnsmgr/domains/${domainId}/records`)
+      .then((res) => setDnsRecords((current) => ({ ...current, [domainId]: res.data.records || [] })))
+      .catch((err) => setDnsRecords((current) => ({ ...current, [domainId]: { error: getErrorMessage(err) } })))
+  }, [needsDomainHost, selectedHostDomain?.id, dnsRecords])
+
+  useEffect(() => { setConfirmDnsOverwrite(false) }, [pickedHostname, dnsTargetIp])
 
   const loadSni = async (node?: V2Node) => {
     setSniLoading(true)
@@ -157,8 +216,36 @@ export default function NodesPage() {
     if (tls === 1) form.setFieldValue('tls_settings', JSON.stringify({ cert_mode: 'self', allow_insecure: '1' }, null, 2))
   }
 
+  const resetDnsHostPicker = () => {
+    hostPickerInitialized.current = false
+    setHostDomainId(undefined); setHostSubdomain(''); setDnsTarget('none'); setManualDnsIp('')
+    setConfirmDnsOverwrite(false); setBoundIp({ bound: false })
+  }
+
+  const loadBoundInstanceIp = async (node: V2Node) => {
+    setBoundIp({ bound: false, loading: true })
+    try {
+      const res = await api.get<BoundInstanceIp>(`/integrations/xiaov2board/v2nodes/${node.id}/instance-ip`)
+      setBoundIp(res.data)
+      if (res.data.public_ip) setDnsTarget('instance')
+    } catch (err) {
+      setBoundIp({ bound: false, error: getErrorMessage(err) })
+    }
+  }
+
+  const pickHost = (domainId: number | undefined, subdomain: string) => {
+    setHostDomainId(domainId); setHostSubdomain(subdomain)
+    const domain = dnsDomains.find((item) => item.id === domainId)
+    if (!domain || subdomainError(subdomain, domain.name)) return
+    const hostname = buildTargetHostname(subdomain, domain.name)
+    form.setFieldValue('host', hostname)
+    // HTTP-01/DNS-01 certificates are issued for server_name, so keep it equal to the client host.
+    setJsonValue(capabilities?.fields.server_name, hostname)
+  }
+
   const openCreate = () => {
     if (!catalog) return message.warning('字段能力目录尚未加载，请稍后重试')
+    resetDnsHostPicker()
     setSelectedSniId(undefined); setManualSni(false); setCreationUnresolved(false)
     setEditing(null); setSelectedPresetKey(undefined); setMode('node'); setActiveSection('basic')
     form.resetFields()
@@ -171,6 +258,8 @@ export default function NodesPage() {
   }
 
   const openEdit = (node: V2Node) => {
+    resetDnsHostPicker()
+    void loadBoundInstanceIp(node)
     setSelectedSniId(undefined); setManualSni(false); setCreationUnresolved(false)
     setEditing(node); setSelectedPresetKey(undefined); setMode('node'); setActiveSection('basic')
     form.resetFields()
@@ -266,6 +355,27 @@ export default function NodesPage() {
         message.success(editing?.is_template ? '节点模板已更新' : '节点模板已保存')
         setModalOpen(false); await load(); return
       }
+      if (needsDomainHost) {
+        if (!pickedHostname) {
+          setActiveSection('security')
+          throw new Error(hostSubdomainProblem && selectedHostDomain ? hostSubdomainProblem : '真实证书节点请在「安全与证书」里从 dnsmgr 选择证书域名')
+        }
+        payload.host = pickedHostname
+        if (dnsTarget !== 'none') {
+          if (!dnsTargetIp) {
+            setActiveSection('security')
+            throw new Error(dnsTarget === 'instance' ? '该节点没有可用的绑定实例 IP，请改为手填 IP 或不改解析' : '请填写 A 记录要指向的 IP')
+          }
+          if (conflictingHostRecords.length && !confirmDnsOverwrite) {
+            setActiveSection('security')
+            throw new Error('该域名已有 A 记录指向其它地址，请勾选确认后再保存')
+          }
+          // Point DNS first: v2node starts HTTP-01/DNS-01 issuance as soon as it pulls the saved node.
+          await api.post('/integrations/dnsmgr/records/point', {
+            fqdn: pickedHostname, ip: dnsTargetIp, confirm_overwrite: confirmDnsOverwrite,
+          })
+        }
+      }
       const entry = mode === 'node' && realitySni && !manualSni ? sniEntries.find((item) => item.id === selectedSniId) : undefined
       if (mode === 'node' && realitySni && !manualSni && selectedSniId !== undefined && !entry) throw new Error('所选 SNI 已不在库中，请重新选择')
       await saveNodeWithSni(api, payload, editing?.id, entry, (node) => { setCreationUnresolved(node === null); if (node) setEditing(node) })
@@ -334,7 +444,7 @@ export default function NodesPage() {
   const basicSection = capabilities && <Row gutter={16}>
     <Col xs={24} md={8}><Form.Item name="group_id" label="用户组 ID" rules={[{ required: true, message: '至少填写一个用户组 ID' }]}><Select mode="tags" tokenSeparators={[',']} /></Form.Item></Col>
     <Col xs={24} md={8}><Form.Item name="name" label={mode === 'template' ? '模板名称' : '节点名称'} rules={[{ required: true }]}><Input placeholder={mode === 'template' ? '例如：HY2-真实证书-100M' : undefined} /></Form.Item></Col>
-    <Col xs={24} md={8}><Form.Item name="host" label="客户端 Host" rules={mode === 'node' ? [{ required: true }] : []}><Input disabled={mode === 'template'} placeholder={mode === 'template' ? '系统自动写入 0.0.0.0' : undefined} /></Form.Item></Col>
+    <Col xs={24} md={8}><Form.Item name="host" label="客户端 Host" rules={mode === 'node' ? [{ required: true }] : []} extra={needsDomainHost ? '真实证书节点的 Host 在「2. 安全与证书」里从 dnsmgr 选择' : undefined}><Input disabled={mode === 'template'} readOnly={needsDomainHost} placeholder={mode === 'template' ? '系统自动写入 0.0.0.0' : undefined} /></Form.Item></Col>
     <Col xs={12} md={6}><Form.Item name="port" label="客户端端口 port" extra={protocolCapability?.allows_port_range ? '可填单端口或起-止范围（端口跳跃）；范围不需要包含后端端口，靠 UDP NAT 转发到后端端口' : '当前协议只允许单端口'} rules={[{ required: true }, { validator: (_, value) => {
       try { normalizeClientPort(value, Boolean(protocolCapability?.allows_port_range)); return Promise.resolve() }
       catch (error) { return Promise.reject(error) }
@@ -362,7 +472,32 @@ export default function NodesPage() {
       if (value === 2) form.setFieldValue('tls_settings', JSON.stringify({ dest: current.dest, server_name: current.server_name }, null, 2))
     }} /></Form.Item></Col>
     {!realitySni && Object.entries(capabilities.fields).filter(([field, def]) => def.section === 'security' && def.json_field && !(mode === 'template' && field === 'server_name')).map(([field]) => <Col xs={24} md={8} key={field}>{structuredField(field)}</Col>)}
-  </Row>{Number(selectedTls) === 0 && <Alert type="info" showIcon message="此协议当前不使用 TLS 证书配置" />}{realityBlock}</Space>
+  </Row>{needsDomainHost && <Card size="small" title="证书域名（dnsmgr）">
+    {dnsStatus === 'error' && <Alert type="error" showIcon style={{ marginBottom: 12 }} message="dnsmgr 未配置或读取失败，无法选择证书域名" description={dnsError} />}
+    {hostUnmanaged && <Alert type="warning" showIcon style={{ marginBottom: 12 }} message={`当前 Host ${currentHost} 不在 dnsmgr 管理的主域名下`} description="请重新选择主域名和子域名；保存后客户端 Host 与 server_name 会改成新域名。" />}
+    <Form.Item label="证书域名 *" extra={pickedHostname ? `完整域名：${pickedHostname}（同时写入客户端 Host 与 server_name）` : '主域名从 dnsmgr 选择，子域名自定义'} validateStatus={hostSubdomain && hostSubdomainProblem ? 'error' : undefined} help={hostSubdomain && selectedHostDomain ? hostSubdomainProblem || undefined : undefined}>
+      <Space.Compact style={{ width: '100%' }}>
+        <Input style={{ width: '45%' }} placeholder="子域名，例如 hk1" value={hostSubdomain} onChange={(event) => pickHost(hostDomainId, event.target.value)} />
+        <Select style={{ width: '55%' }} showSearch optionFilterProp="label" loading={dnsStatus === 'loading'} placeholder="选择主域名" value={hostDomainId}
+          options={dnsDomains.map((domain) => ({ value: domain.id, label: `.${domain.name}` }))} onChange={(value) => pickHost(value, hostSubdomain)} />
+      </Space.Compact>
+    </Form.Item>
+    <Form.Item label="保存时 A 记录">
+      <Radio.Group value={dnsTarget} onChange={(event) => setDnsTarget(event.target.value)}>
+        <Space direction="vertical">
+          <Radio value="instance" disabled={!boundIp.public_ip}>
+            指向绑定实例 IP{boundIp.loading ? '（读取中…）' : boundIp.public_ip ? `：${boundIp.public_ip}（${boundIp.region}/${boundIp.name}）` : boundIp.error ? `（${boundIp.error}）` : '（该节点未绑定实例）'}
+          </Radio>
+          <Radio value="manual">手填 IP{dnsTarget === 'manual' && <Input size="small" style={{ width: 180, marginLeft: 8 }} placeholder="203.0.113.10" value={manualDnsIp} onChange={(event) => setManualDnsIp(event.target.value)} />}</Radio>
+          <Radio value="none">不改解析（域名已经正确解析时选择）</Radio>
+        </Space>
+      </Radio.Group>
+    </Form.Item>
+    {dnsTarget !== 'none' && conflictingHostRecords.length > 0 && <>
+      <Alert type="warning" showIcon style={{ marginBottom: 8 }} message={`该域名已有 A 记录指向 ${conflictingHostRecords.map(recordValueText).join('、')}，保存后将改指向 ${dnsTargetIp || '所选 IP'}`} />
+      <Checkbox checked={confirmDnsOverwrite} onChange={(event) => setConfirmDnsOverwrite(event.target.checked)}>确认把 {pickedHostname} 改指向 {dnsTargetIp}</Checkbox>
+    </>}
+  </Card>}{Number(selectedTls) === 0 && <Alert type="info" showIcon message="此协议当前不使用 TLS 证书配置" />}{realityBlock}</Space>
 
   const transportSection = capabilities && <Row gutter={16}>
     <Col xs={24} md={8}><Form.Item name="network" label="传输方式" rules={[{ required: true }]}><Select disabled={fieldState(capabilities, 'network') === 'fixed'} options={(capabilities.fields.network?.options || []).map((value) => ({ value, label: String(value) }))} /></Form.Item></Col>

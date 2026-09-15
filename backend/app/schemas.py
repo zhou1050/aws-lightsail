@@ -559,6 +559,12 @@ class Xiaov2boardConfigOut(BaseModel):
     updated_at: datetime | None = None
 
 
+class DnsRecordPoint(BaseModel):
+    fqdn: str = Field(min_length=3, max_length=253)
+    ip: str = Field(min_length=7, max_length=15)
+    confirm_overwrite: bool = False
+
+
 class DnsmgrConfigUpdate(BaseModel):
     enabled: bool = False
     base_url: str = Field(min_length=1, max_length=512)

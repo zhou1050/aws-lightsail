@@ -46,3 +46,18 @@ export function matchingARecords(domainName: string, records: DnsmgrRecord[], fq
 export function recordValueText(record: DnsmgrRecord) {
   return Array.isArray(record.Value) ? record.Value.join(', ') : String(record.Value || '')
 }
+
+// Split an existing hostname into the longest managed main domain and its subdomain part.
+export function splitManagedHostname(
+  host: string | null | undefined,
+  domains: Array<{ id: number; name: string }>,
+): { domainId: number; subdomain: string } | null {
+  const target = normalizeDomain(host)
+  if (!target) return null
+  const matches = domains
+    .map((domain) => ({ id: domain.id, name: normalizeDomain(domain.name) }))
+    .filter((domain) => domain.name && target.endsWith(`.${domain.name}`))
+    .sort((a, b) => b.name.length - a.name.length)
+  if (!matches.length) return null
+  return { domainId: matches[0].id, subdomain: target.slice(0, -(matches[0].name.length + 1)) }
+}
