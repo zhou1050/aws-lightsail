@@ -30,7 +30,7 @@ from app.schemas import (
 from app.security import decrypt_secret, encrypt_secret
 from app.services import lightsail as ls
 from app.services import instance_cache
-from app.services import dnsmgr, notifications, sni_library, xiaov2board
+from app.services import dnsmgr, node_endpoint, notifications, sni_library, xiaov2board
 from app.services.ip_monitor import probe_tcp
 from app.services.entry_points import add_log as add_entry_log
 from app.services.entry_points import probe_target
@@ -331,6 +331,7 @@ async def _sync_auto_deployed_node(
     region: str,
     instance_name: str,
     plan: _AutoDeployPlan,
+    endpoint_plan: node_endpoint.EndpointPlan | None = None,
 ) -> tuple[dict, dict | None]:
     """Point the reused/created node endpoint at the newly created instance."""
     raw = await asyncio.to_thread(
@@ -351,6 +352,11 @@ async def _sync_auto_deployed_node(
         return raw, dns_result
     if plan.profile.get("profile") == "nginx-cover":
         raise RuntimeError("Nginx 掩护档目标主机名丢失")
+    if endpoint_plan is not None:
+        result = await asyncio.to_thread(
+            node_endpoint.apply_ip_change, endpoint_plan, public_ip
+        )
+        return raw, result if endpoint_plan.mode == "dns" else None
     await asyncio.to_thread(
         xiaov2board.sync_node_ip,
         "v2node",
@@ -1225,6 +1231,13 @@ async def replace_instance(
                 profile=profile,
                 agent_config=agent_config,
             )
+            endpoint_plan = None
+            if not auto_deploy_plan.target_hostname:
+                # The reused node may still use a domain host (e.g. self-signed or
+                # REALITY behind a name); plan its A record move before creating anything.
+                endpoint_plan = await asyncio.to_thread(
+                    node_endpoint.plan_ip_change, "v2node", node_id, old_ip
+                )
         except HTTPException:
             raise
         except Exception as exc:  # noqa: BLE001
@@ -1263,6 +1276,7 @@ async def replace_instance(
                 region=target_region,
                 instance_name=body.new_instance_name,
                 plan=auto_deploy_plan,
+                endpoint_plan=endpoint_plan,
             )
             new_ip = str(new_raw.get("public_ip") or "").strip()
 
@@ -1309,6 +1323,10 @@ async def replace_instance(
                         )
                     elif auto_deploy_plan.profile.get("profile") == "nginx-cover":
                         raise RuntimeError("Nginx 掩护档目标主机名丢失")
+                    elif endpoint_plan is not None:
+                        await asyncio.to_thread(
+                            node_endpoint.rollback_ip_change, endpoint_plan, old_ip
+                        )
                     else:
                         await asyncio.to_thread(
                             xiaov2board.sync_node_ip,
@@ -1462,10 +1480,23 @@ async def change_ip(
     try:
         setting = get_setting(db, user.id, region, name, cred.id)
         has_panel_binding = bool(setting and setting.xiaov2board_node_id)
+        endpoint_plan: node_endpoint.EndpointPlan | None = None
         if has_panel_binding:
             current = await asyncio.to_thread(ls.get_instance, ak, sk, region, name)
             if not current.get("is_static_ip") or not current.get("static_ip_name"):
                 raise ls.LightsailError("绑定面板节点后换 IP 要求实例先使用静态 IP")
+            if not setting.xiaov2board_node_type:
+                raise ls.LightsailError("已绑定 Xiaov2board 节点 ID，但未选择节点类型")
+            # Decide panel-host vs DNS-record update before any AWS mutation.
+            try:
+                endpoint_plan = await asyncio.to_thread(
+                    node_endpoint.plan_ip_change,
+                    setting.xiaov2board_node_type,
+                    setting.xiaov2board_node_id,
+                    current.get("public_ip"),
+                )
+            except Exception as exc:  # noqa: BLE001
+                raise ls.LightsailError(f"未换 IP：{exc}") from exc
         result = await asyncio.to_thread(
             ls.change_static_ip,
             ak,
@@ -1479,6 +1510,7 @@ async def change_ip(
             new_sip = result.get("static_ip_name")
             old_ip = result.get("old_ip")
             new_ip = result.get("new_ip")
+            endpoint_changed = False
             try:
                 if not setting or not setting.xiaov2board_node_type or not new_ip:
                     raise RuntimeError("Xiaov2board 节点绑定不完整或 AWS 未返回新 IP")
@@ -1495,11 +1527,11 @@ async def change_ip(
                     )
                 if not check["reachable"]:
                     raise RuntimeError(f"新 IP 连通性验证失败: {check['message']}")
+                if endpoint_plan is None:
+                    raise RuntimeError("节点地址变更计划丢失")
+                endpoint_changed = True
                 await asyncio.to_thread(
-                    xiaov2board.sync_node_ip,
-                    setting.xiaov2board_node_type,
-                    setting.xiaov2board_node_id,
-                    new_ip,
+                    node_endpoint.apply_ip_change, endpoint_plan, new_ip
                 )
                 if old_sip:
                     await asyncio.to_thread(ls.release_static_ip, ak, sk, region, old_sip)
@@ -1514,17 +1546,14 @@ async def change_ip(
                         old_sip,
                         new_sip,
                     )
-                if old_ip and setting and setting.xiaov2board_node_type:
+                if endpoint_changed and old_ip and endpoint_plan is not None:
                     try:
                         await asyncio.to_thread(
-                            xiaov2board.sync_node_ip,
-                            setting.xiaov2board_node_type,
-                            setting.xiaov2board_node_id,
-                            old_ip,
+                            node_endpoint.rollback_ip_change, endpoint_plan, old_ip
                         )
                     except Exception:  # noqa: BLE001
-                        logger.exception("手动换 IP 后回滚 Xiaov2board 失败")
-                raise ls.LightsailError(f"面板同步失败，已尝试恢复旧 IP: {exc}") from exc
+                        logger.exception("手动换 IP 后回滚节点地址（面板或 DNS）失败")
+                raise ls.LightsailError(f"节点地址同步失败，已尝试恢复旧 IP: {exc}") from exc
         cache_fields = {
             "is_static_ip": True,
             "static_ip_name": result.get("static_ip_name"),

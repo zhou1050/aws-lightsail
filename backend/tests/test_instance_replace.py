@@ -125,6 +125,11 @@ class InstanceReplaceTest(unittest.IsolatedAsyncioTestCase):
                 return_value=("https://panel.example.com", "server-token"),
             ),
             patch.object(instances.xiaov2board, "sync_node_ip") as sync_node_ip,
+            patch.object(
+                instances.node_endpoint.xiaov2board,
+                "list_nodes",
+                return_value=[{"id": 4, "type": "v2node", "host": "198.51.100.4"}],
+            ),
             patch.object(instances.notifications, "send_notification") as notify,
             patch.object(instances.instance_cache, "drop"),
         ):
@@ -252,6 +257,11 @@ class InstanceReplaceTest(unittest.IsolatedAsyncioTestCase):
                 return_value=("https://panel.example.com", "server-token"),
             ),
             patch.object(instances.xiaov2board, "sync_node_ip") as sync_node_ip,
+            patch.object(
+                instances.node_endpoint.xiaov2board,
+                "list_nodes",
+                return_value=[{"id": 4, "type": "v2node", "host": "198.51.100.4"}],
+            ),
             patch.object(instances.instance_cache, "drop"),
         ):
             with self.assertRaises(HTTPException) as raised:
@@ -277,6 +287,53 @@ class InstanceReplaceTest(unittest.IsolatedAsyncioTestCase):
         )
         delete_aws.assert_not_called()
         db.rollback.assert_called_once()
+
+
+class ReplaceDomainHostTest(unittest.IsolatedAsyncioTestCase):
+    async def test_unsafe_domain_host_is_refused_before_creating_new_instance(self):
+        old_lock = MagicMock()
+        new_lock = MagicMock()
+        old_lock.acquire.return_value = True
+        new_lock.acquire.return_value = True
+        with (
+            patch.object(instances, "_reject_external_aws_operation"),
+            patch.object(instances, "_keys", return_value=("ak", "sk", SimpleNamespace(id=2, account_label="test"))),
+            patch.object(instances, "instance_operation_lock", side_effect=[old_lock, new_lock]),
+            patch.object(instances, "get_setting", side_effect=[_old_setting(), None]),
+            patch.object(instances, "_generate_instance_password", return_value="NewPass9:@abcdefghij"),
+            patch.object(instances, "encrypt_secret", return_value="new-encrypted-password"),
+            patch.object(instances.ls, "list_instances_in_region", return_value=[]),
+            patch.object(instances.ls, "get_instance", return_value=_old_raw()),
+            patch.object(instances.ls, "build_instance_user_data"),
+            patch.object(instances.ls, "create_instance") as create_aws,
+            patch.object(
+                instances.xiaov2board,
+                "get_auto_deploy_node_profile",
+                return_value={"profile": "xhttp-auto", "host": "hk1.example.com"},
+            ),
+            patch.object(
+                instances.xiaov2board,
+                "agent_install_config",
+                return_value=("https://panel.example.com", "server-token"),
+            ),
+            patch.object(
+                instances.node_endpoint.xiaov2board,
+                "list_nodes",
+                return_value=[{"id": 4, "type": "v2node", "host": "hk1.example.com"}],
+            ),
+            patch.object(instances.node_endpoint.dnsmgr, "is_configured", return_value=False),
+            patch.object(instances.xiaov2board, "sync_node_ip") as sync_node_ip,
+        ):
+            with self.assertRaises(HTTPException) as raised:
+                await instances.replace_instance(
+                    "ap-northeast-1", "old-node", _request(), credential_id=None, user=_user(), db=MagicMock()
+                )
+
+        self.assertEqual(raised.exception.status_code, 400)
+        self.assertIn("换机前置校验失败", raised.exception.detail)
+        self.assertIn("为避免把域名改成 IP", raised.exception.detail)
+        create_aws.assert_not_called()
+        sync_node_ip.assert_not_called()
 
 
 if __name__ == "__main__":

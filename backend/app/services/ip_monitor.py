@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.database import SessionLocal
 from app.models import AwsCredential, EntryPoint, InstanceSetting, OperationLog, User
-from app.services import dnsmgr, instance_cache, notifications
+from app.services import dnsmgr, instance_cache, node_endpoint, notifications
 from app.services import lightsail as ls
 from app.services import xiaov2board
 from app.services.entry_points import add_log as add_entry_log
@@ -171,6 +171,7 @@ def _rotate_with_rollback(
     dns_entry: EntryPoint | None = None,
     *,
     refused_is_reachable: bool = False,
+    endpoint_plan: node_endpoint.EndpointPlan | None = None,
 ) -> bool:
     if setting.credential_id is None:
         setting.monitor_status = "external_alert"
@@ -244,6 +245,14 @@ def _rotate_with_rollback(
                 "warn",
                 f"DNS 记录已更新为 {new_ip}，等待 TTL 生效并由下一轮探测确认",
             )
+        elif endpoint_plan is not None:
+            # Domain hosts move only their A record; IP hosts are rewritten on the panel.
+            node_endpoint.apply_ip_change(
+                endpoint_plan,
+                new_ip,
+                port=old_panel_port if endpoint_plan.mode == "panel" else None,
+            )
+            panel_updated = True
         elif setting.xiaov2board_node_id is not None:
             if not setting.xiaov2board_node_type:
                 raise RuntimeError("已绑定 Xiaov2board 节点 ID，但未选择节点类型")
@@ -262,7 +271,8 @@ def _rotate_with_rollback(
             release_warning = f"；旧静态 IP 待人工释放: {exc.message}"
 
         now = datetime.now(timezone.utc)
-        setting.monitor_status = "dns_propagating" if dns_managed else "healthy"
+        endpoint_dns = endpoint_plan is not None and endpoint_plan.mode == "dns"
+        setting.monitor_status = "dns_propagating" if dns_managed or endpoint_dns else "healthy"
         setting.monitor_failures = 0
         setting.monitor_last_change_at = now
         if old_panel_host and not dns_managed:
@@ -271,6 +281,11 @@ def _rotate_with_rollback(
             setting.monitor_message = (
                 f"自动换 IP 并更新 DNS 成功: {old_ip} -> {new_ip}；"
                 f"等待 TTL 生效，下一轮探测确认{release_warning}"
+            )
+        elif endpoint_dns:
+            setting.monitor_message = (
+                f"自动换 IP 成功: {old_ip} -> {new_ip}；已把 {endpoint_plan.host} 的 A 记录改到新 IP，"
+                f"面板地址保持域名，等待 TTL 生效{release_warning}"
             )
         else:
             setting.monitor_message = f"自动换 IP 成功: {old_ip} -> {new_ip}{release_warning}"
@@ -325,7 +340,16 @@ def _rotate_with_rollback(
                 old_sip,
                 new_sip,
             )
-        if panel_updated and setting.xiaov2board_node_id and setting.xiaov2board_node_type:
+        if panel_updated and endpoint_plan is not None:
+            try:
+                node_endpoint.rollback_ip_change(
+                    endpoint_plan,
+                    old_panel_host or old_ip,
+                    port=old_panel_port if endpoint_plan.mode == "panel" else None,
+                )
+            except Exception:  # noqa: BLE001
+                logger.exception("回滚节点地址（面板或 DNS）失败")
+        elif panel_updated and setting.xiaov2board_node_id and setting.xiaov2board_node_type:
             try:
                 xiaov2board.sync_node_ip(
                     setting.xiaov2board_node_type,
@@ -763,6 +787,30 @@ def _check_one_impl(
         setting.monitor_status = "cooldown"
         setting.monitor_message = f"24 小时自动换 IP 已达到 {max_per_day} 次上限"
         return
+    endpoint_plan = None
+    if not dns_managed:
+        # Plan before touching AWS: a domain host that dnsmgr cannot move safely must
+        # stop the rotation instead of being overwritten with a raw IP.
+        try:
+            endpoint_plan = node_endpoint.plan_ip_change(
+                setting.xiaov2board_node_type, setting.xiaov2board_node_id, public_ip
+            )
+        except Exception as exc:  # noqa: BLE001
+            setting.monitor_status = "needs_confirmation"
+            setting.monitor_message = f"TCP 连续失败但面板心跳在线，未自动换 IP：{exc}"
+            if previous_status != "needs_confirmation":
+                notifications.send_notification(
+                    "auto_change_ip_blocked",
+                    "自动换 IP 已暂停，需要人工处理",
+                    f"{setting.region}/{setting.instance_name}: {setting.monitor_message}",
+                    {
+                        "region": setting.region,
+                        "name": setting.instance_name,
+                        "node_type": setting.xiaov2board_node_type,
+                        "node_id": setting.xiaov2board_node_id,
+                    },
+                )
+            return
     _rotate_with_rollback(
         db,
         setting,
@@ -775,6 +823,7 @@ def _check_one_impl(
         active_entry.service_port if active_entry and not dns_managed else None,
         dns_entry=active_entry if dns_managed else None,
         refused_is_reachable=udp_node,
+        endpoint_plan=endpoint_plan,
     )
 
 

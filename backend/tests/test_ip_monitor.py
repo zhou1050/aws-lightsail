@@ -3,6 +3,9 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from app.services import ip_monitor
+from app.services.node_endpoint import EndpointPlan
+
+_PANEL_PLAN = EndpointPlan("v2node", 7, "198.51.100.8", "panel")
 from app.services.ip_monitor import probe_tcp
 
 
@@ -205,6 +208,7 @@ class DualSignalTest(unittest.TestCase):
         )
         sync.assert_not_called()
 
+    @patch("app.services.ip_monitor.node_endpoint.plan_ip_change", return_value=_PANEL_PLAN)
     @patch("app.services.ip_monitor._daily_change_count", return_value=0)
     @patch("app.services.ip_monitor._rotate_with_rollback")
     @patch(
@@ -215,7 +219,7 @@ class DualSignalTest(unittest.TestCase):
     @patch("app.services.ip_monitor.ls.get_instance")
     @patch("app.services.ip_monitor.get_credential_keys", return_value=("ak", "sk"))
     def test_online_panel_heartbeat_allows_rotation(
-        self, _keys, get_instance, _probe, _node, rotate, _count
+        self, _keys, get_instance, _probe, _node, rotate, _count, _plan
     ):
         get_instance.return_value = {
             "state": "running",
@@ -278,6 +282,7 @@ class DualSignalTest(unittest.TestCase):
         try_entry.assert_called_once()
         rotate.assert_not_called()
 
+    @patch("app.services.ip_monitor.node_endpoint.plan_ip_change", return_value=_PANEL_PLAN)
     @patch("app.services.ip_monitor._daily_change_count", return_value=0)
     @patch("app.services.ip_monitor._rotate_with_rollback")
     @patch("app.services.ip_monitor._try_entry_failover", return_value=False)
@@ -289,7 +294,7 @@ class DualSignalTest(unittest.TestCase):
     @patch("app.services.ip_monitor.ls.get_instance")
     @patch("app.services.ip_monitor.get_credential_keys", return_value=("ak", "sk"))
     def test_signal_mismatch_falls_back_to_aws_when_pool_has_no_healthy_backup(
-        self, _keys, get_instance, _probe, _node, try_entry, rotate, _count
+        self, _keys, get_instance, _probe, _node, try_entry, rotate, _count, _plan
     ):
         get_instance.return_value = {
             "state": "running",

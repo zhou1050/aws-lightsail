@@ -7,6 +7,9 @@ from fastapi import HTTPException
 from app.routers import instances
 from app.schemas import InstanceCreate, InstanceSettingsUpdate
 from app.services import ip_monitor
+from app.services.node_endpoint import EndpointPlan
+
+_PANEL_PLAN = EndpointPlan("v2node", 7, "198.51.100.8", "panel")
 
 
 def _setting() -> SimpleNamespace:
@@ -80,13 +83,14 @@ class UdpIpProbeMonitorTest(unittest.TestCase):
         self.assertEqual(setting.monitor_failures, 0)
         rotate.assert_not_called()
 
+    @patch("app.services.ip_monitor.node_endpoint.plan_ip_change", return_value=_PANEL_PLAN)
     @patch("app.services.ip_monitor._daily_change_count", return_value=0)
     @patch("app.services.ip_monitor._rotate_with_rollback")
     @patch("app.services.ip_monitor.probe_tcp")
     @patch("app.services.ip_monitor.ls.get_instance")
     @patch("app.services.ip_monitor.get_credential_keys", return_value=("ak", "sk"))
     def test_hysteria2_timeout_with_panel_online_rotates_with_udp_verification(
-        self, _keys, get_instance, probe, rotate, _daily_count
+        self, _keys, get_instance, probe, rotate, _daily_count, _plan
     ):
         get_instance.return_value = self.RUNNING
         probe.return_value = {"reachable": False, "message": "TCP 198.51.100.8:443 不可达: timed out"}
@@ -122,13 +126,14 @@ class UdpIpProbeMonitorTest(unittest.TestCase):
         rotate.assert_not_called()
         notify.assert_called_once()
 
+    @patch("app.services.ip_monitor.node_endpoint.plan_ip_change", return_value=_PANEL_PLAN)
     @patch("app.services.ip_monitor._daily_change_count", return_value=0)
     @patch("app.services.ip_monitor._rotate_with_rollback")
     @patch("app.services.ip_monitor.probe_tcp")
     @patch("app.services.ip_monitor.ls.get_instance")
     @patch("app.services.ip_monitor.get_credential_keys", return_value=("ak", "sk"))
     def test_tcp_protocol_keeps_strict_tcp_and_dual_signal_rotation(
-        self, _keys, get_instance, probe, rotate, _daily_count
+        self, _keys, get_instance, probe, rotate, _daily_count, _plan
     ):
         get_instance.return_value = self.RUNNING
         probe.return_value = {"reachable": False, "message": "TCP fail"}
