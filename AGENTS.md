@@ -257,6 +257,10 @@ Hysteria2/TUIC 的 `network` 只是保存接口兼容占位，面板 UI 不展�
   **没有任何节点返回复数的 `server_names`**（v2node 源码虽然两者都兼容，但当前面板数据用单数）。
   写入时必须用 `**tls_settings` 展开保留其余字段，否则会抹掉 REALITY 密钥等配置。
 
+- **当前只支持一个 Xiaov2board 面板，禁止在「面板联动」里把地址改成另一个面板。** 实例绑定与 SNI 绑定
+  只记节点 ID、不记面板，换面板后会指向新面板里恰好同 ID 的无关节点，自愈换 IP 会改错节点的 host。
+  用户已明确要求不要动生产面板；多面板支持未排期，要做须先出方案并获用户确认。
+
 - **一台实例只绑一个节点。** `InstanceSetting.xiaov2board_node_id` / `xiaov2board_node_type`
   是单值字段，这是确认过的真实用法，不要重构成一对多。
 
