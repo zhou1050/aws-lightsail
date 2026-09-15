@@ -1,4 +1,5 @@
 import { Alert, Button, Card, Col, Row, Space, Table, Tag, Typography, message, Statistic, Select } from 'antd'
+import PageHeader, { FilterBar, PageContainer } from '../components/PageHeader'
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import api, { CredentialItem, CredentialOut, TrafficSummary, getErrorMessage } from '../api/client'
@@ -58,24 +59,11 @@ export default function TrafficPage() {
   const autoStopCount = (data?.instances || []).filter((i) => i.over_limit && i.auto_stop_on_limit).length
 
   return (
-    <Space direction="vertical" size="large" style={{ width: '100%' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
-        <Typography.Title level={3} style={{ margin: 0 }}>
-          流量监控
-        </Typography.Title>
-        <Space wrap>
-          <Select
-            style={{ minWidth: 200 }}
-            value={filterCred}
-            onChange={setFilterCred}
-            options={[
-              { value: 'all', label: '全部凭证' },
-              ...creds.map((c) => ({
-                value: c.id,
-                label: `${c.account_label || '凭证'} #${c.id}`,
-              })),
-            ]}
-          />
+    <PageContainer>
+      <PageHeader
+        title="流量监控"
+        subtitle="按月统计 AWS Lightsail 出入流量，超限时告警或按实例设置自动关机。"
+        extra={<>
           <Button
             type="primary"
             loading={syncing}
@@ -97,8 +85,8 @@ export default function TrafficPage() {
           <Button onClick={() => void load()} loading={loading}>
             刷新
           </Button>
-        </Space>
-      </div>
+        </>}
+      />
 
       <Alert
         type="info"
@@ -114,6 +102,21 @@ export default function TrafficPage() {
           </>
         }
       />
+
+      <FilterBar>
+        <Select
+          style={{ minWidth: 200 }}
+          value={filterCred}
+          onChange={setFilterCred}
+          options={[
+            { value: 'all', label: '全部凭证' },
+            ...creds.map((c) => ({
+              value: c.id,
+              label: `${c.account_label || '凭证'} #${c.id}`,
+            })),
+          ]}
+        />
+      </FilterBar>
 
       <Row gutter={[16, 16]}>
         <Col xs={24} sm={8}>
@@ -210,6 +213,6 @@ export default function TrafficPage() {
           ]}
         />
       </Card>
-    </Space>
+    </PageContainer>
   )
 }

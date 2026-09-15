@@ -1,4 +1,5 @@
-import { Alert, Button, Form, Input, InputNumber, Modal, Popconfirm, Select, Space, Table, Tag, Typography, message } from 'antd'
+import { Alert, Button, Card, Form, Input, InputNumber, Modal, Popconfirm, Select, Space, Table, Tag, Typography, message } from 'antd'
+import PageHeader, { PageContainer } from '../components/PageHeader'
 import { useEffect, useState } from 'react'
 import dayjs from 'dayjs'
 import api, { DnsmgrDomain, DnsmgrRecord, EntryPoint, getErrorMessage } from '../api/client'
@@ -144,14 +145,13 @@ export default function EntriesPage() {
   }
 
   return (
-    <>
-      <Space style={{ width: '100%', justifyContent: 'space-between', marginBottom: 16 }}>
-        <div>
-          <Typography.Title level={2} style={{ margin: 0 }}>入口池</Typography.Title>
-          <Typography.Text type="secondary">入口可使用任意外部 IP 或域名；系统定时探活，封锁时优先切到健康备用入口。</Typography.Text>
-        </div>
-        <Button type="primary" onClick={() => void edit()}>添加入口</Button>
-      </Space>
+    <PageContainer>
+      <PageHeader
+        title="入口池"
+        subtitle="入口可使用任意外部 IP 或域名；系统定时探活，封锁时优先切到健康备用入口。"
+        extra={<Button type="primary" onClick={() => void edit()}>添加入口</Button>}
+      />
+      <Card>
       <Table<EntryPoint>
         rowKey="id"
         loading={loading}
@@ -196,6 +196,7 @@ export default function EntriesPage() {
           },
         ]}
       />
+      </Card>
       <Modal title={editing ? '编辑入口' : '添加入口'} open={open} confirmLoading={saving} onOk={() => void save()} onCancel={() => setOpen(false)} destroyOnClose>
         <Form form={form} layout="vertical" preserve={false}>
           <Form.Item name="name" label="名称" rules={[{ required: true }]}><Input placeholder="香港入口 1" /></Form.Item>
@@ -303,6 +304,6 @@ export default function EntriesPage() {
           <Form.Item name="note" label="备注"><Input.TextArea rows={2} /></Form.Item>
         </Form>
       </Modal>
-    </>
+    </PageContainer>
   )
 }

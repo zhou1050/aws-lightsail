@@ -1,8 +1,9 @@
-import { Alert, Button, Input, Modal, Space, Table, Typography, message } from 'antd'
+import { Alert, Button, Card, Input, Modal, Space, Table, Typography, message } from 'antd'
 import { useEffect, useState } from 'react'
 import dayjs from 'dayjs'
 import api, { ConsistencyIssue, ConsistencyIssueList, getErrorMessage } from '../api/client'
 import StatusDot from '../components/StatusDot'
+import PageHeader, { PageContainer } from '../components/PageHeader'
 import { consistencyStatusMeta } from '../utils/status'
 
 const issueTypeLabels: Record<string, string> = {
@@ -67,11 +68,12 @@ export default function ConsistencyPage() {
   }
 
   return (
-    <Space direction="vertical" size="large" style={{ width: '100%' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <Typography.Title level={2} style={{ margin: 0 }}>配置一致性</Typography.Title>
-        <Button onClick={() => void load()} loading={loading}>刷新结果</Button>
-      </div>
+    <PageContainer>
+      <PageHeader
+        title="配置一致性"
+        subtitle="比对面板 host、实例真实 IP、DNS 记录、面板心跳与本地绑定是否一致。"
+        extra={<Button onClick={() => void load()} loading={loading}>刷新结果</Button>}
+      />
       <Alert
         showIcon
         type="info"
@@ -87,6 +89,7 @@ export default function ConsistencyPage() {
           </Space>
         }
       />
+      <Card>
       <Table<ConsistencyIssue>
         rowKey="id"
         loading={loading}
@@ -140,6 +143,7 @@ export default function ConsistencyPage() {
           },
         ]}
       />
+      </Card>
       <Modal
         title="标记为符合预期"
         open={marking !== null}
@@ -164,6 +168,6 @@ export default function ConsistencyPage() {
           onChange={(event) => setNote(event.target.value)}
         />
       </Modal>
-    </Space>
+    </PageContainer>
   )
 }

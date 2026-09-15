@@ -14,6 +14,7 @@ import {
   Typography,
   message,
 } from 'antd'
+import PageHeader, { FilterBar, PageContainer } from '../components/PageHeader'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import api, { getErrorMessage, type SniBatchResult, type SniEntry, type V2Node } from '../api/client'
 import StatusDot from '../components/StatusDot'
@@ -291,8 +292,15 @@ export default function SniPage() {
   ]
 
   return (
-    <Space direction="vertical" size="large" style={{ width: '100%' }}>
-      <Typography.Title level={2} style={{ margin: 0 }}>SNI 库</Typography.Title>
+    <PageContainer>
+      <PageHeader
+        title="SNI 库"
+        subtitle="REALITY 伪装目标库：一个 SNI 只绑定一个节点，定期复检合格性。"
+        extra={<>
+          <Button onClick={() => setBindOpen(true)}>给节点更换 SNI</Button>
+          <Button type="primary" onClick={() => setAddOpen(true)}>添加域名</Button>
+        </>}
+      />
       <Alert
         type="info"
         showIcon
@@ -322,48 +330,40 @@ export default function SniPage() {
         showIcon
         message="程序不会生成候选域名，也不会自动判断大陆可达性；只有自动项全通过且人工标记为可访问时，才显示为合格可用。"
       />
-      <Card
-        title="用户维护的域名"
-        extra={
-          <Space>
-            <Button onClick={() => setBindOpen(true)}>给节点更换 SNI</Button>
-            <Button type="primary" onClick={() => setAddOpen(true)}>添加域名</Button>
-          </Space>
-        }
-      >
-        <Space style={{ marginBottom: 16 }} wrap>
-          <Select
-            value={qualificationFilter}
-            style={{ width: 190 }}
-            onChange={setQualificationFilter}
-            options={[
-              { value: 'all', label: '全部合格状态' },
-              { value: 'qualified', label: '合格' },
-              { value: 'cn_unverified', label: '大陆可达性未验证' },
-              { value: 'unqualified', label: '不合格' },
-              { value: 'pending', label: '待检测' },
-            ]}
-          />
-          <Select
-            value={bindingFilter}
-            style={{ width: 140 }}
-            onChange={setBindingFilter}
-            options={[
-              { value: 'all', label: '全部绑定状态' },
-              { value: 'bound', label: '已绑定' },
-              { value: 'unbound', label: '未绑定' },
-            ]}
-          />
-          <Input.Search
-            allowClear
-            placeholder="搜索域名"
-            style={{ width: 240 }}
-            onSearch={(value) => setKeywordFilter(value.trim())}
-            onChange={(event) => {
-              if (!event.target.value) setKeywordFilter('')
-            }}
-          />
-        </Space>
+      <FilterBar>
+        <Select
+          value={qualificationFilter}
+          style={{ width: 190 }}
+          onChange={setQualificationFilter}
+          options={[
+            { value: 'all', label: '全部合格状态' },
+            { value: 'qualified', label: '合格' },
+            { value: 'cn_unverified', label: '大陆可达性未验证' },
+            { value: 'unqualified', label: '不合格' },
+            { value: 'pending', label: '待检测' },
+          ]}
+        />
+        <Select
+          value={bindingFilter}
+          style={{ width: 140 }}
+          onChange={setBindingFilter}
+          options={[
+            { value: 'all', label: '全部绑定状态' },
+            { value: 'bound', label: '已绑定' },
+            { value: 'unbound', label: '未绑定' },
+          ]}
+        />
+        <Input.Search
+          allowClear
+          placeholder="搜索域名"
+          style={{ width: 240 }}
+          onSearch={(value) => setKeywordFilter(value.trim())}
+          onChange={(event) => {
+            if (!event.target.value) setKeywordFilter('')
+          }}
+        />
+      </FilterBar>
+      <Card title="用户维护的域名">
         <Table<SniEntry>
           rowKey="id"
           loading={loading}
@@ -455,6 +455,6 @@ export default function SniPage() {
           </Form.Item>
         </Form>
       </Modal>
-    </Space>
+    </PageContainer>
   )
 }

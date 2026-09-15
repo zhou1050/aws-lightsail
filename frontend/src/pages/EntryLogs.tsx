@@ -1,4 +1,5 @@
-import { Button, InputNumber, Select, Space, Table, Tag, Typography, message } from 'antd'
+import { Button, Card, InputNumber, Select, Space, Table, Tag, Typography, message } from 'antd'
+import PageHeader, { FilterBar, PageContainer } from '../components/PageHeader'
 import { useEffect, useState } from 'react'
 import dayjs from 'dayjs'
 import api, { EntryPoint, EntryProbeLog, getErrorMessage } from '../api/client'
@@ -41,21 +42,23 @@ export default function EntryLogsPage() {
   }
 
   return (
-    <>
-      <Typography.Title level={2}>探活日志</Typography.Title>
-      <Space style={{ marginBottom: 16 }}>
-        <Typography.Text>日志保留</Typography.Text>
-        <InputNumber min={1} max={8760} value={retentionHours} onChange={(value) => setRetentionHours(value || 72)} />
-        <Typography.Text>小时</Typography.Text>
-        <Button onClick={() => void saveRetention()}>保存保留期</Button>
-      </Space>
-      <br />
-      <Space wrap style={{ marginBottom: 16 }}>
+    <PageContainer>
+      <PageHeader
+        title="探活日志"
+        subtitle="入口池 DNS 解析、TCP 探活与入口切换记录。"
+        extra={<Space>
+          <Typography.Text>日志保留</Typography.Text>
+          <InputNumber min={1} max={8760} value={retentionHours} onChange={(value) => setRetentionHours(value || 72)} addonAfter="小时" style={{ width: 150 }} />
+          <Button onClick={() => void saveRetention()}>保存保留期</Button>
+        </Space>}
+      />
+      <FilterBar>
         <Select allowClear placeholder="全部入口" style={{ width: 200 }} value={entryId} onChange={setEntryId} options={entries.map((item) => ({ value: item.id, label: item.name }))} />
         <Select allowClear placeholder="全部事件" style={{ width: 180 }} value={event} onChange={setEvent} options={['dns_resolve', 'tcping', 'entry_added', 'entry_removed', 'all_unavailable', 'failover'].map((value) => ({ value, label: value }))} />
         <Select allowClear placeholder="全部级别" style={{ width: 140 }} value={level} onChange={setLevel} options={['info', 'warn', 'error'].map((value) => ({ value, label: value }))} />
         <Button type="primary" onClick={() => void load()}>查询</Button>
-      </Space>
+      </FilterBar>
+      <Card>
       <Table<EntryProbeLog>
         rowKey="id"
         loading={loading}
@@ -69,6 +72,7 @@ export default function EntryLogsPage() {
           { title: '摘要', dataIndex: 'summary' },
         ]}
       />
-    </>
+      </Card>
+    </PageContainer>
   )
 }

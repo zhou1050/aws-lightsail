@@ -13,6 +13,7 @@ import {
   message,
   Space,
 } from 'antd'
+import PageHeader, { FORM_MAX_WIDTH, PageContainer } from '../components/PageHeader'
 import { useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import api, {
@@ -385,10 +386,11 @@ export default function CreateInstancePage() {
   }
 
   return (
-    <Space direction="vertical" size="large" style={{ width: '100%', maxWidth: 720 }}>
-      <Typography.Title level={3} style={{ margin: 0 }}>
-        开通实例
-      </Typography.Title>
+    <PageContainer maxWidth={FORM_MAX_WIDTH}>
+      <PageHeader
+        title="开通实例"
+        subtitle="按顺序填写：服务器 → 登录与网络 → 节点联动 → 探测与自愈 → 开机脚本。"
+      />
       <Card>
         <Form
           form={form}
@@ -445,6 +447,7 @@ export default function CreateInstancePage() {
             }
           }}
         >
+          <Divider orientation="left" style={{ marginTop: 0 }}>1. 服务器</Divider>
           <Form.Item
             name="credential_id"
             label="使用的 AWS 凭证"
@@ -529,6 +532,7 @@ export default function CreateInstancePage() {
             />
           </Form.Item>
 
+          <Divider orientation="left">2. 登录与网络</Divider>
           <Form.Item
             name="password"
             label="自定义密码"
@@ -601,7 +605,7 @@ export default function CreateInstancePage() {
             <Switch disabled={Boolean(selectedPlatform?.toUpperCase().includes('WIN'))} />
           </Form.Item>
 
-          <Divider orientation="left">节点联动与自愈</Divider>
+          <Divider orientation="left">3. 节点联动</Divider>
           {user?.is_admin ? (
             <Form.Item
               name="node_binding"
@@ -851,6 +855,7 @@ export default function CreateInstancePage() {
               }
             />
           ) : null}
+          <Divider orientation="left">4. 探测与自愈</Divider>
           <Form.Item name="monitor_enabled" label="创建后开启 TCP 定时探测" valuePropName="checked">
             <Switch />
           </Form.Item>
@@ -885,6 +890,7 @@ export default function CreateInstancePage() {
             <Switch />
           </Form.Item>
 
+          <Divider orientation="left">5. 开机脚本</Divider>
           <Form.Item
             name="startup_script_mode"
             label="自定义开机脚本运行方式"
@@ -920,6 +926,6 @@ export default function CreateInstancePage() {
           </Button>
         </Form>
       </Card>
-    </Space>
+    </PageContainer>
   )
 }

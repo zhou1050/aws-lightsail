@@ -12,6 +12,7 @@ import {
   Timeline,
   Typography,
 } from 'antd'
+import PageHeader, { PageContainer } from '../components/PageHeader'
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import api, {
@@ -172,18 +173,17 @@ export default function DashboardPage() {
   }
 
   return (
-    <Space direction="vertical" size="large" style={{ width: '100%' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <Typography.Title level={3} style={{ margin: 0 }}>
-          总览
-        </Typography.Title>
-        <Button
+    <PageContainer>
+      <PageHeader
+        title="总览"
+        subtitle="实例、节点自愈、入口池、配置一致性与流量的整体状态。"
+        extra={<Button
           onClick={() => void load(true)}
           loading={loadingInstances || loadingTraffic || loadingEntries || loadingEvents || loadingConsistency}
         >
           刷新
-        </Button>
-      </div>
+        </Button>}
+      />
 
       {error && <Alert type="error" showIcon message={error} />}
 
@@ -358,7 +358,7 @@ export default function DashboardPage() {
         </Typography.Paragraph>
         <List
           dataSource={traffic?.by_region || []}
-          locale={{ emptyText: '暂无流量数据，可到「流量」页手动同步' }}
+          locale={{ emptyText: '暂无流量数据，可到「流量监控」页手动同步' }}
           renderItem={(item) => (
             <List.Item>
               <Space>
@@ -372,6 +372,6 @@ export default function DashboardPage() {
           )}
         />
       </Card>
-    </Space>
+    </PageContainer>
   )
 }

@@ -17,6 +17,7 @@ import {
   Statistic,
   message,
 } from 'antd'
+import PageHeader, { PageContainer } from '../components/PageHeader'
 import { useEffect, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import {
@@ -316,24 +317,18 @@ export default function InstanceDetailPage() {
   }
 
   return (
-    <Space direction="vertical" size="large" style={{ width: '100%' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-        <div>
-          <Typography.Title level={3} style={{ margin: 0 }}>
-            {inst.name}
-          </Typography.Title>
-          <Typography.Text type="secondary">
-            {inst.account_label ? `[${inst.account_label}] ` : ''}
-            {formatRegion(inst.region)} · <Tag>{inst.state}</Tag>
-          </Typography.Text>
-        </div>
-        <Space>
+    <PageContainer>
+      <PageHeader
+        title={inst.name}
+        tags={<Tag>{inst.state}</Tag>}
+        subtitle={`${inst.account_label ? `[${inst.account_label}] ` : ''}${formatRegion(inst.region)}`}
+        extra={<>
           <Button>
             <Link to="/instances">返回列表</Link>
           </Button>
           <Button onClick={() => void load()}>刷新</Button>
-        </Space>
-      </div>
+        </>}
+      />
 
       <Card title="实例与节点联动状态">
         <Row gutter={[16, 16]}>
@@ -529,7 +524,7 @@ export default function InstanceDetailPage() {
         </Col>
       </Row>
 
-      <Card title="当前入口" style={{ marginBottom: 16 }}>
+      <Card title="当前入口">
         <Alert
           type="info"
           showIcon
@@ -719,6 +714,6 @@ export default function InstanceDetailPage() {
           ]}
         />
       </Card>
-    </Space>
+    </PageContainer>
   )
 }

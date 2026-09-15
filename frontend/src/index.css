@@ -17,3 +17,9 @@ a {
 * {
   box-sizing: border-box;
 }
+
+/* Sticky sidebar menu scrolls on short screens; keep its scrollbar subtle on the dark theme. */
+.ant-layout-sider {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.2) transparent;
+}

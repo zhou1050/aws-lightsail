@@ -1,5 +1,6 @@
 import {
   Button,
+  Card,
   Form,
   Input,
   InputNumber,
@@ -12,6 +13,7 @@ import {
   Typography,
   message,
 } from 'antd'
+import PageHeader, { PageContainer } from '../components/PageHeader'
 import { useEffect, useState } from 'react'
 import api, { User, getErrorMessage } from '../api/client'
 
@@ -38,16 +40,14 @@ export default function UsersPage() {
   }, [])
 
   return (
-    <Space direction="vertical" size="large" style={{ width: '100%' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-        <Typography.Title level={3} style={{ margin: 0 }}>
-          用户管理
-        </Typography.Title>
-        <Button type="primary" onClick={() => setOpen(true)}>
-          新建用户
-        </Button>
-      </div>
+    <PageContainer>
+      <PageHeader
+        title="用户管理"
+        subtitle="管理登录本平台的账号；每个用户各自绑定 AWS 凭证与流量限额。"
+        extra={<Button type="primary" onClick={() => setOpen(true)}>新建用户</Button>}
+      />
 
+      <Card>
       <Table
         rowKey="id"
         loading={loading}
@@ -126,6 +126,7 @@ export default function UsersPage() {
           },
         ]}
       />
+      </Card>
 
       <Modal
         title="新建用户"
@@ -159,6 +160,6 @@ export default function UsersPage() {
           </Form.Item>
         </Form>
       </Modal>
-    </Space>
+    </PageContainer>
   )
 }

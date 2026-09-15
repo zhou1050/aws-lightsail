@@ -15,7 +15,13 @@ import {
   Select,
   Switch,
   Radio,
+  Dropdown,
+  Grid,
+  List,
 } from 'antd'
+import type { MenuProps } from 'antd'
+import { DownOutlined } from '@ant-design/icons'
+import PageHeader, { FilterBar, PageContainer } from '../components/PageHeader'
 import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import api, { CredentialItem, CredentialOut, Instance, getErrorMessage } from '../api/client'
@@ -58,6 +64,8 @@ export default function InstancesPage() {
   const [limitForm] = Form.useForm()
   const [replaceForm] = Form.useForm()
   const loadSequence = useRef(0)
+  const screens = Grid.useBreakpoint()
+  const isMobile = !screens.md
 
   const loadCreds = async () => {
     try {
@@ -195,6 +203,138 @@ export default function InstancesPage() {
     })
   }
 
+  const rowKey = (row: Instance) => `${row.credential_id}/${row.region}/${row.name}`
+  const detailPath = (row: Instance) =>
+    `/instances/${row.region}/${row.name}?credential_id=${row.credential_id || ''}`
+  const accountLabel = (row: Instance) =>
+    row.account_label || (row.credential_id ? `#${row.credential_id}` : '-')
+
+  const renderIp = (row: Instance) => (
+    <span>
+      {row.public_ip || '-'}
+      {row.is_static_ip ? <Tag style={{ marginLeft: 6 }}>静态</Tag> : null}
+    </span>
+  )
+
+  const renderTraffic = (row: Instance) => {
+    const traffic = row.traffic
+    return (
+      <span>
+        {traffic ? (
+          <span style={{ color: traffic.over_limit ? '#cf1322' : undefined }}>
+            {traffic.total_gb} GB{traffic.over_limit ? ' 超限' : ''}
+          </span>
+        ) : '-'}
+        <Tag color={row.auto_stop_on_limit ? 'orange' : undefined} style={{ marginLeft: 6 }}>
+          超限{row.auto_stop_on_limit ? '关机' : '仅告警'}
+        </Tag>
+      </span>
+    )
+  }
+
+  const renderLinkage = (row: Instance) => {
+    const meta = monitorStatusMeta[row.monitor_status || 'disabled'] || {
+      label: row.monitor_status || '未知',
+      color: 'default',
+    }
+    const node = panelNodes.find(
+      (item) => item.id === row.xiaov2board_node_id && item.type === row.xiaov2board_node_type,
+    )
+    const panelGb = Number(((node?.traffic_bytes || 0) / (1024 ** 3)).toFixed(2))
+    return (
+      <div>
+        <Space size={12} wrap>
+          <StatusDot color={meta.color} label={meta.label} />
+          {node ? (
+            <StatusDot
+              color={Number(node.available_status || 0) > 0 ? 'green' : 'red'}
+              label={`面板${Number(node.available_status || 0) > 0 ? '在线' : '离线'}`}
+            />
+          ) : row.xiaov2board_node_id ? (
+            <StatusDot color="orange" label="节点读取失败" />
+          ) : (
+            <StatusDot color="default" label="未绑节点" />
+          )}
+        </Space>
+        <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12 }}>
+          {row.monitor_enabled
+            ? `TCP ${row.monitor_port || 443}${row.auto_change_ip ? ' · 自动换 IP' : ''}`
+            : '尚未配置'}
+        </Typography.Text>
+        {node ? (
+          <Typography.Text
+            type={node.host && row.public_ip && node.host !== row.public_ip ? 'danger' : 'secondary'}
+            style={{ display: 'block', fontSize: 12 }}
+          >
+            {node.host === row.public_ip ? 'IP 一致' : `面板 ${node.host || '-'}`} · {panelGb} GB
+          </Typography.Text>
+        ) : null}
+      </div>
+    )
+  }
+
+  const renderActions = (row: Instance) => {
+    const busy = (action: string) => acting === `${rowKey(row)}:${action}`
+    const running = row.state === 'running'
+    const stopped = row.state === 'stopped'
+    const canReplace = row.xiaov2board_node_type === 'v2node' && Boolean(row.xiaov2board_node_id)
+    const moreItems: MenuProps['items'] = [
+      { key: 'change-ip', label: '换 IP' },
+      { key: 'replace', label: canReplace ? '换机' : '换机（需绑定 v2node）', disabled: !canReplace },
+      { key: 'limit', label: '限额与超限策略' },
+      { type: 'divider' },
+      { key: 'delete', label: '删除实例', danger: true },
+    ]
+    const onMore: MenuProps['onClick'] = ({ key }) => {
+      if (key === 'change-ip') {
+        Modal.confirm({
+          title: `确认给 ${row.name} 更换静态 IP？`,
+          content: '将分配新静态 IP，并释放旧静态 IP。',
+          okText: '确认换 IP',
+          cancelText: '取消',
+          onOk: () => runAction(row, 'change-ip'),
+        })
+      } else if (key === 'replace') {
+        setReplaceModal(row)
+        replaceForm.setFieldsValue({
+          new_instance_name: `${row.name.slice(0, 60)}-new`,
+          bundle_id: undefined,
+          target_region: undefined,
+          enable_network_tuning: true,
+        })
+      } else if (key === 'limit') {
+        setLimitModal(row)
+        limitForm.setFieldsValue({
+          monthly_limit_gb: row.monthly_limit_gb,
+          auto_stop_on_limit: !!row.auto_stop_on_limit,
+          note: row.note,
+        })
+      } else if (key === 'delete') {
+        setDeleteModal(row)
+        setDeletePanelAction(row.xiaov2board_node_id ? 'disable' : 'keep')
+      }
+    }
+    return (
+      <Space wrap size="small">
+        {stopped ? (
+          <Button size="small" type="primary" loading={busy('start')} onClick={() => void runAction(row, 'start')}>
+            开机
+          </Button>
+        ) : (
+          <Button size="small" disabled={!running} loading={busy('stop')} onClick={() => void runAction(row, 'stop')}>
+            关机
+          </Button>
+        )}
+        <Button size="small" onClick={() => navigate(detailPath(row))}>详情</Button>
+        <Dropdown menu={{ items: moreItems, onClick: onMore }} trigger={['click']}>
+          <Button size="small" loading={busy('change-ip') || busy('replace') || busy('delete')}>
+            更多 <DownOutlined />
+          </Button>
+        </Dropdown>
+      </Space>
+    )
+  }
+
   if (!user?.has_credentials) {
     return (
       <Alert
@@ -207,241 +347,101 @@ export default function InstancesPage() {
   }
 
   return (
-    <Space direction="vertical" size="large" style={{ width: '100%' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
-        <Typography.Title level={3} style={{ margin: 0 }}>
-          实例列表
-        </Typography.Title>
-        <Space wrap>
-          <Select
-            style={{ minWidth: 200 }}
-            value={filterCred}
-            onChange={setFilterCred}
-            options={[
-              { value: 'all', label: '全部凭证' },
-              ...creds.map((c) => ({
-                value: c.id,
-                label: `${c.account_label || '凭证'} #${c.id}${c.is_default ? ' (默认)' : ''}`,
-              })),
-            ]}
-          />
+    <PageContainer>
+      <PageHeader
+        title="实例列表"
+        subtitle="所有 AWS 账号下的 Lightsail 实例，以及节点绑定与自愈状态。"
+        extra={<>
           <Button type="primary" onClick={() => navigate('/create')}>
             开通实例
           </Button>
           <Button onClick={() => void load(true)} loading={loading}>
             刷新
           </Button>
-        </Space>
-      </div>
-
-      <Card>
-        <Table
-          rowKey={(r) => `${r.credential_id}/${r.region}/${r.name}`}
-          loading={loading}
-          dataSource={data}
-          scroll={{ x: 1200 }}
-          columns={[
-            {
-              title: '名称',
-              dataIndex: 'name',
-              render: (name: string, row) => (
-                <Link to={`/instances/${row.region}/${name}?credential_id=${row.credential_id || ''}`}>
-                  {name}
-                </Link>
-              ),
-            },
-            {
-              title: 'AWS 账号',
-              width: 140,
-              render: (_, row) => row.account_label || (row.credential_id ? `#${row.credential_id}` : '-'),
-            },
-            {
-              title: '地区',
-              dataIndex: 'region',
-              width: 220,
-              render: (region: string) => formatRegion(region),
-            },
-            {
-              title: '状态',
-              dataIndex: 'state',
-              width: 110,
-              render: (s: string) => <Tag color={stateColor[s] || 'default'}>{s}</Tag>,
-            },
-            {
-              title: '公网 IP',
-              dataIndex: 'public_ip',
-              width: 150,
-              render: (ip: string, row) => (
-                <span>
-                  {ip || '-'}
-                  {row.is_static_ip ? <Tag style={{ marginLeft: 6 }}>静态</Tag> : null}
-                </span>
-              ),
-            },
-            {
-              title: '当月流量',
-              width: 130,
-              render: (_, row) => {
-                const t = row.traffic
-                if (!t) return '-'
-                return (
-                  <span style={{ color: t.over_limit ? '#cf1322' : undefined }}>
-                    {t.total_gb} GB
-                    {t.over_limit ? ' 超限' : ''}
-                  </span>
-                )
-              },
-            },
-            {
-              title: '超限关机',
-              width: 90,
-              render: (_, row) =>
-                row.auto_stop_on_limit ? <Tag color="orange">开</Tag> : <Tag>关</Tag>,
-            },
-            {
-              title: '实例 / 节点联动',
-              width: 230,
-              render: (_, row) => {
-                const meta = monitorStatusMeta[row.monitor_status || 'disabled'] || {
-                  label: row.monitor_status || '未知',
-                  color: 'default',
-                }
-                const node = panelNodes.find(
-                  (item) =>
-                    item.id === row.xiaov2board_node_id && item.type === row.xiaov2board_node_type,
-                )
-                const panelGb = Number(((node?.traffic_bytes || 0) / (1024 ** 3)).toFixed(2))
-                return (
-                  <div>
-                    <Space size={12} wrap>
-                      <StatusDot color={meta.color} label={meta.label} />
-                      {node ? (
-                        <StatusDot
-                          color={Number(node.available_status || 0) > 0 ? 'green' : 'red'}
-                          label={`面板${Number(node.available_status || 0) > 0 ? '在线' : '离线'}`}
-                        />
-                      ) : row.xiaov2board_node_id ? (
-                        <StatusDot color="orange" label="节点读取失败" />
-                      ) : (
-                        <StatusDot color="default" label="未绑节点" />
-                      )}
-                    </Space>
-                    <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12 }}>
-                      {row.monitor_enabled
-                        ? `TCP ${row.monitor_port || 443}${row.auto_change_ip ? ' · 自动换 IP' : ''}`
-                        : '尚未配置'}
-                    </Typography.Text>
-                    {node ? (
-                      <Typography.Text
-                        type={node.host && row.public_ip && node.host !== row.public_ip ? 'danger' : 'secondary'}
-                        style={{ display: 'block', fontSize: 12 }}
-                      >
-                        {node.host === row.public_ip ? 'IP 一致' : `面板 ${node.host || '-'}`} · {panelGb} GB
-                      </Typography.Text>
-                    ) : null}
-                  </div>
-                )
-              },
-            },
-            {
-              title: '操作',
-              width: 430,
-              fixed: 'right',
-              render: (_, row) => {
-                const busy = (action: string) =>
-                  acting === `${row.credential_id}/${row.region}/${row.name}:${action}`
-                return (
-                  <Space wrap size="small">
-                    <Button
-                      size="small"
-                      disabled={row.state === 'running'}
-                      loading={busy('start')}
-                      onClick={() => void runAction(row, 'start')}
-                    >
-                      开机
-                    </Button>
-                    <Button
-                      size="small"
-                      disabled={row.state === 'stopped'}
-                      loading={busy('stop')}
-                      onClick={() => void runAction(row, 'stop')}
-                    >
-                      关机
-                    </Button>
-                    <Popconfirm
-                      title="确认一键更换静态 IP？"
-                      description="将分配新静态 IP，并释放旧静态 IP。"
-                      onConfirm={() => void runAction(row, 'change-ip')}
-                    >
-                      <Button size="small" loading={busy('change-ip')}>
-                        换 IP
-                      </Button>
-                    </Popconfirm>
-                    <Button
-                      size="small"
-                      loading={busy('replace')}
-                      disabled={
-                        row.xiaov2board_node_type !== 'v2node' || !row.xiaov2board_node_id
-                      }
-                      title={
-                        row.xiaov2board_node_type === 'v2node' && row.xiaov2board_node_id
-                          ? undefined
-                          : '只有已绑定 v2node 的实例可以换机'
-                      }
-                      onClick={() => {
-                        setReplaceModal(row)
-                        replaceForm.setFieldsValue({
-                          new_instance_name: `${row.name.slice(0, 60)}-new`,
-                          bundle_id: undefined,
-                          target_region: undefined,
-                          enable_network_tuning: true,
-                        })
-                      }}
-                    >
-                      换机
-                    </Button>
-                    <Button
-                      size="small"
-                      onClick={() => {
-                        setLimitModal(row)
-                        limitForm.setFieldsValue({
-                          monthly_limit_gb: row.monthly_limit_gb,
-                          auto_stop_on_limit: !!row.auto_stop_on_limit,
-                          note: row.note,
-                        })
-                      }}
-                    >
-                      限额
-                    </Button>
-                    <Button
-                      size="small"
-                      type="link"
-                      onClick={() =>
-                        navigate(
-                          `/instances/${row.region}/${row.name}?credential_id=${row.credential_id || ''}`,
-                        )
-                      }
-                    >
-                      监控设置
-                    </Button>
-                    <Button
-                      size="small"
-                      danger
-                      loading={busy('delete')}
-                      onClick={() => {
-                        setDeleteModal(row)
-                        setDeletePanelAction(row.xiaov2board_node_id ? 'disable' : 'keep')
-                      }}
-                    >
-                      删除
-                    </Button>
-                  </Space>
-                )
-              },
-            },
+        </>}
+      />
+      <FilterBar>
+        <Select
+          style={{ minWidth: 200 }}
+          value={filterCred}
+          onChange={setFilterCred}
+          options={[
+            { value: 'all', label: '全部凭证' },
+            ...creds.map((c) => ({
+              value: c.id,
+              label: `${c.account_label || '凭证'} #${c.id}${c.is_default ? ' (默认)' : ''}`,
+            })),
           ]}
         />
-      </Card>
+      </FilterBar>
+
+      {isMobile ? (
+        <List
+          loading={loading}
+          dataSource={data}
+          rowKey={rowKey}
+          locale={{ emptyText: '暂无实例' }}
+          renderItem={(row) => (
+            <Card size="small" style={{ marginBottom: 12 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                <Link to={detailPath(row)} style={{ fontSize: 16, fontWeight: 600 }}>{row.name}</Link>
+                <Tag color={stateColor[row.state] || 'default'} style={{ marginInlineEnd: 0 }}>{row.state}</Tag>
+              </div>
+              <Typography.Text type="secondary" style={{ display: 'block', margin: '4px 0 8px' }}>
+                {formatRegion(row.region)} · {accountLabel(row)}
+              </Typography.Text>
+              <Space direction="vertical" size={4} style={{ width: '100%' }}>
+                <div>公网 IP：{renderIp(row)}</div>
+                <div>当月流量：{renderTraffic(row)}</div>
+                {renderLinkage(row)}
+              </Space>
+              <div style={{ borderTop: '1px solid #f0f0f0', marginTop: 12, paddingTop: 12 }}>
+                {renderActions(row)}
+              </div>
+            </Card>
+          )}
+        />
+      ) : (
+        <Card>
+          <Table
+            rowKey={rowKey}
+            loading={loading}
+            dataSource={data}
+            scroll={{ x: 'max-content' }}
+            columns={[
+              {
+                title: '名称',
+                dataIndex: 'name',
+                width: 170,
+                render: (name: string, row) => (
+                  <div>
+                    <Link to={detailPath(row)}>{name}</Link>
+                    <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12 }}>
+                      {accountLabel(row)}
+                    </Typography.Text>
+                  </div>
+                ),
+              },
+              {
+                title: '地区',
+                dataIndex: 'region',
+                width: 160,
+                render: (region: string) => formatRegion(region),
+              },
+              {
+                title: '状态',
+                dataIndex: 'state',
+                width: 100,
+                render: (state: string) => <Tag color={stateColor[state] || 'default'}>{state}</Tag>,
+              },
+              { title: '公网 IP', width: 170, render: (_, row) => renderIp(row) },
+              { title: '当月流量', width: 140, render: (_, row) => renderTraffic(row) },
+              { title: '实例 / 节点联动', width: 210, render: (_, row) => renderLinkage(row) },
+              { title: '操作', width: 190, render: (_, row) => renderActions(row) },
+            ]}
+          />
+        </Card>
+      )}
 
       <Modal
         title={limitModal ? `限额与超限策略 - ${limitModal.name}` : '设置'}
@@ -589,6 +589,6 @@ export default function InstancesPage() {
           <Typography.Text type="secondary">此实例未绑定面板节点。</Typography.Text>
         )}
       </Modal>
-    </Space>
+    </PageContainer>
   )
 }

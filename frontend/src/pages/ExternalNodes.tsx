@@ -15,6 +15,7 @@ import {
   Typography,
   message,
 } from 'antd'
+import PageHeader, { PageContainer } from '../components/PageHeader'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import api, {
   type EntryPoint,
@@ -211,17 +212,18 @@ export default function ExternalNodesPage() {
   ]
 
   return (
-    <Space direction="vertical" size="large" style={{ width: '100%' }}>
-      <Typography.Title level={2} style={{ margin: 0 }}>外部节点</Typography.Title>
+    <PageContainer>
+      <PageHeader
+        title="外部节点"
+        subtitle="非 AWS 或不由本平台开通的节点，纳入探测、告警与入口池切换。"
+        extra={<Button type="primary" onClick={openCreate}>添加外部节点</Button>}
+      />
       <Alert
         type="info"
         showIcon
         message="外部节点只做监控、告警和入口池切换，不支持换 IP、换机、开关机或 AWS 流量统计。"
       />
-      <Card
-        title="只监控节点"
-        extra={<Button type="primary" onClick={openCreate}>添加外部节点</Button>}
-      >
+      <Card title="只监控节点">
         <Table rowKey="id" dataSource={rows} columns={columns} loading={loading} scroll={{ x: 1250 }} />
       </Card>
 
@@ -292,6 +294,6 @@ export default function ExternalNodesPage() {
           <Form.Item name="note" label="备注"><Input /></Form.Item>
         </Form>
       </Modal>
-    </Space>
+    </PageContainer>
   )
 }

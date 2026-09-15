@@ -13,6 +13,7 @@ import {
   Typography,
   message,
 } from 'antd'
+import PageHeader, { FORM_MAX_WIDTH, PageContainer } from '../components/PageHeader'
 import { useEffect, useState } from 'react'
 import api, { CredentialItem, CredentialOut, getErrorMessage } from '../api/client'
 import { useAuth } from '../auth/AuthContext'
@@ -72,10 +73,8 @@ export default function CredentialsPage() {
   }
 
   return (
-    <Space direction="vertical" size="large" style={{ width: '100%' }}>
-      <Typography.Title level={3} style={{ margin: 0 }}>
-        AWS 凭证
-      </Typography.Title>
+    <PageContainer>
+      <PageHeader title="AWS 凭证" subtitle="绑定多组 AWS Access Key，开通实例时选择使用哪一组。" />
 
       <Alert
         type="info"
@@ -223,7 +222,7 @@ export default function CredentialsPage() {
         />
       </Card>
 
-      <Card title="添加一组 AWS 凭证" style={{ maxWidth: 720 }}>
+      <Card title="添加一组 AWS 凭证" style={{ maxWidth: FORM_MAX_WIDTH }}>
         <Form
           form={form}
           layout="vertical"
@@ -276,6 +275,6 @@ export default function CredentialsPage() {
           </Button>
         </Form>
       </Card>
-    </Space>
+    </PageContainer>
   )
 }

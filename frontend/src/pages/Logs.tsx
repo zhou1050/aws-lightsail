@@ -1,4 +1,5 @@
-import { Button, DatePicker, Input, Pagination, Select, Space, Table, Tag, Typography, message } from 'antd'
+import { Button, Card, DatePicker, Input, Pagination, Select, Space, Table, Tag, Typography, message } from 'antd'
+import PageHeader, { FilterBar, PageContainer } from '../components/PageHeader'
 import { useEffect, useState } from 'react'
 import dayjs, { type Dayjs } from 'dayjs'
 import api, { OperationLog, OperationLogList, getErrorMessage } from '../api/client'
@@ -53,9 +54,9 @@ export default function LogsPage() {
   }, [])
 
   return (
-    <Space direction="vertical" size="large" style={{ width: '100%' }}>
-      <Typography.Title level={2} style={{ marginBottom: 0 }}>操作日志</Typography.Title>
-      <Space wrap>
+    <PageContainer>
+      <PageHeader title="操作日志" subtitle="开通、换 IP、绑定、自愈与面板操作的完整记录。" />
+      <FilterBar>
         <Select
           allowClear
           showSearch
@@ -91,7 +92,8 @@ export default function LogsPage() {
           onSearch={() => void load(0, limit)}
         />
         <Button type="primary" onClick={() => void load(0, limit)}>查询</Button>
-      </Space>
+      </FilterBar>
+      <Card>
       <Table<OperationLog>
         rowKey="id"
         loading={loading}
@@ -139,7 +141,9 @@ export default function LogsPage() {
         showSizeChanger
         showTotal={(count) => `共 ${count} 条`}
         onChange={(page, pageSize) => void load((page - 1) * pageSize, pageSize)}
+        style={{ marginTop: 16, textAlign: 'right' }}
       />
-    </Space>
+      </Card>
+    </PageContainer>
   )
 }

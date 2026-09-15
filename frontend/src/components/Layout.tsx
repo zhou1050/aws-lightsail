@@ -13,10 +13,13 @@ import {
   SafetyCertificateOutlined,
   LinkOutlined,
   AuditOutlined,
+  HistoryOutlined,
+  MenuOutlined,
 } from '@ant-design/icons'
-import { Layout, Menu, Typography, theme } from 'antd'
+import { Button, Drawer, Grid, Layout, Menu, Typography, theme } from 'antd'
 import type { MenuProps } from 'antd'
 import type { MenuItemGroupType } from 'antd/es/menu/interface'
+import { useState, type ReactNode } from 'react'
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../auth/AuthContext'
 
@@ -27,59 +30,92 @@ export default function AppLayout() {
   const location = useLocation()
   const navigate = useNavigate()
   const { token: themeToken } = theme.useToken()
+  const screens = Grid.useBreakpoint()
+  const isMobile = !screens.md
+  const [drawerOpen, setDrawerOpen] = useState(false)
 
   const selected = '/' + (location.pathname.split('/')[1] || '')
 
-  const instanceGroup: MenuItemGroupType = {
-    type: 'group',
-    label: '实例管理',
-    children: [
-      { key: '/instances', icon: <CloudServerOutlined />, label: <Link to="/instances">实例列表</Link> },
-      { key: '/create', icon: <PlusOutlined />, label: <Link to="/create">开通实例</Link> },
-      { key: '/traffic', icon: <LineChartOutlined />, label: <Link to="/traffic">流量</Link> },
-      { key: '/credentials', icon: <KeyOutlined />, label: <Link to="/credentials">AWS 凭证</Link> },
-    ],
-  }
-  const entryGroup: MenuItemGroupType = {
-    type: 'group',
-    label: '入口与探活',
-    children: [
-      { key: '/entries', icon: <GlobalOutlined />, label: <Link to="/entries">入口池</Link> },
-      { key: '/logs', icon: <FileSearchOutlined />, label: <Link to="/logs">操作日志</Link> },
-      { key: '/entry-logs', icon: <FileSearchOutlined />, label: <Link to="/entry-logs">探活日志</Link> },
-      { key: '/consistency', icon: <AuditOutlined />, label: <Link to="/consistency">配置一致性</Link> },
-      ...(user?.is_admin
-        ? [
-            { key: '/external', icon: <LinkOutlined />, label: <Link to="/external">外部节点</Link> },
-            { key: '/sni', icon: <SafetyCertificateOutlined />, label: <Link to="/sni">SNI 库</Link> },
-          ]
-        : []),
-    ],
-  }
-  const adminGroup: MenuItemGroupType = {
-    type: 'group',
-    label: '系统管理',
-    children: [
-      { key: '/nodes', icon: <DeploymentUnitOutlined />, label: <Link to="/nodes">节点管理</Link> },
-      { key: '/integrations', icon: <ApiOutlined />, label: <Link to="/integrations">面板联动</Link> },
-      { key: '/users', icon: <TeamOutlined />, label: <Link to="/users">用户管理</Link> },
-    ],
-  }
+  const admin = Boolean(user?.is_admin)
+  const link = (path: string, icon: ReactNode, label: string) => ({
+    key: path,
+    icon,
+    label: <Link to={path}>{label}</Link>,
+  })
+  const group = (label: string, children: NonNullable<MenuItemGroupType['children']>): MenuItemGroupType[] => (
+    children.length ? [{ type: 'group', label, children }] : []
+  )
+
+  // Grouped by business object; visibility per item matches the route guards in App.tsx.
   const items: MenuProps['items'] = [
-    { key: '/', icon: <DashboardOutlined />, label: <Link to="/">总览</Link> },
-    instanceGroup,
-    entryGroup,
-    ...(user?.is_admin ? [adminGroup] : []),
+    link('/', <DashboardOutlined />, '总览'),
+    ...group('服务器', [
+      link('/instances', <CloudServerOutlined />, '实例列表'),
+      link('/create', <PlusOutlined />, '开通实例'),
+      link('/traffic', <LineChartOutlined />, '流量监控'),
+    ]),
+    ...group('节点与伪装', admin ? [
+      link('/nodes', <DeploymentUnitOutlined />, '节点管理'),
+      link('/external', <LinkOutlined />, '外部节点'),
+      link('/sni', <SafetyCertificateOutlined />, 'SNI 库'),
+    ] : []),
+    ...group('入口与自愈', [
+      link('/entries', <GlobalOutlined />, '入口池'),
+      link('/consistency', <AuditOutlined />, '配置一致性'),
+    ]),
+    ...group('日志', [
+      link('/logs', <FileSearchOutlined />, '操作日志'),
+      link('/entry-logs', <HistoryOutlined />, '探活日志'),
+    ]),
+    ...group('设置', [
+      link('/credentials', <KeyOutlined />, 'AWS 凭证'),
+      ...(admin ? [
+        link('/integrations', <ApiOutlined />, '面板与集成'),
+        link('/users', <TeamOutlined />, '用户管理'),
+      ] : []),
+    ]),
   ]
+
+  const menu = (
+    <Menu
+      theme="dark"
+      mode="inline"
+      selectedKeys={[selected === '/' ? '/' : selected]}
+      items={items}
+      onClick={() => setDrawerOpen(false)}
+    />
+  )
+  const brand = (
+    <div style={{ color: '#fff', padding: '16px', fontWeight: 700, fontSize: 16 }}>
+      Lightsail
+    </div>
+  )
 
   return (
     <Layout style={{ minHeight: '100vh' }}>
-      <Sider breakpoint="lg" collapsedWidth={64} theme="dark">
-        <div style={{ color: '#fff', padding: '16px', fontWeight: 700, fontSize: 16 }}>
-          Lightsail
-        </div>
-        <Menu theme="dark" mode="inline" selectedKeys={[selected === '/' ? '/' : selected]} items={items} />
-      </Sider>
+      {isMobile ? (
+        <Drawer
+          placement="left"
+          open={drawerOpen}
+          onClose={() => setDrawerOpen(false)}
+          width={240}
+          closable={false}
+          styles={{ body: { padding: 0, background: '#001529' } }}
+        >
+          {brand}
+          {menu}
+        </Drawer>
+      ) : (
+        <Sider
+          breakpoint="lg"
+          collapsedWidth={64}
+          theme="dark"
+          style={{ position: 'sticky', top: 0, height: '100vh', overflow: 'auto' }}
+        >
+          {brand}
+          {menu}
+        </Sider>
+      )}
       <Layout>
         <Header
           style={{
@@ -87,15 +123,25 @@ export default function AppLayout() {
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'center',
-            padding: '0 24px',
+            gap: 12,
+            padding: isMobile ? '0 12px' : '0 24px',
             borderBottom: `1px solid ${themeToken.colorBorderSecondary}`,
+            position: isMobile ? 'sticky' : undefined,
+            top: 0,
+            zIndex: 10,
           }}
         >
-          <Typography.Text type="secondary">AWS Lightsail 管理平台</Typography.Text>
-          <div style={{ display: 'flex', gap: 16, alignItems: 'center' }}>
-            <Typography.Text>
+          {isMobile ? (
+            <Button type="text" icon={<MenuOutlined />} onClick={() => setDrawerOpen(true)}>
+              菜单
+            </Button>
+          ) : (
+            <Typography.Text type="secondary">AWS Lightsail 管理平台</Typography.Text>
+          )}
+          <div style={{ display: 'flex', gap: isMobile ? 8 : 16, alignItems: 'center', minWidth: 0 }}>
+            <Typography.Text ellipsis style={{ maxWidth: isMobile ? 120 : undefined }}>
               {user?.username}
-              {user?.is_admin ? '（管理员）' : ''}
+              {user?.is_admin && !isMobile ? '（管理员）' : ''}
             </Typography.Text>
             <a
               onClick={() => {
@@ -107,7 +153,7 @@ export default function AppLayout() {
             </a>
           </div>
         </Header>
-        <Content style={{ margin: 24 }}>
+        <Content style={{ margin: isMobile ? 12 : 24 }}>
           <Outlet />
         </Content>
       </Layout>

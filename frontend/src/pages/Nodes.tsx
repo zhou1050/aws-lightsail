@@ -2,6 +2,7 @@ import {
   Alert, Button, Card, Col, Collapse, Form, Input, InputNumber, Modal, Popconfirm,
   Row, Segmented, Select, Space, Spin, Switch, Table, Tabs, Tag, Typography, message,
 } from 'antd'
+import PageHeader, { PageContainer } from '../components/PageHeader'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import api, {
   NodeFormCapabilityCatalog, NodeFormFieldDefinition, NodeFormMode, NodeFormSection,
@@ -393,8 +394,12 @@ export default function NodesPage() {
   const ordinaryNodes = nodes.filter((node) => !node.is_template)
   const templateNodes = nodes.filter((node) => node.is_template)
 
-  return <Space direction="vertical" size="large" style={{ width: '100%' }}>
-    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}><div><Typography.Title level={3} style={{ margin: 0 }}>节点管理</Typography.Title><Typography.Text type="secondary">仅管理统一表中的 v2node，不操作旧协议节点表。</Typography.Text></div><Space wrap><Button onClick={() => void load()} loading={loading}>刷新</Button><Button onClick={openCreateTemplate}>保存为模板</Button><Button type="primary" onClick={openCreate}>新增 v2node</Button></Space></div>
+  return <PageContainer>
+    <PageHeader
+      title="节点管理"
+      subtitle="仅管理统一表中的 v2node 节点与模板，不操作旧协议节点表。"
+      extra={<><Button onClick={() => void load()} loading={loading}>刷新</Button><Button onClick={openCreateTemplate}>保存为模板</Button><Button type="primary" onClick={openCreate}>新增 v2node</Button></>}
+    />
     {batchResult && <Alert closable onClose={() => setBatchResult(null)} type={batchResult.failed.length ? 'warning' : 'success'} showIcon message={batchResult.message} description={<Space direction="vertical" size={2}>{batchResult.succeeded.length > 0 && <span>成功：{batchResult.succeeded.map((id) => `#${id}`).join('、')}</span>}{batchResult.failed.map((item) => <span key={item.id}>失败：#{item.id} — {item.error}</span>)}</Space>} />}
     <Tabs items={[{
       key: 'nodes', label: `普通节点（${ordinaryNodes.length}）`, children: <Card><Space style={{ marginBottom: 16 }} wrap><Typography.Text>已选择 {selectedIds.length} 个节点</Typography.Text><Popconfirm title={`确认删除选中的 ${selectedIds.length} 个 v2node？`} disabled={!selectedIds.length} onConfirm={() => void batchDelete()}><Button danger disabled={!selectedIds.length} loading={acting === 'batch-delete'}>批量删除</Button></Popconfirm></Space>
@@ -434,5 +439,5 @@ export default function NodesPage() {
       </Spin>
     </Modal>
     <Modal title={healthNode ? `配置体检：${healthNode.name} (#${healthNode.id})` : '配置体检'} open={Boolean(healthNode)} footer={null} width={760} onCancel={() => setHealthNode(null)}><HealthReport health={healthNode?.config_health} /></Modal>
-  </Space>
+  </PageContainer>
 }
