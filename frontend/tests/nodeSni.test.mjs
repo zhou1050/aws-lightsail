@@ -5,7 +5,7 @@ import ts from 'typescript'
 
 const source = await readFile(new URL('../src/utils/nodeSni.ts', import.meta.url), 'utf8')
 const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext } })
-const { sniOptions, fillSni, saveNodeWithSni } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
+const { sniOptions, fillSni, saveNodeWithSni, sniLabel, filterSniOption, sniEntryOption } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
 const entry = { id: 3, domain: 'user-provided.invalid', qualified: true, bound_node_id: null }
 const payload = { name: 'test', host: '192.0.2.1', port: 443, protocol: 'vless', tls: 2, tls_settings: { short_id: 'preserved' } }
 
@@ -80,4 +80,48 @@ test('manual values saved unchanged without SNI binding', async () => {
   await saveNodeWithSni({ patch: async (_, value) => { saved = value },
     post: async () => { assert.fail('must not bind') } }, payload, 9, undefined, () => {})
   assert.deepEqual(saved, payload)
+})
+
+const noted = { ...entry, id: 21, domain: 'e27.co', note: '新加坡' }
+const domestic = { ...entry, id: 22, domain: 'juejin.cn', note: '国内' }
+const plain = { ...entry, id: 23, domain: 'Plain.Example', note: '  ' }
+const occupiedJp = { ...entry, id: 24, domain: 'sourcing.hktdc.com', note: '日本', bound_node_type: 'v2node', bound_node_id: 8 }
+const search = (options, keyword) => options.filter((option) => filterSniOption(keyword, option)).map((option) => option.label)
+
+test('label shows note · domain when a note exists, otherwise only the domain', () => {
+  assert.equal(sniLabel(noted), '新加坡 · e27.co')
+  assert.equal(sniLabel({ ...entry, note: null }), entry.domain)
+  assert.equal(sniLabel(plain), 'Plain.Example')
+  assert.deepEqual(sniOptions([noted, plain], [], 9).map((option) => option.label), ['新加坡 · e27.co', 'Plain.Example'])
+})
+
+test('search matches note or domain case-insensitively, never the occupancy suffix', () => {
+  const options = sniOptions([noted, domestic, plain, occupiedJp], [{ id: 8, name: 'V 香港 Plus' }], 9)
+  assert.deepEqual(search(options, '新加坡'), ['新加坡 · e27.co'])
+  assert.deepEqual(search(options, 'JUEJIN'), ['国内 · juejin.cn'])
+  assert.deepEqual(search(options, 'plain.ex'), ['Plain.Example'])
+  assert.deepEqual(search(options, '占用'), [])
+  assert.equal(search(options, '  ').length, 4)
+})
+
+test('node edit keeps occupied SNI disabled with owner after the note prefix', () => {
+  const [free, busy] = sniOptions([noted, occupiedJp], [{ id: 8, name: 'V 香港 Plus' }], 9)
+  assert.equal(free.disabled, false)
+  assert.equal(busy.disabled, true)
+  assert.equal(busy.label, '日本 · sourcing.hktdc.com · 已被 V 香港 Plus #8 占用')
+  assert.equal(sniOptions([occupiedJp], [{ id: 8, name: 'V 香港 Plus' }], 8)[0].disabled, false)
+})
+
+test('noted SNI still binds through the existing endpoint and fills domain, not label', async () => {
+  const option = sniEntryOption(noted)
+  assert.equal(option.value, noted.id)
+  const calls = []
+  const api = { patch: async (...args) => calls.push(['patch', ...args]),
+    post: async (...args) => { calls.push(['post', ...args]); return { data: {} } } }
+  await saveNodeWithSni(api, payload, 9, noted, () => {})
+  assert.equal(calls[0][2].tls_settings.dest, 'e27.co')
+  assert.equal(calls[0][2].tls_settings.server_name, 'e27.co')
+  assert.equal(calls[0][2].tls_settings.server_names, undefined)
+  assert.equal(calls[0][2].tls_settings.short_id, 'preserved')
+  assert.deepEqual(calls[1], ['post', '/sni/21/bind', { node_id: 9, node_type: 'v2node', takeover: false }])
 })

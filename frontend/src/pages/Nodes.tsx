@@ -18,7 +18,7 @@ import {
 } from '../utils/nodePayload'
 import { nodePresets } from '../utils/nodePresets'
 import { sniGuidance } from '../utils/sniGuidance'
-import { fillSni, saveNodeWithSni, sniOptions } from '../utils/nodeSni'
+import { fillSni, filterSniOption, saveNodeWithSni, sniOptions } from '../utils/nodeSni'
 
 type JsonField = (typeof NODE_JSON_FIELDS)[number]
 type NodeFormValues = Partial<Omit<V2Node, JsonField | 'group_id'>> & {
@@ -345,7 +345,7 @@ export default function NodesPage() {
   const realityBlock = capabilities && realitySni && <Card size="small" title="REALITY 伪装目标">
     {mode === 'template' ? <Alert type="info" showIcon message="模板不固定 SNI" description="保存模板时会清空 dest 与 server_name；开通实例时从 SNI 库选择未占用的合格条目。" /> : <>
       <Space style={{ marginBottom: 12 }}><Switch checked={manualSni} onChange={(manual) => { setManualSni(manual); setSelectedSniId(undefined) }} /><span>手工输入</span><Button size="small" loading={sniLoading} onClick={() => void loadSni()}>刷新 SNI 库</Button></Space>
-      {!manualSni ? <Form.Item label="SNI 库 *"><Select showSearch allowClear loading={sniLoading} value={selectedSniId} optionFilterProp="label" placeholder="选择合格 SNI，将同时填充 dest 与 server_name" options={sniOptions(sniEntries, nodes, editing?.id)} onChange={chooseSni} /></Form.Item>
+      {!manualSni ? <Form.Item label="SNI 库 *"><Select showSearch allowClear loading={sniLoading} value={selectedSniId} filterOption={filterSniOption} placeholder="选择合格 SNI，将同时填充 dest 与 server_name" options={sniOptions(sniEntries, nodes, editing?.id)} onChange={chooseSni} /></Form.Item>
         : <Row gutter={16}><Col span={12}>{structuredField('dest')}</Col><Col span={12}>{structuredField('server_name')}</Col></Row>}
       {(manualSni || !selectedSniId) && <Alert type="warning" showIcon message="手工填写的伪装目标未纳入 SNI 库，不受合格性校验与定期复检保护" />}
       <Collapse ghost size="small" items={[{ key: 'guide', label: '伪装目标怎么选？', children: <ul>{sniGuidance.map((item) => <li key={item}>{item}</li>)}</ul> }]} />

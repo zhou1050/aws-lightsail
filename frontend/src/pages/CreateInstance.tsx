@@ -18,7 +18,15 @@ import { Link, useNavigate } from 'react-router-dom'
 import api, { CredentialItem, CredentialOut, SniEntry, V2NodeConfigHealth, getErrorMessage } from '../api/client'
 import { useAuth } from '../auth/AuthContext'
 import { formatRegionOption } from '../utils/regions'
-import { availableTemplateSni, templateBlockReason, templateLaunchFields, templateOptions } from '../utils/nodeTemplates'
+import { filterSniOption, sniEntryOption } from '../utils/nodeSni'
+import {
+  availableTemplateSni,
+  templateBlockReason,
+  templateLaunchFields,
+  templateOptions,
+  templateRequirementText,
+  templateSniRules,
+} from '../utils/nodeTemplates'
 
 interface Region {
   name: string
@@ -589,6 +597,14 @@ export default function CreateInstancePage() {
               />
             </Form.Item>
           ) : null}
+          {user?.is_admin && selectedTemplate ? (
+            <Alert
+              type={templateFields.sni || templateFields.domain ? 'warning' : 'success'}
+              showIcon
+              style={{ marginBottom: 24 }}
+              message={`开通要求：${templateRequirementText(selectedTemplate as Parameters<typeof templateRequirementText>[0])}`}
+            />
+          ) : null}
           {user?.is_admin ? (
             <Form.Item
               name="auto_deploy_v2node"
@@ -648,13 +664,13 @@ export default function CreateInstancePage() {
               name="template_sni_id"
               label="REALITY SNI"
               extra="只显示 SNI 库中合格且尚未被节点占用的条目；选中后同时填充 dest 与 server_name，并建立绑定。"
-              rules={[{ required: true, message: '请选择一个未占用的合格 SNI' }]}
+              rules={templateSniRules}
             >
               <Select
                 showSearch
-                optionFilterProp="label"
-                placeholder={unoccupiedSni.length ? '选择合格且未占用的 SNI' : '暂无合格且未占用的 SNI'}
-                options={unoccupiedSni.map((entry) => ({ value: entry.id, label: entry.domain }))}
+                filterOption={filterSniOption}
+                placeholder={unoccupiedSni.length ? '选择合格且未占用的 SNI，可按备注或域名搜索' : '暂无合格且未占用的 SNI'}
+                options={unoccupiedSni.map(sniEntryOption)}
               />
             </Form.Item>
           ) : null}

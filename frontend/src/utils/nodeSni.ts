@@ -1,14 +1,37 @@
 import type { SniEntry, V2Node } from '../api/client'
 
+type SniLabelSource = Pick<SniEntry, 'domain' | 'note'>
+
+export function sniLabel(entry: SniLabelSource) {
+  const note = entry.note?.trim()
+  return note ? `${note} · ${entry.domain}` : entry.domain
+}
+
+// Search covers only note and domain, never the occupancy suffix.
+export function sniSearchText(entry: SniLabelSource) {
+  return `${entry.note?.trim() || ''} ${entry.domain}`.toLowerCase()
+}
+
+export function filterSniOption(input: string, option?: { searchText?: string }) {
+  const keyword = input.trim().toLowerCase()
+  return !keyword || Boolean(option?.searchText?.includes(keyword))
+}
+
+// Option value is the entry ID; dest/server_name are always filled from entry.domain, never the label.
+export function sniEntryOption(entry: SniEntry) {
+  return { value: entry.id, label: sniLabel(entry), searchText: sniSearchText(entry) }
+}
+
 export function sniOptions(entries: SniEntry[], nodes: V2Node[], nodeId?: number) {
   return entries.filter((entry) => entry.qualified).map((entry) => {
     const occupied = entry.bound_node_id != null &&
       (entry.bound_node_type !== 'v2node' || entry.bound_node_id !== nodeId)
     const owner = nodes.find((node) => node.id === entry.bound_node_id)
+    const option = sniEntryOption(entry)
     return {
-      value: entry.id,
+      ...option,
       disabled: occupied,
-      label: `${entry.domain}${occupied ? ` · 已被 ${owner?.name || entry.bound_node_type} #${entry.bound_node_id} 占用` : ''}`,
+      label: `${option.label}${occupied ? ` · 已被 ${owner?.name || entry.bound_node_type} #${entry.bound_node_id} 占用` : ''}`,
     }
   })
 }
