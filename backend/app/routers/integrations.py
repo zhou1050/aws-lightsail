@@ -1,3 +1,4 @@
+import logging
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -27,9 +28,10 @@ from app.schemas import (
     v2node_create_submit_contract,
 )
 from app.security import encrypt_secret
-from app.services import dnsmgr, notifications, xiaov2board
+from app.services import dnsmgr, notifications, sni_library, xiaov2board
 
 router = APIRouter(prefix="/integrations", tags=["integrations"])
+logger = logging.getLogger(__name__)
 
 
 def _public_config(db: Session) -> Xiaov2boardConfigOut:
@@ -380,6 +382,12 @@ def update_xiaov2board_v2node(
             status="success",
         )
     )
+    try:
+        sni_library.release_stale_bindings(
+            db, xiaov2board.list_nodes(), only_node=("v2node", node_id)
+        )
+    except Exception as exc:  # noqa: BLE001 - the update itself already succeeded
+        logger.warning("更新 v2node#%s 后检查 SNI 绑定失败，留给定时巡检: %s", node_id, exc)
     db.commit()
     return {"message": "v2node 已更新", **result}
 
@@ -408,6 +416,7 @@ def batch_delete_xiaov2board_v2nodes(
             )
         else:
             succeeded.append(node_id)
+            sni_library.release_bindings_for_node(db, "v2node", node_id, "节点已删除")
             db.add(
                 OperationLog(
                     user_id=user.id,
@@ -456,6 +465,7 @@ def delete_xiaov2board_v2node(
         result = xiaov2board.delete_node("v2node", node_id)
     except xiaov2board.Xiaov2boardError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    sni_library.release_bindings_for_node(db, "v2node", node_id, "节点已删除")
     db.add(
         OperationLog(
             user_id=user.id,

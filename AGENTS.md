@@ -218,6 +218,11 @@ Hysteria2/TUIC 的 `network` 只是保存接口兼容占位，面板 UI 不展�
   `xray x25519` 生成的 `privateKey` 与 `dest`、`serverNames` 分开配置，并允许同一私钥对应多个
   `serverNames`。SNI 库绑定只应改 `tls_settings.dest` 与单数 `tls_settings.server_name`。
 
+- **SNI 绑定在节点删除或不再是 `vless + tls=2` 时自动释放。** 只清本地 `SniEntry` 的绑定并写
+  `release_sni_binding` 操作日志，**绝不回写面板**的 `dest` / `server_name`。触发点：单个/批量删除
+  节点、删除实例且 `panel_action=delete`、PATCH 更新节点后、每小时一致性巡检。仅 `server_name`
+  与 SNI 不一致只由巡检报告，不释放；停用（`show=0`）不释放；面板列表读取失败或为空时绝不释放。
+
 - **永远不要写 `server_port`。** v2board 的节点有两个端口字段：`port` 是客户端连接端口，
   `server_port` 是后端本地监听端口，由 node agent 自己读取。入口切换只改 `host` + `port`。
   现有的 `sync_node_ip` 会把读回的节点整体回写但排除一个denylist，`server_port` 靠这个机制

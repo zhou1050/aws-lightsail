@@ -20,7 +20,7 @@ import httpx
 
 from app.config import get_settings
 from app.database import SessionLocal
-from app.models import SniEntry
+from app.models import OperationLog, SniEntry
 from app.services import notifications, xiaov2board
 
 logger = logging.getLogger(__name__)
@@ -436,6 +436,103 @@ def bind_entry_to_node(
         "released_sni_id": old_for_target.id if old_for_target is not None else None,
         "takeover": bool(current_binding and current_binding != target),
     }
+
+
+def _release_entry(db: Session, entry: SniEntry, reason: str) -> dict[str, Any]:
+    released = {
+        "sni_id": entry.id,
+        "domain": entry.domain,
+        "node_type": entry.bound_node_type,
+        "node_id": entry.bound_node_id,
+        "reason": reason,
+    }
+    entry.bound_node_type = None
+    entry.bound_node_id = None
+    db.add(entry)
+    db.add(
+        OperationLog(
+            user_id=entry.user_id,
+            action="release_sni_binding",
+            target=entry.domain,
+            status="success",
+            message=reason,
+        )
+    )
+    return released
+
+
+def release_bindings_for_node(
+    db: Session, node_type: str, node_id: int, reason: str
+) -> list[dict[str, Any]]:
+    """Release local SNI bindings of one node. Never writes to the panel; caller commits."""
+    entries = (
+        db.query(SniEntry)
+        .filter(
+            SniEntry.bound_node_type == node_type,
+            SniEntry.bound_node_id == int(node_id),
+        )
+        .all()
+    )
+    return [
+        _release_entry(db, entry, f"自动释放：{node_type}#{node_id} {reason}")
+        for entry in entries
+    ]
+
+
+def _stale_binding_reason(
+    node_key: tuple[str, int], node: dict[str, Any] | None
+) -> str | None:
+    label = f"{node_key[0]}#{node_key[1]}"
+    if node is None:
+        return f"自动释放：{label} 已不存在"
+    protocol = str(node.get("protocol") or "").strip().lower()
+    try:
+        tls = int(node.get("tls") or 0)
+    except (TypeError, ValueError):
+        tls = None
+    if node_key[0] != "v2node" or protocol != "vless" or tls != 2:
+        return (
+            f"自动释放：{label} 当前为 {protocol or '未知协议'}/tls={node.get('tls')}，"
+            "不再是 VLESS+REALITY"
+        )
+    return None
+
+
+def release_stale_bindings(
+    db: Session,
+    panel_nodes: list[dict[str, Any]],
+    *,
+    only_node: tuple[str, int] | None = None,
+) -> list[dict[str, Any]]:
+    """Release bindings whose node is gone or no longer VLESS+REALITY.
+
+    ``panel_nodes`` must be one complete, successfully fetched panel list. An
+    empty list is treated as untrustworthy and releases nothing. A server_name
+    drift is left to the consistency audit and never releases a binding.
+    """
+    if not panel_nodes:
+        return []
+    by_key: dict[tuple[str, int], dict[str, Any]] = {}
+    for node in panel_nodes:
+        try:
+            by_key[(str(node.get("type")), int(node.get("id")))] = node
+        except (TypeError, ValueError):
+            continue
+    query = db.query(SniEntry).filter(
+        SniEntry.bound_node_type.isnot(None), SniEntry.bound_node_id.isnot(None)
+    )
+    if only_node is not None:
+        query = query.filter(
+            SniEntry.bound_node_type == only_node[0],
+            SniEntry.bound_node_id == int(only_node[1]),
+        )
+    released: list[dict[str, Any]] = []
+    for entry in query.all():
+        node_key = (str(entry.bound_node_type), int(entry.bound_node_id))
+        reason = _stale_binding_reason(node_key, by_key.get(node_key))
+        if reason is not None:
+            released.append(_release_entry(db, entry, reason))
+    return released
 
 
 def recheck_all_sni_entries(now: datetime | None = None) -> int:

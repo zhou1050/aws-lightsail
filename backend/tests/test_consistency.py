@@ -270,6 +270,8 @@ class ConsistencyTest(unittest.TestCase):
                     _panel_node(
                         host="198.51.100.8",
                         port=443,
+                        protocol="vless",
+                        tls=2,
                         tls_settings={"server_name": "other.example.com"},
                     )
                 ],

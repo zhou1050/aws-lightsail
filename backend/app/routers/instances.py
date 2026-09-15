@@ -1597,6 +1597,12 @@ async def delete_instance(
                         setting.xiaov2board_node_type,
                         setting.xiaov2board_node_id,
                     )
+                    sni_library.release_bindings_for_node(
+                        db,
+                        setting.xiaov2board_node_type,
+                        setting.xiaov2board_node_id,
+                        "节点已随实例删除",
+                    )
                 result["message"] = (
                     (result.get("message") or "实例已删除")
                     + ("；面板节点已停用" if panel_action == "disable" else "；面板节点已删除")

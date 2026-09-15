@@ -21,7 +21,7 @@ from app.models import (
     User,
     Xiaov2boardConfig,
 )
-from app.services import dnsmgr, lightsail as ls, notifications, xiaov2board
+from app.services import dnsmgr, lightsail as ls, notifications, sni_library, xiaov2board
 from app.services.traffic import get_credential_keys
 
 logger = logging.getLogger(__name__)
@@ -363,7 +363,7 @@ def run_consistency_check(
     now: datetime | None = None,
     dns_resolver: Callable[[int, str | int], dict[str, Any]] = dnsmgr.resolve_binding,
 ) -> dict[str, Any]:
-    """Run one audit. All external integrations are read-only in this code path."""
+    """Run one audit. External integrations are read-only; stale local SNI bindings are released."""
     if not _run_lock.acquire(blocking=False):
         return {"skipped": True, "reason": "consistency check already running"}
     owns_db = db is None
@@ -372,6 +372,8 @@ def run_consistency_check(
     pending_notifications: list[ConsistencyFinding] = []
     try:
         snapshot = panel_nodes if panel_nodes is not None else xiaov2board.list_nodes()
+        # Local-only cleanup; panel, DNS and AWS stay read-only in this audit.
+        sni_library.release_stale_bindings(session, snapshot)
         findings, complete_types = collect_findings(
             session,
             snapshot,
