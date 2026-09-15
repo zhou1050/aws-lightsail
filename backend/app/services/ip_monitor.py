@@ -1,4 +1,8 @@
-"""TCP reachability monitor with conservative, rollback-capable static IP rotation."""
+"""TCP reachability monitor with conservative, rollback-capable static IP rotation.
+
+Every probe connects to a literal IP (domains go through public DNS first): only
+IP traffic egresses directly from mainland China on this host.
+"""
 
 from __future__ import annotations
 
@@ -18,6 +22,7 @@ from app.services import lightsail as ls
 from app.services import xiaov2board
 from app.services.entry_points import add_log as add_entry_log
 from app.services.operation_locks import instance_operation_lock
+from app.services.probe_address import ProbeAddressError, resolve_probe_ip
 from app.services.traffic import get_credential_keys
 
 logger = logging.getLogger(__name__)
@@ -25,26 +30,73 @@ _job_lock = Lock()
 _UDP_PANEL_ONLY_PROTOCOLS = frozenset({"hysteria2", "tuic"})
 
 
-def probe_tcp(host: str, port: int, timeout: float | None = None) -> dict:
+def probe_tcp(
+    host: str,
+    port: int,
+    timeout: float | None = None,
+    *,
+    refused_is_reachable: bool = False,
+) -> dict:
+    """TCP-probe the IP behind ``host``.
+
+    Domains are resolved through public DNS first (see probe_address). A DNS
+    failure is ``inconclusive`` and must never count as a blocked entry. With
+    ``refused_is_reachable`` (UDP protocols), a TCP reset proves the IP answers,
+    so only a timeout or other network error means the IP is unreachable.
+    """
     timeout = timeout or float(get_settings().ip_probe_timeout_seconds)
+    try:
+        ip, _dns_summary = resolve_probe_ip(host)
+    except ProbeAddressError as exc:
+        return {
+            "reachable": False,
+            "inconclusive": True,
+            "host": host,
+            "port": int(port),
+            "latency_ms": None,
+            "message": f"{host} 公共 DNS 解析失败，本轮不计入探测失败: {exc}",
+        }
+    label = ip if ip == str(host).strip() else f"{host}({ip})"
     started = time.perf_counter()
     try:
-        with socket.create_connection((host, int(port)), timeout=timeout):
+        with socket.create_connection((ip, int(port)), timeout=timeout):
             latency = round((time.perf_counter() - started) * 1000, 1)
             return {
                 "reachable": True,
                 "host": host,
+                "ip": ip,
                 "port": int(port),
                 "latency_ms": latency,
-                "message": f"TCP {host}:{port} 可达（{latency}ms）",
+                "message": f"TCP {label}:{port} 可达（{latency}ms）",
             }
+    except ConnectionRefusedError as exc:
+        if refused_is_reachable:
+            latency = round((time.perf_counter() - started) * 1000, 1)
+            return {
+                "reachable": True,
+                "refused": True,
+                "host": host,
+                "ip": ip,
+                "port": int(port),
+                "latency_ms": latency,
+                "message": f"TCP {label}:{port} 被拒绝，UDP 协议按 IP 可达处理（{latency}ms）",
+            }
+        return {
+            "reachable": False,
+            "host": host,
+            "ip": ip,
+            "port": int(port),
+            "latency_ms": None,
+            "message": f"TCP {label}:{port} 不可达: {exc}",
+        }
     except OSError as exc:
         return {
             "reachable": False,
             "host": host,
+            "ip": ip,
             "port": int(port),
             "latency_ms": None,
-            "message": f"TCP {host}:{port} 不可达: {exc}",
+            "message": f"TCP {label}:{port} 不可达: {exc}",
         }
 
 
@@ -333,6 +385,9 @@ def _try_entry_failover(
     had_reachable_candidate = False
     for candidate in candidates:
         check = probe_tcp(candidate.host, candidate.probe_port or candidate.service_port)
+        if check.get("inconclusive"):
+            add_entry_log(db, candidate.id, "dns_resolve", "warn", check["message"])
+            continue
         candidate.last_probe_at = now
         candidate.status = "healthy" if check["reachable"] else "unhealthy"
         add_entry_log(
@@ -554,6 +609,13 @@ def _check_one_impl(
         else int(setting.monitor_port)
     )
     result = probe_tcp(probe_host, probe_port)
+    if result.get("inconclusive"):
+        # A public DNS hiccup says nothing about blocking; never count it as a failure.
+        if active_entry:
+            add_entry_log(db, active_entry.id, "dns_resolve", "warn", result["message"])
+        setting.monitor_status = "probe_unknown"
+        setting.monitor_message = result["message"]
+        return
     if active_entry:
         active_entry.last_probe_at = now
         active_entry.status = "healthy" if result["reachable"] else "unhealthy"

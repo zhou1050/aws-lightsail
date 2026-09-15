@@ -116,6 +116,11 @@ def _resolve_public_addresses(domain: str, timeout: float = 10.0) -> list[str]:
     return addresses
 
 
+def resolve_public_addresses(domain: str, timeout: float = 10.0) -> list[str]:
+    """Resolve through the configured public DoH resolver, bypassing the system resolver."""
+    return _resolve_public_addresses(domain, timeout)
+
+
 def _connect_tls(
     domain: str,
     address: str,

@@ -1,4 +1,4 @@
-"""Entry-pool DNS/TCP probes, health state, and retention cleanup."""
+"""Entry-pool DNS/TCP probes (always against a literal IP), health state, and retention cleanup."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.database import SessionLocal
 from app.models import EntryPoint, EntryPoolConfig, EntryProbeLog
+from app.services.probe_address import ProbeAddressError, resolve_probe_ip
 
 logger = logging.getLogger(__name__)
 _probe_job_lock = Lock()
@@ -36,13 +37,12 @@ def add_log(
 
 
 def probe_target(host: str, port: int, timeout: float | None = None) -> dict:
-    """Resolve and TCP-probe a target. No database writes are performed here."""
+    """Resolve via public DNS and TCP-probe the literal IP. No database writes here."""
     timeout = timeout or float(get_settings().ip_probe_timeout_seconds)
     checked_at = datetime.now(timezone.utc)
     try:
-        addresses = socket.getaddrinfo(host, int(port), type=socket.SOCK_STREAM)
-        resolved = sorted({item[4][0] for item in addresses})
-    except OSError as exc:
+        ip, dns_summary = resolve_probe_ip(host)
+    except ProbeAddressError as exc:
         return {
             "reachable": False,
             "host": host,
@@ -53,10 +53,12 @@ def probe_target(host: str, port: int, timeout: float | None = None) -> dict:
             "dns_summary": f"DNS 解析失败: {host}: {exc}",
             "message": f"{host}:{port} 无法解析",
         }
+    dns_summary = dns_summary or f"{host} 是 IP，直接探测"
+    label = ip if ip == str(host).strip() else f"{host}({ip})"
 
     started = time.perf_counter()
     try:
-        with socket.create_connection((host, int(port)), timeout=timeout):
+        with socket.create_connection((ip, int(port)), timeout=timeout):
             latency = round((time.perf_counter() - started) * 1000, 1)
         return {
             "reachable": True,
@@ -65,8 +67,8 @@ def probe_target(host: str, port: int, timeout: float | None = None) -> dict:
             "latency_ms": latency,
             "checked_at": checked_at,
             "dns_ok": True,
-            "dns_summary": f"DNS {host} -> {', '.join(resolved[:4])}",
-            "message": f"TCP {host}:{port} 可达（{latency}ms）",
+            "dns_summary": dns_summary,
+            "message": f"TCP {label}:{port} 可达（{latency}ms）",
         }
     except OSError as exc:
         return {
@@ -76,8 +78,8 @@ def probe_target(host: str, port: int, timeout: float | None = None) -> dict:
             "latency_ms": None,
             "checked_at": checked_at,
             "dns_ok": True,
-            "dns_summary": f"DNS {host} -> {', '.join(resolved[:4])}",
-            "message": f"TCP {host}:{port} 不可达: {exc}",
+            "dns_summary": dns_summary,
+            "message": f"TCP {label}:{port} 不可达: {exc}",
         }
 
 

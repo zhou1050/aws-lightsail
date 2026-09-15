@@ -13,6 +13,7 @@ export const monitorStatusMeta: Record<string, StatusMeta> = {
   service_down: { label: '服务故障', color: 'red' },
   panel_down: { label: '节点心跳离线', color: 'red' },
   panel_unknown: { label: '面板状态未知', color: 'orange' },
+  probe_unknown: { label: 'DNS 解析未知', color: 'orange' },
   needs_confirmation: { label: '待确认', color: 'orange' },
   error: { label: '检测错误', color: 'red' },
   entry_cooldown: { label: '入口冷却', color: 'orange' },

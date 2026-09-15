@@ -3,14 +3,19 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from app.services import entry_points, ip_monitor
+from app.services import entry_points, ip_monitor, sni_library
 from app.routers import entries
 
 
 class EntryProbeTest(unittest.TestCase):
-    @patch("app.services.entry_points.socket.getaddrinfo", side_effect=OSError("dns failed"))
-    def test_dns_failure_stops_before_tcp(self, _resolve):
+    @patch("app.services.entry_points.socket.create_connection")
+    @patch(
+        "app.services.probe_address.sni_library.resolve_public_addresses",
+        side_effect=sni_library.SniLibraryError("dns failed"),
+    )
+    def test_dns_failure_stops_before_tcp(self, _resolve, connect):
         result = entry_points.probe_target("missing.example", 443, timeout=1)
+        connect.assert_not_called()
 
         self.assertFalse(result["reachable"])
         self.assertFalse(result["dns_ok"])
