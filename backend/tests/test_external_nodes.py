@@ -82,7 +82,7 @@ class ExternalMonitorTests(unittest.TestCase):
 
         ip_monitor._check_one(db, setting, [_panel_node(online=True)])
 
-        probe.assert_called_once_with("198.51.100.30", 443)
+        probe.assert_called_once_with("198.51.100.30", 443, refused_is_reachable=False)
         keys.assert_not_called()
         get_instance.assert_not_called()
         self.assertEqual(setting.monitor_status, "healthy")

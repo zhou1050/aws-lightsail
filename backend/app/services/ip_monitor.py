@@ -27,7 +27,9 @@ from app.services.traffic import get_credential_keys
 
 logger = logging.getLogger(__name__)
 _job_lock = Lock()
-_UDP_PANEL_ONLY_PROTOCOLS = frozenset({"hysteria2", "tuic"})
+# UDP/QUIC listeners have no TCP service. A TCP connect or reset still proves the
+# IP answers from mainland China, so for these only a timeout means the IP is blocked.
+_UDP_PROTOCOLS = frozenset({"hysteria2", "tuic"})
 
 
 def probe_tcp(
@@ -167,6 +169,8 @@ def _rotate_with_rollback(
     old_panel_host: str | None = None,
     old_panel_port: int | None = None,
     dns_entry: EntryPoint | None = None,
+    *,
+    refused_is_reachable: bool = False,
 ) -> bool:
     if setting.credential_id is None:
         setting.monitor_status = "external_alert"
@@ -212,10 +216,14 @@ def _rotate_with_rollback(
             if dns_managed
             else int(setting.monitor_port)
         )
-        check = probe_tcp(new_ip, verification_port)
+        check = probe_tcp(
+            new_ip, verification_port, refused_is_reachable=refused_is_reachable
+        )
         if not check["reachable"]:
             time.sleep(3)
-            check = probe_tcp(new_ip, verification_port)
+            check = probe_tcp(
+                new_ip, verification_port, refused_is_reachable=refused_is_reachable
+            )
         if not check["reachable"]:
             raise RuntimeError(f"新 IP 连通性验证失败: {check['message']}")
 
@@ -355,6 +363,7 @@ def _try_entry_failover(
     now: datetime,
     *,
     allow_aws_fallback: bool = True,
+    refused_is_reachable: bool = False,
 ) -> bool:
     last_change = _aware(getattr(setting, "entry_last_failover_at", None))
     cooldown_minutes = max(
@@ -384,7 +393,11 @@ def _try_entry_failover(
     )
     had_reachable_candidate = False
     for candidate in candidates:
-        check = probe_tcp(candidate.host, candidate.probe_port or candidate.service_port)
+        check = probe_tcp(
+            candidate.host,
+            candidate.probe_port or candidate.service_port,
+            refused_is_reachable=refused_is_reachable,
+        )
         if check.get("inconclusive"):
             add_entry_log(db, candidate.id, "dns_resolve", "warn", check["message"])
             continue
@@ -540,6 +553,7 @@ def _check_one_impl(
             setting.monitor_message = "实例没有公网 IP"
             return
 
+    node_protocol = None
     if setting.xiaov2board_node_id and setting.xiaov2board_node_type:
         try:
             node_protocol = xiaov2board.get_node_protocol_from_nodes(
@@ -549,46 +563,7 @@ def _check_one_impl(
             )
         except Exception:  # noqa: BLE001
             node_protocol = None
-        if node_protocol in _UDP_PANEL_ONLY_PROTOCOLS:
-            try:
-                node_status = xiaov2board.get_node_status_from_nodes(
-                    panel_nodes,
-                    setting.xiaov2board_node_type,
-                    setting.xiaov2board_node_id,
-                )
-            except Exception as exc:  # noqa: BLE001
-                setting.monitor_status = "panel_unknown"
-                setting.monitor_failures = 0
-                setting.monitor_message = (
-                    f"UDP 协议无法 TCP 探测，仅依据面板心跳；读取心跳失败: {exc}"
-                )
-                return
-            setting.monitor_failures = 0
-            if node_status["online"]:
-                setting.monitor_status = "panel_only"
-                setting.monitor_message = (
-                    "UDP 协议无法 TCP 探测，仅依据面板心跳；节点心跳在线"
-                )
-                return
-            setting.monitor_status = "panel_down"
-            setting.monitor_message = (
-                "UDP 协议无法 TCP 探测，仅依据面板心跳；节点心跳离线，"
-                "只告警，不切换入口或更换 IP"
-            )
-            if previous_status != "panel_down":
-                notifications.send_notification(
-                    "node_down",
-                    "Xiaov2board UDP 节点心跳离线",
-                    f"{setting.region}/{setting.instance_name}: {setting.monitor_message}",
-                    {
-                        "region": setting.region,
-                        "name": setting.instance_name,
-                        "node_type": setting.xiaov2board_node_type,
-                        "node_id": setting.xiaov2board_node_id,
-                        "protocol": node_protocol,
-                    },
-                )
-            return
+    udp_node = node_protocol in _UDP_PROTOCOLS
 
     active_entry = None
     if getattr(setting, "active_entry_id", None):
@@ -608,7 +583,7 @@ def _check_one_impl(
         if active_entry
         else int(setting.monitor_port)
     )
-    result = probe_tcp(probe_host, probe_port)
+    result = probe_tcp(probe_host, probe_port, refused_is_reachable=udp_node)
     if result.get("inconclusive"):
         # A public DNS hiccup says nothing about blocking; never count it as a failure.
         if active_entry:
@@ -705,7 +680,11 @@ def _check_one_impl(
 
     # 故意保持非对称：入站 TCP 不通但节点仍能向面板心跳，才是单向封锁信号。
     setting.monitor_status = "signal_mismatch"
-    setting.monitor_message = "TCP 连续失败但面板心跳在线，判断入口可能被单向封锁"
+    setting.monitor_message = (
+        f"{node_protocol} 为 UDP 协议，TCP 连续超时但面板心跳在线，判断 IP 可能被封"
+        if udp_node
+        else "TCP 连续失败但面板心跳在线，判断入口可能被单向封锁"
+    )
     if is_external:
         dns_managed = bool(
             active_entry
@@ -715,7 +694,12 @@ def _check_one_impl(
             active_entry
             and not dns_managed
             and _try_entry_failover(
-                db, setting, active_entry, now, allow_aws_fallback=False
+                db,
+                setting,
+                active_entry,
+                now,
+                allow_aws_fallback=False,
+                refused_is_reachable=udp_node,
             )
         ):
             return
@@ -749,7 +733,13 @@ def _check_one_impl(
         active_entry
         and getattr(active_entry, "management_mode", "direct") == "dns"
     )
-    if active_entry and not dns_managed and _try_entry_failover(db, setting, active_entry, now):
+    if (
+        active_entry
+        and not dns_managed
+        and _try_entry_failover(
+            db, setting, active_entry, now, refused_is_reachable=udp_node
+        )
+    ):
         return
     if (
         active_entry
@@ -784,6 +774,7 @@ def _check_one_impl(
         active_entry.host if active_entry and not dns_managed else None,
         active_entry.service_port if active_entry and not dns_managed else None,
         dns_entry=active_entry if dns_managed else None,
+        refused_is_reachable=udp_node,
     )
 
 

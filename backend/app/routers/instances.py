@@ -138,7 +138,6 @@ async def _prepare_auto_deploy_plan(
     requested_hostname: str | None = None,
     profile: dict | None = None,
     agent_config: tuple[str, str] | None = None,
-    auto_change_ip: bool = False,
     tls_settings_overrides: dict | None = None,
 ) -> _AutoDeployPlan:
     """Prepare and preflight the shared v2node unattended-deploy configuration."""
@@ -153,10 +152,6 @@ async def _prepare_auto_deploy_plan(
             profile = await asyncio.to_thread(
                 xiaov2board.get_auto_deploy_template_profile, template_id
             )
-    if auto_change_ip and profile.get("transport") == "udp":
-        raise xiaov2board.Xiaov2boardError(
-            "UDP 协议无法使用独立 TCP 探测，不能开启自动换 IP"
-        )
 
     target_hostname: str | None = None
     existing_dns_entry: EntryPoint | None = None
@@ -454,31 +449,16 @@ def _validate_unique_node_binding(
     return bound
 
 
-async def _reject_udp_node_auto_change_ip(
-    node_type: str | None,
-    node_id: int | None,
-) -> None:
-    """Reject auto IP rotation when a bound v2node only exposes UDP/QUIC."""
+async def _node_uses_udp(node_type: str | None, node_id: int | None) -> bool:
+    """UDP nodes treat a TCP reset as proof the IP answers; unknown protocols stay strict."""
     if not node_type or not node_id:
-        return
+        return False
     try:
         panel_nodes = await asyncio.to_thread(xiaov2board.list_nodes)
-        protocol = xiaov2board.get_node_protocol_from_nodes(
-            panel_nodes, node_type, node_id
-        )
-    except Exception as exc:  # noqa: BLE001
-        raise HTTPException(
-            status_code=400,
-            detail=f"无法确认面板节点协议，不能开启自动换 IP: {exc}",
-        ) from exc
-    if protocol in {"hysteria2", "tuic"}:
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                f"{protocol} 是 UDP 协议，无法使用独立 TCP 探测，"
-                "不能开启自动换 IP"
-            ),
-        )
+        protocol = xiaov2board.get_node_protocol_from_nodes(panel_nodes, node_type, node_id)
+    except Exception:  # noqa: BLE001
+        return False
+    return protocol in {"hysteria2", "tuic"}
 
 
 def _to_out(
@@ -889,7 +869,6 @@ async def create_instance(
                     template_id=body.xiaov2board_template_id,
                     requested_hostname=template_hostname or body.target_hostname,
                     profile=(template_context or {}).get("profile"),
-                    auto_change_ip=body.auto_change_ip,
                     tls_settings_overrides=template_tls_overrides,
                 )
                 v2node_deploy = auto_deploy_plan.deploy_config
@@ -1503,10 +1482,17 @@ async def change_ip(
             try:
                 if not setting or not setting.xiaov2board_node_type or not new_ip:
                     raise RuntimeError("Xiaov2board 节点绑定不完整或 AWS 未返回新 IP")
-                check = await asyncio.to_thread(probe_tcp, new_ip, setting.monitor_port)
+                udp_node = await _node_uses_udp(
+                    setting.xiaov2board_node_type, setting.xiaov2board_node_id
+                )
+                check = await asyncio.to_thread(
+                    probe_tcp, new_ip, setting.monitor_port, refused_is_reachable=udp_node
+                )
                 if not check["reachable"]:
                     await asyncio.sleep(3)
-                    check = await asyncio.to_thread(probe_tcp, new_ip, setting.monitor_port)
+                    check = await asyncio.to_thread(
+                        probe_tcp, new_ip, setting.monitor_port, refused_is_reachable=udp_node
+                    )
                 if not check["reachable"]:
                     raise RuntimeError(f"新 IP 连通性验证失败: {check['message']}")
                 await asyncio.to_thread(
@@ -1696,15 +1682,6 @@ async def update_settings(
         and not requested_id
     ):
         raise HTTPException(status_code=400, detail="双信号自动换 IP 要求先绑定面板节点")
-    effective_auto_change_ip = (
-        body.auto_change_ip
-        if "auto_change_ip" in body.model_fields_set
-        else bool(setting.auto_change_ip)
-    )
-    if effective_auto_change_ip and (
-        body.auto_change_ip is True or panel_fields.intersection(body.model_fields_set)
-    ):
-        await _reject_udp_node_auto_change_ip(requested_type, requested_id)
     if panel_fields.intersection(body.model_fields_set) and requested_id and requested_type:
         try:
             raw_for_binding = await asyncio.to_thread(ls.get_instance, ak, sk, region, name)

@@ -89,10 +89,6 @@ export default function InstanceDetailPage() {
     String(selectedMonitorNode?.protocol || '').trim().toLowerCase(),
   )
 
-  useEffect(() => {
-    if (udpMonitorNode) monitorForm.setFieldValue('auto_change_ip', false)
-  }, [monitorForm, udpMonitorNode])
-
   const loadRecentOperations = async () => {
     try {
       const res = await api.get<OperationLogList>('/logs/operations', {
@@ -635,7 +631,7 @@ export default function InstanceDetailPage() {
             valuePropName="checked"
             extra={
               udpMonitorNode
-                ? 'Hysteria2/TUIC 是 UDP 协议，无法进行独立 TCP 探测；仅依据面板心跳时禁止自动切换入口或更换 IP。'
+                ? 'Hysteria2/TUIC 是 UDP 协议：TCP 探测只判断 IP 是否被封，连上或被拒绝都算 IP 可达，超时算被封；连续超时但面板心跳在线时先切入口，再尝试 AWS 换 IP。需要防火墙放行探测端口的 TCP，否则会被误判为超时。'
                 : '默认关闭。TCP 连续失败但面板心跳仍在线时，先秒切健康入口；入口池耗尽才尝试 AWS 换 IP。两路都失败只告警。'
             }
             dependencies={["monitor_enabled", "node_binding"]}
@@ -649,7 +645,7 @@ export default function InstanceDetailPage() {
               }),
             ]}
           >
-            <Switch disabled={udpMonitorNode} />
+            <Switch />
           </Form.Item>
           {user?.is_admin ? (
             <Form.Item
