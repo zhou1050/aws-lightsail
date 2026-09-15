@@ -13,6 +13,7 @@ type EntryForm = {
   management_mode: 'direct' | 'dns'
   dnsmgr_domain_id?: number | null
   dnsmgr_record_id?: string | null
+  transport: 'tcp' | 'udp'
   note?: string | null
 }
 
@@ -93,8 +94,8 @@ export default function EntriesPage() {
     setRecords([])
     form.setFieldsValue(
       entry
-        ? { ...entry, management_mode: entry.management_mode || 'direct' }
-        : { service_port: 443, probe_port: null, management_mode: 'direct' },
+        ? { ...entry, management_mode: entry.management_mode || 'direct', transport: entry.transport || 'tcp' }
+        : { service_port: 443, probe_port: null, management_mode: 'direct', transport: 'tcp' },
     )
     setOpen(true)
     if (entry?.management_mode === 'dns' && entry.dnsmgr_domain_id) {
@@ -166,6 +167,12 @@ export default function EntriesPage() {
           },
           { title: '地址', render: (_, row) => `${row.host}:${row.service_port}` },
           { title: '探测端口', render: (_, row) => row.probe_port || row.service_port },
+          {
+            title: '协议类型',
+            render: (_, row) => row.transport === 'udp'
+              ? <Tag color="purple">UDP · 按 IP 探活</Tag>
+              : <Tag>TCP</Tag>,
+          },
           {
             title: '状态', dataIndex: 'status',
             render: (value) => {
@@ -282,6 +289,17 @@ export default function EntriesPage() {
             <Form.Item name="service_port" label="服务端口" rules={[{ required: true }]}><InputNumber min={1} max={65535} /></Form.Item>
             <Form.Item name="probe_port" label="探测端口" extra="留空则使用服务端口"><InputNumber min={1} max={65535} /></Form.Item>
           </Space>
+          <Form.Item
+            name="transport"
+            label="节点协议类型"
+            rules={[{ required: true }]}
+            extra="UDP（Hysteria2/TUIC）入口只监听 UDP，探活按 IP 是否被封判断：TCP 连上或被拒绝都算可达，只有超时算不可达。"
+          >
+            <Select options={[
+              { value: 'tcp', label: 'TCP（VLESS / AnyTLS 等）' },
+              { value: 'udp', label: 'UDP（Hysteria2 / TUIC）' },
+            ]} />
+          </Form.Item>
           <Form.Item name="note" label="备注"><Input.TextArea rows={2} /></Form.Item>
         </Form>
       </Modal>

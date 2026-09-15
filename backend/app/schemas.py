@@ -362,6 +362,7 @@ class EntryPointBase(BaseModel):
     management_mode: Literal["direct", "dns"] = "direct"
     dnsmgr_domain_id: int | None = Field(default=None, ge=1)
     dnsmgr_record_id: str | None = Field(default=None, min_length=1, max_length=255)
+    transport: Literal["tcp", "udp"] = "tcp"
     note: str | None = Field(default=None, max_length=255)
 
     @field_validator("name", "host")
@@ -385,6 +386,7 @@ class EntryPointUpdate(BaseModel):
     management_mode: Literal["direct", "dns"] | None = None
     dnsmgr_domain_id: int | None = Field(default=None, ge=1)
     dnsmgr_record_id: str | None = Field(default=None, min_length=1, max_length=255)
+    transport: Literal["tcp", "udp"] | None = None
     note: str | None = Field(default=None, max_length=255)
 
 

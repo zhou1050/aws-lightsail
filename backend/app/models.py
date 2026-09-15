@@ -177,6 +177,8 @@ class EntryPoint(Base):
     )
     dnsmgr_domain_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     dnsmgr_record_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # "udp" entries front hysteria2/tuic: a TCP reset still proves the IP is reachable.
+    transport: Mapped[str] = mapped_column(String(8), default="tcp", nullable=False)
     note: Mapped[str | None] = mapped_column(String(255), nullable=True)
     status: Mapped[str] = mapped_column(String(32), default="unknown", nullable=False, index=True)
     last_probe_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

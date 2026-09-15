@@ -1785,6 +1785,10 @@ async def update_instance_entry(
     if has_manual and (not body.manual_host or not body.manual_port):
         raise HTTPException(status_code=400, detail="manual_host 和 manual_port 必须同时填写")
 
+    # The bound node's protocol decides the probe semantics for every switch target.
+    udp_node = await _node_uses_udp(
+        setting.xiaov2board_node_type, setting.xiaov2board_node_id
+    )
     target_entry: EntryPoint | None = None
     if has_entry:
         target_entry = (
@@ -1798,6 +1802,7 @@ async def update_instance_entry(
             probe_target,
             target_entry.host,
             target_entry.probe_port or target_entry.service_port,
+            refused_is_reachable=udp_node,
         )
         # 探测结果独立落库；目标不可达时保证不会调用面板保存接口。
         target_entry.status = "healthy" if result["reachable"] else "unhealthy"
@@ -1824,7 +1829,9 @@ async def update_instance_entry(
     elif has_manual:
         target_host = body.manual_host or ""
         target_port = int(body.manual_port or 0)
-        result = await asyncio.to_thread(probe_target, target_host, target_port)
+        result = await asyncio.to_thread(
+            probe_target, target_host, target_port, refused_is_reachable=udp_node
+        )
         if not result["reachable"]:
             raise HTTPException(status_code=400, detail=f"手动入口不可达: {result['message']}")
     else:
@@ -1836,7 +1843,9 @@ async def update_instance_entry(
         target_port = int(setting.monitor_port or 443)
         if not target_host:
             raise HTTPException(status_code=400, detail="实例没有公网 IP")
-        result = await asyncio.to_thread(probe_target, target_host, target_port)
+        result = await asyncio.to_thread(
+            probe_target, target_host, target_port, refused_is_reachable=udp_node
+        )
         if not result["reachable"]:
             raise HTTPException(status_code=400, detail=f"实例入口不可达: {result['message']}")
 
@@ -1933,8 +1942,9 @@ async def probe_instance(
     port: int = Query(443, ge=1, le=65535),
     credential_id: int | None = Query(None),
     user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ) -> ProbeResult:
-    ak, sk, _cred = _keys(user, credential_id)
+    ak, sk, cred = _keys(user, credential_id)
     try:
         instance = await asyncio.to_thread(ls.get_instance, ak, sk, region, name)
     except ls.LightsailError as exc:
@@ -1942,5 +1952,11 @@ async def probe_instance(
     public_ip = instance.get("public_ip")
     if not public_ip:
         raise HTTPException(status_code=400, detail="实例没有公网 IP")
-    result = await asyncio.to_thread(probe_tcp, public_ip, port)
+    setting = get_setting(db, user.id, region, name, cred.id)
+    udp_node = bool(setting) and await _node_uses_udp(
+        setting.xiaov2board_node_type, setting.xiaov2board_node_id
+    )
+    result = await asyncio.to_thread(
+        probe_tcp, public_ip, port, refused_is_reachable=udp_node
+    )
     return ProbeResult(**result)

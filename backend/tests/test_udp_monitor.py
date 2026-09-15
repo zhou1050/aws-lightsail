@@ -302,5 +302,70 @@ class NodeUsesUdpTest(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(await instances._node_uses_udp("v2node", 7))
         self.assertFalse(await instances._node_uses_udp(None, None))
 
+class UdpEntryAndManualProbeTest(unittest.IsolatedAsyncioTestCase):
+    def test_entry_probe_target_refused_semantics(self):
+        from app.services import entry_points
+
+        with patch("app.services.entry_points.socket.create_connection", side_effect=ConnectionRefusedError(111, "refused")):
+            udp = entry_points.probe_target("203.0.113.10", 443, timeout=1, refused_is_reachable=True)
+            strict = entry_points.probe_target("203.0.113.10", 443, timeout=1)
+        self.assertTrue(udp["reachable"])
+        self.assertIn("UDP 入口按 IP 可达处理", udp["message"])
+        self.assertFalse(strict["reachable"])
+        with patch("app.services.entry_points.socket.create_connection", side_effect=TimeoutError("timed out")):
+            timeout = entry_points.probe_target("203.0.113.10", 443, timeout=1, refused_is_reachable=True)
+        self.assertFalse(timeout["reachable"])
+
+    def test_probe_entry_uses_entry_transport(self):
+        from datetime import datetime, timezone
+
+        from app.services import entry_points
+
+        result = {"reachable": True, "dns_ok": True, "dns_summary": "ip", "message": "ok",
+                  "checked_at": datetime.now(timezone.utc)}
+        for transport, expected in (("udp", True), ("tcp", False)):
+            row = SimpleNamespace(id=3, host="203.0.113.10", service_port=443, probe_port=None, transport=transport)
+            with patch("app.services.entry_points.probe_target", return_value=result) as probe:
+                entry_points.probe_entry(MagicMock(), row)
+            self.assertEqual(probe.call_args.kwargs["refused_is_reachable"], expected)
+
+    async def test_manual_probe_button_follows_bound_node_protocol(self):
+        user = SimpleNamespace(id=1, is_admin=True)
+        credential = SimpleNamespace(id=2)
+        setting = _setting()
+        for uses_udp in (True, False):
+            with (
+                patch.object(instances, "_keys", return_value=("ak", "sk", credential)),
+                patch.object(instances.ls, "get_instance", return_value={"public_ip": "198.51.100.8"}),
+                patch.object(instances, "get_setting", return_value=setting),
+                patch.object(instances, "_node_uses_udp", return_value=uses_udp),
+                patch.object(instances, "probe_tcp", return_value={
+                    "reachable": True, "host": "198.51.100.8", "port": 443, "ip": "198.51.100.8",
+                    "refused": uses_udp, "message": "ok",
+                }) as probe,
+            ):
+                result = await instances.probe_instance(
+                    "ap-northeast-1", "udp-node", port=443, credential_id=None, user=user, db=MagicMock()
+                )
+            probe.assert_called_once_with("198.51.100.8", 443, refused_is_reachable=uses_udp)
+            self.assertTrue(result.reachable)
+
+    async def test_manual_probe_without_setting_stays_strict(self):
+        with (
+            patch.object(instances, "_keys", return_value=("ak", "sk", SimpleNamespace(id=2))),
+            patch.object(instances.ls, "get_instance", return_value={"public_ip": "198.51.100.8"}),
+            patch.object(instances, "get_setting", return_value=None),
+            patch.object(instances, "_node_uses_udp") as uses_udp,
+            patch.object(instances, "probe_tcp", return_value={
+                "reachable": False, "host": "198.51.100.8", "port": 443, "message": "refused",
+            }) as probe,
+        ):
+            await instances.probe_instance(
+                "ap-northeast-1", "node", port=443, credential_id=None,
+                user=SimpleNamespace(id=1), db=MagicMock(),
+            )
+        uses_udp.assert_not_called()
+        probe.assert_called_once_with("198.51.100.8", 443, refused_is_reachable=False)
+
 if __name__ == "__main__":
     unittest.main()

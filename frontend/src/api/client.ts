@@ -141,6 +141,7 @@ export interface EntryPoint {
   management_mode: 'direct' | 'dns'
   dnsmgr_domain_id?: number | null
   dnsmgr_record_id?: string | null
+  transport: 'tcp' | 'udp'
   note?: string | null
   status: 'unknown' | 'healthy' | 'unhealthy' | string
   last_probe_at?: string | null

@@ -36,8 +36,18 @@ def add_log(
     return row
 
 
-def probe_target(host: str, port: int, timeout: float | None = None) -> dict:
-    """Resolve via public DNS and TCP-probe the literal IP. No database writes here."""
+def probe_target(
+    host: str,
+    port: int,
+    timeout: float | None = None,
+    *,
+    refused_is_reachable: bool = False,
+) -> dict:
+    """Resolve via public DNS and TCP-probe the literal IP. No database writes here.
+
+    ``refused_is_reachable`` is for UDP entries (hysteria2/tuic): a TCP reset proves
+    the IP answers, so only a timeout or other network error is unreachable.
+    """
     timeout = timeout or float(get_settings().ip_probe_timeout_seconds)
     checked_at = datetime.now(timezone.utc)
     try:
@@ -70,6 +80,30 @@ def probe_target(host: str, port: int, timeout: float | None = None) -> dict:
             "dns_summary": dns_summary,
             "message": f"TCP {label}:{port} 可达（{latency}ms）",
         }
+    except ConnectionRefusedError as exc:
+        if refused_is_reachable:
+            latency = round((time.perf_counter() - started) * 1000, 1)
+            return {
+                "reachable": True,
+                "refused": True,
+                "host": host,
+                "port": int(port),
+                "latency_ms": latency,
+                "checked_at": checked_at,
+                "dns_ok": True,
+                "dns_summary": dns_summary,
+                "message": f"TCP {label}:{port} 被拒绝，UDP 入口按 IP 可达处理（{latency}ms）",
+            }
+        return {
+            "reachable": False,
+            "host": host,
+            "port": int(port),
+            "latency_ms": None,
+            "checked_at": checked_at,
+            "dns_ok": True,
+            "dns_summary": dns_summary,
+            "message": f"TCP {label}:{port} 不可达: {exc}",
+        }
     except OSError as exc:
         return {
             "reachable": False,
@@ -84,7 +118,11 @@ def probe_target(host: str, port: int, timeout: float | None = None) -> dict:
 
 
 def probe_entry(db: Session, entry: EntryPoint) -> dict:
-    result = probe_target(entry.host, entry.probe_port or entry.service_port)
+    result = probe_target(
+        entry.host,
+        entry.probe_port or entry.service_port,
+        refused_is_reachable=getattr(entry, "transport", "tcp") == "udp",
+    )
     add_log(
         db,
         entry.id,

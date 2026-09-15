@@ -193,7 +193,7 @@ def update_entry(
         body.model_dump(exclude_unset=True), current=entry
     )
     for field, value in values.items():
-        if field in {"name", "host", "service_port"} and value is None:
+        if field in {"name", "host", "service_port", "transport"} and value is None:
             raise HTTPException(status_code=400, detail=f"{field} 不能为空")
         setattr(entry, field, value.strip() if isinstance(value, str) else value)
     probe_entry(db, entry)

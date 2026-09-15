@@ -380,6 +380,7 @@ def migrate_schema() -> None:
         )
         _add_column_if_missing("entry_points", "dnsmgr_domain_id INTEGER")
         _add_column_if_missing("entry_points", "dnsmgr_record_id VARCHAR(255)")
+        _add_column_if_missing("entry_points", "transport VARCHAR(8) DEFAULT 'tcp' NOT NULL")
 
 
 def init_db() -> None:
