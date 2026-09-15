@@ -22,6 +22,7 @@ import { filterSniOption, sniEntryOption } from '../utils/nodeSni'
 import {
   availableTemplateSni,
   templateBlockReason,
+  templateFixedSniWarning,
   templateLaunchFields,
   templateOptions,
   templateRequirementText,
@@ -673,6 +674,14 @@ export default function CreateInstancePage() {
                 options={unoccupiedSni.map(sniEntryOption)}
               />
             </Form.Item>
+          ) : null}
+          {user?.is_admin && selectedTemplateId && templateFixedSniWarning(selectedTemplate as Parameters<typeof templateFixedSniWarning>[0]) ? (
+            <Alert
+              type="warning"
+              showIcon
+              style={{ marginBottom: 24 }}
+              message={templateFixedSniWarning(selectedTemplate as Parameters<typeof templateFixedSniWarning>[0])}
+            />
           ) : null}
           {selectedTemplateId ? (
             <Alert

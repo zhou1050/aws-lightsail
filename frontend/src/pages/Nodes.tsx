@@ -19,6 +19,7 @@ import {
 import { nodePresets } from '../utils/nodePresets'
 import { sniGuidance } from '../utils/sniGuidance'
 import { fillSni, filterSniOption, saveNodeWithSni, sniOptions } from '../utils/nodeSni'
+import { templateSniColumnText } from '../utils/nodeTemplates'
 
 type JsonField = (typeof NODE_JSON_FIELDS)[number]
 type NodeFormValues = Partial<Omit<V2Node, JsonField | 'group_id'>> & {
@@ -412,7 +413,7 @@ export default function NodesPage() {
           { title: '协议', dataIndex: 'protocol', width: 110 },
           { title: '证书模式', width: 110, render: (_, node) => node.template_requirements?.cert_mode || '不需要' },
           { title: '需要域名', width: 100, render: (_, node) => node.template_requirements?.needs_domain ? '是' : '否' },
-          { title: '需要 REALITY SNI', width: 150, render: (_, node) => node.template_requirements?.needs_reality_sni ? '是（开通时选择）' : '否' },
+          { title: '需要 REALITY SNI', width: 150, render: (_, node) => templateSniColumnText(node) },
           { title: '配置体检', width: 150, render: (_, node) => <Button type="link" size="small" onClick={() => setHealthNode(node)}><Tag color={node.config_health?.has_errors ? 'red' : node.config_health?.ok ? 'green' : 'orange'}>{node.config_health?.ok ? '通过' : node.config_health?.has_errors ? `不可用：${node.config_health.issues.filter((item) => item.severity === 'error').length} 项错误` : `${node.config_health?.issues.length || 0} 项提示`}</Tag></Button> },
           { title: '操作', fixed: 'right', width: 130, render: (_, node) => <Space size="small"><Button type="link" size="small" onClick={() => openTemplate(node)}>编辑</Button><Popconfirm title={`确认删除模板 #${node.id}？`} onConfirm={() => void deleteNode(node)}><Button danger type="link" size="small" loading={acting === `delete:${node.id}`}>删除</Button></Popconfirm></Space> },
         ]} />

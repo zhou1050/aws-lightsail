@@ -821,7 +821,7 @@ async def create_instance(
         if requirements["needs_reality_sni"] and selected_template_sni is None:
             raise HTTPException(
                 status_code=400,
-                detail="所选 REALITY 模板没有固定 SNI，请选择一个未占用的合格 SNI",
+                detail="所选 REALITY 模板开通时必须选择一个未占用的合格 SNI",
             )
         if not requirements["needs_reality_sni"] and selected_template_sni is not None:
             raise HTTPException(status_code=400, detail="所选模板不需要 SNI")

@@ -607,6 +607,27 @@ class InstanceTemplateCreateTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("选择一个未占用的合格 SNI", raised.exception.detail)
         create_aws.assert_not_called()
 
+    async def test_fixed_sni_reality_template_still_requires_selection(self):
+        user = SimpleNamespace(id=1, is_admin=True)
+        credential = SimpleNamespace(id=2, account_label="test")
+        fixed_template = {
+            "protocol": "vless", "tls": 2,
+            "tls_settings": {"dest": "fixed.example.com", "server_name": "fixed.example.com"},
+        }
+        instances.xiaov2board.get_template_launch_context.return_value = {
+            "requirements": xiaov2board.template_requirements(fixed_template),
+            "health": {"has_errors": False, "issues": []}, "profile": None,
+        }
+        with (
+            patch.object(instances, "_keys", return_value=("ak", "sk", credential)),
+            patch.object(instances.ls, "create_instance") as create_aws,
+        ):
+            with self.assertRaises(HTTPException) as raised:
+                await instances.create_instance(_request(), user=user, db=MagicMock())
+        self.assertEqual(raised.exception.status_code, 400)
+        self.assertIn("选择一个未占用的合格 SNI", raised.exception.detail)
+        create_aws.assert_not_called()
+
     async def test_selected_template_sni_is_copied_and_bound_to_new_node(self):
         user = SimpleNamespace(id=1, is_admin=True, auto_stop_on_limit_default=False)
         credential = SimpleNamespace(id=2, account_label="test")

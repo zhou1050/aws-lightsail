@@ -92,3 +92,19 @@ test('HY2 self template shows neither domain nor SNI input', () => {
   assert.equal(mod.templateRequirementText(hy2('self')), '无需额外域名或 SNI')
   assert.match(mod.templateOptions([hy2('self')])[0].label, /无需额外域名或 SNI/)
 })
+
+test('fixed SNI REALITY template still requires selection and warns that leftovers are ignored', () => {
+  const fixed = template({ tls_settings: { dest: 'fixed.example', server_name: 'fixed.example' },
+    template_requirements: { cert_mode: null, needs_domain: false, needs_reality_sni: true, has_fixed_reality_sni: true } })
+  assert.equal(mod.templateRequirementText(fixed), '开通时需选择 REALITY SNI')
+  assert.deepEqual(mod.templateLaunchFields(fixed), { domain: false, sni: true })
+  assert.match(mod.templateFixedSniWarning(fixed), /残留了写死的 SNI，将被忽略，以此处选择为准/)
+  assert.equal(mod.templateSniColumnText(fixed), '是（开通时选择，模板残留 SNI 将被覆盖）')
+})
+
+test('clean REALITY and non-REALITY templates show no leftover SNI warning', () => {
+  assert.equal(mod.templateFixedSniWarning(template()), null)
+  assert.equal(mod.templateSniColumnText(template()), '是（开通时选择）')
+  assert.equal(mod.templateFixedSniWarning(hy2('self')), null)
+  assert.equal(mod.templateSniColumnText(hy2('http')), '否')
+})

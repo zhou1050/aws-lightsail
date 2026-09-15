@@ -39,6 +39,18 @@ export function templateRequirementText(node?: V2Node) {
   return parts.length ? parts.join('，') : '无需额外域名或 SNI'
 }
 
+export function templateFixedSniWarning(node?: V2Node) {
+  const requirements = node?.template_requirements
+  return requirements?.needs_reality_sni && requirements.has_fixed_reality_sni
+    ? '该模板残留了写死的 SNI，将被忽略，以此处选择为准。建议到节点管理重新保存模板。'
+    : null
+}
+
+export function templateSniColumnText(node?: V2Node) {
+  if (!node?.template_requirements?.needs_reality_sni) return '否'
+  return templateFixedSniWarning(node) ? '是（开通时选择，模板残留 SNI 将被覆盖）' : '是（开通时选择）'
+}
+
 export const templateSniRules = [{ required: true, message: '请选择一个未占用的合格 SNI' }]
 
 export function availableTemplateSni(entries: SniEntry[]) {

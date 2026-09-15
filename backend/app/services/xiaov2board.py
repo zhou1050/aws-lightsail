@@ -1294,6 +1294,23 @@ def _protocol_config_issues(
         if not isinstance(tls_settings, dict):
             tls_settings = {}
         if (
+            template_mode
+            and protocol == "vless"
+            and (
+                _is_configured_value(tls_settings.get("dest"))
+                or _is_configured_value(tls_settings.get("server_name"))
+            )
+        ):
+            issues.append(
+                _config_issue(
+                    "template_fixed_reality_sni",
+                    "tls_settings.server_name",
+                    "模板写死了 REALITY SNI（dest/server_name），同一个 SNI 只能绑定一个节点。",
+                    "开通实例时会以所选 SNI 覆盖；请在节点管理中编辑该模板并重新保存以清除。",
+                    severity="warning",
+                )
+            )
+        if (
             not template_mode
             and not _is_configured_value(tls_settings.get("server_name"))
         ):
@@ -1431,14 +1448,16 @@ def template_requirements(node: dict[str, Any]) -> dict[str, Any]:
         tls_settings = {}
     cert_mode = str(tls_settings.get("cert_mode") or "").strip().lower() or None
     fixed_reality_sni = bool(
-        tls_settings.get("dest") and tls_settings.get("server_name")
+        protocol == "vless"
+        and tls == 2
+        and (tls_settings.get("dest") or tls_settings.get("server_name"))
     )
     return {
         "cert_mode": cert_mode,
         "needs_domain": tls == 1 and cert_mode in {"http", "dns"},
-        "needs_reality_sni": (
-            protocol == "vless" and tls == 2 and not fixed_reality_sni
-        ),
+        # A REALITY template never pins an SNI: one SNI binds one node, so every
+        # launch selects from the library and overrides any leftover value.
+        "needs_reality_sni": protocol == "vless" and tls == 2,
         "has_fixed_reality_sni": fixed_reality_sni,
     }
 
