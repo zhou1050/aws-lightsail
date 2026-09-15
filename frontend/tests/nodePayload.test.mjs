@@ -119,3 +119,28 @@ test('preset JSON survives lazy form fields while explicit edits still win', () 
   assert.equal(merged.name, 'current')
   assert.equal(merged.flow, '')
 })
+
+test('server_port is locked only when the save updates an existing record', () => {
+  // Editing an existing template in template mode is a PUT: the listener cannot change.
+  assert.equal(mod.isServerPortLocked('template', { id: 36, is_template: true }), true)
+  // Editing an existing ordinary node is a PATCH: the listener cannot change.
+  assert.equal(mod.isServerPortLocked('node', { id: 14, is_template: false }), true)
+  // Creating a node, or saving a brand-new template, may choose the listener.
+  assert.equal(mod.isServerPortLocked('node', null), false)
+  assert.equal(mod.isServerPortLocked('template', null), false)
+  // Saving an existing ordinary node as a NEW template is a POST, so it stays editable.
+  assert.equal(mod.isServerPortLocked('template', { id: 14, is_template: false }), false)
+  assert.equal(
+    mod.SERVER_PORT_LOCKED_HINT,
+    '后端监听端口创建后不允许通过更新接口修改；如需更换，请新建节点或保存为新模板。',
+  )
+})
+
+test('a locked server_port is still submitted so the backend can compare it with the panel', () => {
+  // The panel save endpoint requires every field; the backend verifies equality and then
+  // echoes the panel's raw value. Dropping the field in the browser would break the save.
+  const payload = mod.buildNodePayload(
+    { ...switchedValues, server_port: 443, port: '443' }, catalog, hy2Form, 'template',
+  )
+  assert.equal(payload.server_port, 443)
+})

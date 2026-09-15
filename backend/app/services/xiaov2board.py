@@ -492,9 +492,9 @@ def _prepare_v2node_payload(
         text = str(payload["port"]).strip()
         payload["port"] = text if "-" in text else int(text)
     if "server_port" in payload:
-        value = payload["server_port"]
-        if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 65535:
-            raise Xiaov2boardError("server_port 必须是 1-65535 的整数")
+        payload["server_port"] = _single_port_number(
+            payload["server_port"], "server_port"
+        )
     if "protocol" in payload and payload["protocol"] not in V2NODE_PROTOCOLS:
         raise Xiaov2boardError("v2node protocol 不受支持")
     if "tls" in payload and payload["tls"] not in {0, 1, 2}:
@@ -602,6 +602,27 @@ def _validate_port_value(port: int | str) -> None:
         len(values) == 2 and values[0] > values[1]
     ):
         raise Xiaov2boardError("节点端口必须是 1-65535 的单端口或端口范围")
+
+
+def _single_port_number(value: Any, source: str) -> int:
+    """Return one listener port as an int, without guessing at malformed input.
+
+    The panel reads port fields back as either strings or numbers, and both are
+    genuine compatibility cases, so equality must be judged on the port number.
+    Ranges, blanks, booleans and non-digit text are rejected outright instead of
+    being coerced, because silently rewriting server_port would move the listener.
+    """
+    if isinstance(value, bool):
+        raise Xiaov2boardError(f"{source} 不是有效的单端口: {value!r}")
+    if isinstance(value, int):
+        number = value
+    elif isinstance(value, str) and value.strip().isdigit():
+        number = int(value.strip())
+    else:
+        raise Xiaov2boardError(f"{source} 不是有效的单端口: {value!r}")
+    if not 1 <= number <= 65535:
+        raise Xiaov2boardError(f"{source} 必须在 1-65535 之间: {value!r}")
+    return number
 
 
 def _validate_protocol_port(protocol: Any, port: Any) -> None:
@@ -1832,13 +1853,18 @@ def update_node(node_id: int, **fields: Any) -> dict[str, Any]:
         if node is None:
             raise Xiaov2boardError(f"找不到 Xiaov2board 节点 v2node#{node_id}")
         original_server_port = node.get("server_port")
-        if (
-            "server_port" in updates
-            and updates["server_port"] != original_server_port
-        ):
-            raise Xiaov2boardError(
-                "内部保护：server_port 必须与面板读回的原值一致"
-            )
+        # A malformed stored listener is reported, never repaired by echoing a guess.
+        original_port_number = _single_port_number(
+            original_server_port, f"面板读回的 v2node#{node_id} server_port"
+        )
+        if "server_port" in updates:
+            # The panel may read ports back as "443" or 443; compare the number,
+            # then drop the caller's copy so the save echoes the panel's raw value.
+            if updates["server_port"] != original_port_number:
+                raise Xiaov2boardError(
+                    "内部保护：server_port 必须与面板读回的原值一致"
+                )
+            updates.pop("server_port")
         payload = _editable_payload(node, node_id)
         original_tls = int(node.get("tls") or 0)
         final_tls = int(updates.get("tls", original_tls) or 0)

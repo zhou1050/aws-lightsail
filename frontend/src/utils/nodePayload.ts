@@ -7,6 +7,23 @@ export const NODE_JSON_FIELDS = [
 
 type PayloadValues = Record<string, unknown>
 
+export const SERVER_PORT_LOCKED_HINT =
+  '后端监听端口创建后不允许通过更新接口修改；如需更换，请新建节点或保存为新模板。'
+
+/**
+ * server_port can only be chosen when a record is created. The save will be an
+ * update — and the backend refuses a changed listener — when editing an existing
+ * node, or when editing an existing template in template mode. Saving an existing
+ * ordinary node as a new template is a create, so the port stays editable there.
+ */
+export function isServerPortLocked(
+  mode: NodeFormMode,
+  editing: { is_template?: boolean } | null | undefined,
+): boolean {
+  if (!editing) return false
+  return mode === 'template' ? Boolean(editing.is_template) : true
+}
+
 export function mergeNodeFormValues(
   preset: PayloadValues | undefined,
   submitted: PayloadValues,

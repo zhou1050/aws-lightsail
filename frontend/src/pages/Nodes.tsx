@@ -12,7 +12,8 @@ import {
   resolveNodeFormCapabilities, tabForValidationPath, updateJsonPath, validationPathsFromError,
 } from '../utils/nodeFormCapabilities'
 import {
-  NODE_JSON_FIELDS, buildNodePayload, inapplicableNodeFieldResets, mergeNodeFormValues,
+  NODE_JSON_FIELDS, SERVER_PORT_LOCKED_HINT, buildNodePayload, inapplicableNodeFieldResets,
+  isServerPortLocked, mergeNodeFormValues,
   normalizeClientPort,
 } from '../utils/nodePayload'
 import { nodePresets } from '../utils/nodePresets'
@@ -327,6 +328,7 @@ export default function NodesPage() {
     return <Form.Item label={label}><Input disabled={fixed} value={String(value ?? '')} onChange={(event) => change(event.target.value)} /></Form.Item>
   }
 
+  const serverPortLocked = isServerPortLocked(mode, editing)
   const basicSection = capabilities && <Row gutter={16}>
     <Col xs={24} md={8}><Form.Item name="group_id" label="用户组 ID" rules={[{ required: true, message: '至少填写一个用户组 ID' }]}><Select mode="tags" tokenSeparators={[',']} /></Form.Item></Col>
     <Col xs={24} md={8}><Form.Item name="name" label={mode === 'template' ? '模板名称' : '节点名称'} rules={[{ required: true }]}><Input placeholder={mode === 'template' ? '例如：HY2-真实证书-100M' : undefined} /></Form.Item></Col>
@@ -335,7 +337,7 @@ export default function NodesPage() {
       try { normalizeClientPort(value, Boolean(protocolCapability?.allows_port_range)); return Promise.resolve() }
       catch (error) { return Promise.reject(error) }
     } }]}><Input placeholder={protocolCapability?.allows_port_range ? '例如 52000-53000' : '例如 443'} /></Form.Item></Col>
-    <Col xs={12} md={6}><Form.Item name="server_port" label="后端端口 server_port" rules={[{ required: true }]}><InputNumber min={1} max={65535} style={{ width: '100%' }} /></Form.Item></Col>
+    <Col xs={12} md={6}><Form.Item name="server_port" label="后端端口 server_port" rules={[{ required: true }]} extra={serverPortLocked ? SERVER_PORT_LOCKED_HINT : undefined}><InputNumber min={1} max={65535} disabled={serverPortLocked} style={{ width: '100%' }} /></Form.Item></Col>
     <Col xs={12} md={6}><Form.Item name="protocol" label="协议" rules={[{ required: true }]}><Select options={capabilities.protocolOptions.map((value) => ({ value, label: value }))} onChange={applyProtocol} /></Form.Item></Col>
     <Col xs={12} md={6}><Form.Item name="rate" label="倍率 rate" rules={[{ required: true }]}><InputNumber min={0} step={0.1} style={{ width: '100%' }} /></Form.Item></Col>
   </Row>
