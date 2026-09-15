@@ -222,6 +222,22 @@ def _matching_a_records(
     ]
 
 
+def existing_a_records(
+    fqdn: str, binding: dict[str, Any] | None = None
+) -> list[dict[str, Any]]:
+    """Read-only lookup of managed A records already using this FQDN."""
+    target = binding or split_fqdn(fqdn)
+    records = list_records(int(target["domain_id"]))
+    return _matching_a_records(target["domain_name"], records, target["host"])
+
+
+def record_value_text(record: dict[str, Any]) -> str:
+    value = record.get("Value")
+    if isinstance(value, list):
+        return ", ".join(str(item) for item in value)
+    return str(value or "")
+
+
 def ensure_record_points_to_ip(fqdn: str, new_ip: str) -> dict[str, Any]:
     """Update an existing managed A record, or add it and return its binding."""
     binding = split_fqdn(fqdn)

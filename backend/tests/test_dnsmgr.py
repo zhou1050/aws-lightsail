@@ -192,5 +192,39 @@ class DnsmgrClientTest(unittest.TestCase):
         self.assertEqual(result["record_id"], "new-r")
 
 
+    @patch("app.services.dnsmgr.update_record")
+    @patch("app.services.dnsmgr.add_record")
+    @patch("app.services.dnsmgr.list_records")
+    @patch("app.services.dnsmgr.split_fqdn")
+    def test_existing_a_records_is_read_only_and_matches_only_a_records(
+        self, split, records, add, update
+    ):
+        split.return_value = {
+            "domain_id": 3,
+            "domain_name": "example.com",
+            "record_name": "hk1",
+            "host": "hk1.example.com",
+        }
+        records.return_value = [
+            {"RecordId": "r1", "Name": "hk1", "Type": "A", "Value": "198.51.100.7"},
+            {"RecordId": "r2", "Name": "hk1.example.com", "Type": "AAAA", "Value": "2001:db8::1"},
+            {"RecordId": "r3", "Name": "hk1", "Type": "CNAME", "Value": "other.example.com"},
+            {"RecordId": "r4", "Name": "hk2", "Type": "A", "Value": "198.51.100.8"},
+        ]
+
+        found = dnsmgr.existing_a_records("hk1.example.com")
+
+        self.assertEqual([record["RecordId"] for record in found], ["r1"])
+        self.assertEqual(dnsmgr.record_value_text(found[0]), "198.51.100.7")
+        self.assertEqual(dnsmgr.record_value_text({"Value": ["192.0.2.1", "192.0.2.2"]}), "192.0.2.1, 192.0.2.2")
+        records.assert_called_once_with(3)
+        add.assert_not_called()
+        update.assert_not_called()
+
+        split.reset_mock()
+        records.return_value = []
+        self.assertEqual(dnsmgr.existing_a_records("new.example.com", split.return_value), [])
+        split.assert_not_called()
+
 if __name__ == "__main__":
     unittest.main()

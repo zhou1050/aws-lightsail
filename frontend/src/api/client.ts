@@ -327,6 +327,20 @@ export interface V2NodeBatchDeleteResult {
   failed: { id: number; error: string }[]
 }
 
+export interface DnsmgrDomain {
+  id: number
+  name: string
+  typename?: string
+}
+
+export interface DnsmgrRecord {
+  RecordId: string | number
+  Name: string
+  Type: string
+  Value: string | string[]
+  LineName?: string
+}
+
 export interface SniEntry {
   id: number
   user_id: number

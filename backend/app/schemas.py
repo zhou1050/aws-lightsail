@@ -128,6 +128,7 @@ class InstanceCreate(BaseModel):
     takeover_bound_node: bool = False
     # Nginx 掩护档专用；服务端还会校验它属于 dnsmgr 已管理域名。
     target_hostname: str | None = Field(default=None, min_length=3, max_length=253)
+    confirm_dns_overwrite: bool = False
     monitor_enabled: bool = False
     monitor_port: int = Field(default=443, ge=1, le=65535)
     monitor_failure_threshold: int = Field(default=3, ge=2, le=10)

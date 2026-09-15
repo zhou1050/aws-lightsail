@@ -218,6 +218,7 @@ class InstanceTemplateCreateTest(unittest.IsolatedAsyncioTestCase):
                 "ensure_record_points_to_ip",
                 side_effect=update_dns,
             ) as ensure_dns,
+            patch.object(instances.dnsmgr, "existing_a_records", return_value=[]),
         ):
             result = await instances.create_instance(
                 _request(
@@ -586,6 +587,77 @@ class InstanceTemplateCreateTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("需要填写实例域名", raised.exception.detail)
         create_aws.assert_not_called()
 
+    def _http_template_context(self):
+        instances.xiaov2board.get_template_launch_context.return_value = {
+            "requirements": {
+                "cert_mode": "http", "needs_domain": True,
+                "needs_reality_sni": False, "has_fixed_reality_sni": False,
+            },
+            "health": {"has_errors": False, "issues": []}, "profile": None,
+        }
+
+    async def _create_with_existing_records(self, request, **records_patch):
+        user = SimpleNamespace(id=1, is_admin=True, auto_stop_on_limit_default=False)
+        credential = SimpleNamespace(id=2, account_label="test")
+        self._http_template_context()
+        binding = {
+            "domain_id": 3, "domain_name": "example.com",
+            "record_name": "hk1", "host": "hk1.example.com",
+        }
+        with (
+            patch.object(instances, "_keys", return_value=("ak", "sk", credential)),
+            patch.object(instances.dnsmgr, "split_fqdn", return_value=binding),
+            patch.object(instances.dnsmgr, "existing_a_records", **records_patch) as existing,
+            patch.object(instances.dnsmgr, "ensure_record_points_to_ip") as ensure_dns,
+            patch.object(instances, "_validate_unique_node_binding", side_effect=RuntimeError("reached creation")),
+            patch.object(instances.ls, "create_instance") as create_aws,
+        ):
+            try:
+                await instances.create_instance(request, user=user, db=MagicMock())
+            except HTTPException as exc:
+                return exc, existing, ensure_dns, create_aws
+            except RuntimeError as exc:
+                return exc, existing, ensure_dns, create_aws
+        raise AssertionError("create_instance unexpectedly finished")
+
+    async def test_existing_a_record_requires_confirmation_before_aws_create(self):
+        raised, existing, ensure_dns, create_aws = await self._create_with_existing_records(
+            _request(target_hostname="HK1.example.com", auto_change_ip=False),
+            return_value=[{"RecordId": "7", "Name": "hk1", "Type": "A", "Value": "198.51.100.7"}],
+        )
+        self.assertIsInstance(raised, HTTPException)
+        self.assertEqual(raised.status_code, 400)
+        self.assertIn("hk1.example.com 已有 A 记录指向 198.51.100.7", raised.detail)
+        existing.assert_called_once()
+        self.assertEqual(existing.call_args.args[0], "hk1.example.com")
+        ensure_dns.assert_not_called()
+        create_aws.assert_not_called()
+
+    async def test_confirmed_or_new_hostname_continues_to_creation(self):
+        records = [{"RecordId": "7", "Name": "hk1", "Type": "A", "Value": ["198.51.100.7"]}]
+        for request, patch_kwargs in (
+            (_request(target_hostname="hk1.example.com", auto_change_ip=False, confirm_dns_overwrite=True),
+             {"return_value": records}),
+            (_request(target_hostname="hk1.example.com", auto_change_ip=False), {"return_value": []}),
+        ):
+            raised, _existing, ensure_dns, create_aws = await self._create_with_existing_records(
+                request, **patch_kwargs
+            )
+            self.assertEqual(str(raised), "reached creation")
+            ensure_dns.assert_not_called()
+            create_aws.assert_not_called()
+
+    async def test_record_lookup_failure_blocks_creation(self):
+        raised, _existing, ensure_dns, create_aws = await self._create_with_existing_records(
+            _request(target_hostname="hk1.example.com", auto_change_ip=False, confirm_dns_overwrite=True),
+            side_effect=instances.dnsmgr.DnsmgrError("签名错误"),
+        )
+        self.assertIsInstance(raised, HTTPException)
+        self.assertEqual(raised.status_code, 400)
+        self.assertIn("读取 dnsmgr 解析记录失败", raised.detail)
+        ensure_dns.assert_not_called()
+        create_aws.assert_not_called()
+
     async def test_reality_template_requires_sni_before_aws_create(self):
         user = SimpleNamespace(id=1, is_admin=True)
         credential = SimpleNamespace(id=2, account_label="test")
@@ -673,6 +745,37 @@ class InstanceTemplateCreateTest(unittest.IsolatedAsyncioTestCase):
         bind.assert_called_once_with(
             db, entry, node_id=90, node_type="v2node", takeover=False
         )
+
+
+class ExistingNodeDnsConfirmationTest(unittest.IsolatedAsyncioTestCase):
+    async def test_existing_node_migration_reuses_hostname_without_overwrite_confirmation(self):
+        existing_entry = SimpleNamespace(id=9, host="edge.example.com")
+        db = MagicMock()
+        db.query.return_value.filter.return_value.first.return_value = existing_entry
+        profile = {
+            "profile": "nginx-cover", "cert_mode": "http", "host": "edge.example.com",
+            "xhttp_path": "/edge", "cert_file": "/etc/v2node/{domain}.cer",
+            "key_file": "/etc/v2node/{domain}.key",
+        }
+        with (
+            patch.object(instances.dnsmgr, "split_fqdn", return_value={
+                "domain_id": 3, "domain_name": "example.com",
+                "record_name": "edge", "host": "edge.example.com",
+            }),
+            patch.object(instances.dnsmgr, "existing_a_records") as existing_records,
+            patch.object(instances.ls, "build_instance_user_data"),
+        ):
+            plan = await instances._prepare_auto_deploy_plan(
+                db, SimpleNamespace(id=1),
+                instance_name="migrated", blueprint_id="ubuntu_24_04", root_password="pw-123456",
+                platform="LINUX_UNIX", startup_script=None, startup_script_mode="once",
+                enable_network_tuning=False, node_id=8, profile=profile,
+                agent_config=("https://panel.example.com", "token"),
+            )
+
+        existing_records.assert_not_called()
+        self.assertEqual(plan.target_hostname, "edge.example.com")
+        self.assertIs(plan.existing_dns_entry, existing_entry)
 
 
 if __name__ == "__main__":

@@ -15,9 +15,23 @@ import {
 } from 'antd'
 import { useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import api, { CredentialItem, CredentialOut, SniEntry, V2NodeConfigHealth, getErrorMessage } from '../api/client'
+import api, {
+  CredentialItem,
+  CredentialOut,
+  DnsmgrDomain,
+  DnsmgrRecord,
+  SniEntry,
+  V2NodeConfigHealth,
+  getErrorMessage,
+} from '../api/client'
 import { useAuth } from '../auth/AuthContext'
 import { formatRegionOption } from '../utils/regions'
+import {
+  buildTargetHostname,
+  matchingARecords,
+  recordValueText,
+  subdomainError,
+} from '../utils/instanceDomain'
 import { filterSniOption, sniEntryOption } from '../utils/nodeSni'
 import {
   availableTemplateSni,
@@ -200,7 +214,13 @@ export default function CreateInstancePage() {
   const [loadingMeta, setLoadingMeta] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [selectedPlatform, setSelectedPlatform] = useState<string | undefined>()
+  const [dnsDomains, setDnsDomains] = useState<DnsmgrDomain[]>([])
+  const [dnsDomainsStatus, setDnsDomainsStatus] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle')
+  const [dnsDomainsError, setDnsDomainsError] = useState<string>()
+  const [dnsRecords, setDnsRecords] = useState<Record<number, DnsmgrRecord[] | 'loading' | { error: string }>>({})
   const selectedTemplateId = Form.useWatch('node_template_id', form)
+  const targetDomainId = Form.useWatch('target_domain_id', form)
+  const targetSubdomain = Form.useWatch('target_subdomain', form)
   const selectedNodeBinding = Form.useWatch('node_binding', form)
   const autoDeployV2Node = Form.useWatch('auto_deploy_v2node', form)
   const navigate = useNavigate()
@@ -222,6 +242,15 @@ export default function CreateInstancePage() {
   const autoDeployableSelection = Boolean(selectedAutoDeployNode && !autoDeployReason)
   const templateFields = templateLaunchFields(selectedTemplate as Parameters<typeof templateLaunchFields>[0])
   const unoccupiedSni = availableTemplateSni(sniEntries)
+  const needsTargetDomain = Boolean(user?.is_admin && selectedTemplateId && templateFields.domain)
+  const selectedDnsDomain = dnsDomains.find((domain) => domain.id === Number(targetDomainId))
+  const targetHostname = selectedDnsDomain && !subdomainError(targetSubdomain, selectedDnsDomain.name)
+    ? buildTargetHostname(targetSubdomain, selectedDnsDomain.name)
+    : undefined
+  const selectedDomainRecords = selectedDnsDomain ? dnsRecords[selectedDnsDomain.id] : undefined
+  const conflictingRecords = targetHostname && selectedDnsDomain && Array.isArray(selectedDomainRecords)
+    ? matchingARecords(selectedDnsDomain.name, selectedDomainRecords, targetHostname)
+    : []
   const nginxCoverSelected = Boolean(
     selectedAutoDeployNode?.listen_ip === '127.0.0.1'
     && Number(selectedAutoDeployNode?.tls) === 1,
@@ -255,6 +284,43 @@ export default function CreateInstancePage() {
       setSniEntries(sniRes.data || [])
     }).catch(() => { setPanelNodes([]); setSniEntries([]) })
   }, [user?.is_admin])
+
+  useEffect(() => {
+    if (!needsTargetDomain || dnsDomainsStatus !== 'idle') return
+    setDnsDomainsStatus('loading')
+    void api.get<{ domains: DnsmgrDomain[] }>('/integrations/dnsmgr/domains')
+      .then((res) => {
+        setDnsDomains(res.data.domains || [])
+        setDnsDomainsStatus('ready')
+      })
+      .catch((err) => {
+        setDnsDomainsError(getErrorMessage(err))
+        setDnsDomainsStatus('error')
+      })
+  }, [needsTargetDomain, dnsDomainsStatus])
+
+  useEffect(() => {
+    if (needsTargetDomain && dnsDomains.length === 1 && !form.getFieldValue('target_domain_id')) {
+      form.setFieldValue('target_domain_id', dnsDomains[0].id)
+    }
+  }, [needsTargetDomain, dnsDomains, selectedTemplateId])
+
+  useEffect(() => {
+    const domainId = selectedDnsDomain?.id
+    if (!needsTargetDomain || domainId === undefined || dnsRecords[domainId] !== undefined) return
+    setDnsRecords((current) => ({ ...current, [domainId]: 'loading' }))
+    void api.get<{ records: DnsmgrRecord[] }>(`/integrations/dnsmgr/domains/${domainId}/records`)
+      .then((res) => setDnsRecords((current) => ({ ...current, [domainId]: res.data.records || [] })))
+      .catch((err) => setDnsRecords((current) => ({ ...current, [domainId]: { error: getErrorMessage(err) } })))
+  }, [needsTargetDomain, selectedDnsDomain?.id, dnsRecords])
+
+  useEffect(() => {
+    form.setFieldValue('confirm_dns_overwrite', false)
+  }, [targetHostname])
+
+  const resetTargetDomain = () => {
+    form.setFieldsValue({ target_subdomain: undefined, target_domain_id: undefined, confirm_dns_overwrite: false })
+  }
 
   const loadRegions = async (credentialId: number) => {
     try {
@@ -341,8 +407,16 @@ export default function CreateInstancePage() {
                 node_binding: nodeBinding,
                 node_template_id: nodeTemplateId,
                 template_sni_id: templateSniId,
+                target_subdomain: targetSubdomainValue,
+                target_domain_id: targetDomainIdValue,
+                confirm_dns_overwrite: confirmDnsOverwrite,
                 ...payload
               } = values
+              const targetDomain = dnsDomains.find((domain) => domain.id === Number(targetDomainIdValue))
+              if (targetDomain && targetSubdomainValue) {
+                payload.target_hostname = buildTargetHostname(targetSubdomainValue, targetDomain.name)
+                if (confirmDnsOverwrite) payload.confirm_dns_overwrite = true
+              }
               if (nodeBinding) {
                 const [nodeType, nodeId] = String(nodeBinding).split(':')
                 payload.xiaov2board_node_type = nodeType
@@ -538,7 +612,7 @@ export default function CreateInstancePage() {
                 }))}
                 onChange={(value) => {
                   form.setFieldValue('takeover_bound_node', false)
-                  form.setFieldValue('target_hostname', undefined)
+                  resetTargetDomain()
                   if (value) {
                     form.setFieldValue('node_template_id', undefined)
                     const node = bindablePanelNodes.find(
@@ -588,7 +662,7 @@ export default function CreateInstancePage() {
                     form.setFieldValue('node_binding', undefined)
                     form.setFieldValue('takeover_bound_node', false)
                   }
-                  form.setFieldValue('target_hostname', undefined)
+                  resetTargetDomain()
                   form.setFieldValue('template_sni_id', undefined)
                   const template = templateNodes.find((node) => node.id === Number(value))
                   if (template && templateBlockReason(template as Parameters<typeof templateBlockReason>[0])) {
@@ -639,26 +713,98 @@ export default function CreateInstancePage() {
                   || Boolean(selectedPlatform?.toUpperCase().includes('WIN'))
                 }
                 onChange={(enabled) => {
-                  if (!enabled) form.setFieldValue('target_hostname', undefined)
+                  if (!enabled) resetTargetDomain()
                 }}
               />
             </Form.Item>
           ) : null}
-          {user?.is_admin && selectedTemplateId && templateFields.domain ? (
-            <Form.Item
-              name="target_hostname"
-              label="实例域名"
-              extra="cert_mode=http/dns 的模板需要每台实例独享的 FQDN；创建后沿用现有 dnsmgr 流程自动指向新公网 IP。"
-              rules={[
-                { required: true, message: '请输入该实例独享的目标主机名' },
-                {
-                  pattern: /^(?=.{3,253}\.?$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.?$/,
-                  message: '请输入有效的完整域名，例如 edge1.example.com',
-                },
-              ]}
-            >
-              <Input placeholder="edge1.example.com" autoComplete="off" />
-            </Form.Item>
+          {needsTargetDomain ? (
+            <>
+              <Form.Item
+                label="实例域名"
+                required
+                extra={targetHostname
+                  ? `完整域名：${targetHostname}`
+                  : 'cert_mode=http/dns 的模板需要每台实例独享的域名：主域名从 dnsmgr 选择，子域名自定义；创建后自动指向新公网 IP。'}
+              >
+                <Space.Compact style={{ width: '100%' }}>
+                  <Form.Item
+                    name="target_subdomain"
+                    noStyle
+                    dependencies={['target_domain_id']}
+                    rules={[{
+                      validator: async (_, value) => {
+                        const problem = subdomainError(value, selectedDnsDomain?.name)
+                        if (problem) throw new Error(problem)
+                      },
+                    }]}
+                  >
+                    <Input placeholder="子域名，例如 hk1" autoComplete="off" style={{ width: '45%' }} />
+                  </Form.Item>
+                  <Form.Item
+                    name="target_domain_id"
+                    noStyle
+                    rules={[{
+                      validator: async (_, value) => {
+                        if (!value) throw new Error('请选择主域名')
+                        const records = dnsRecords[Number(value)]
+                        if (records === undefined || records === 'loading') throw new Error('正在读取主域名解析记录，请稍后再提交')
+                        if (!Array.isArray(records)) throw new Error(`读取解析记录失败，无法确认子域名是否已被使用：${records.error}`)
+                      },
+                    }]}
+                  >
+                    <Select
+                      showSearch
+                      optionFilterProp="label"
+                      loading={dnsDomainsStatus === 'loading'}
+                      placeholder={dnsDomainsStatus === 'error' ? 'dnsmgr 主域名读取失败' : '选择主域名'}
+                      style={{ width: '55%' }}
+                      options={dnsDomains.map((domain) => ({ value: domain.id, label: `.${domain.name}` }))}
+                    />
+                  </Form.Item>
+                </Space.Compact>
+              </Form.Item>
+              {dnsDomainsStatus === 'error' ? (
+                <Alert
+                  type="error"
+                  showIcon
+                  style={{ marginBottom: 24 }}
+                  message="dnsmgr 未配置或读取失败，无法为该模板签发证书"
+                  description={dnsDomainsError}
+                />
+              ) : null}
+              {selectedDomainRecords && !Array.isArray(selectedDomainRecords) && selectedDomainRecords !== 'loading' ? (
+                <Alert
+                  type="error"
+                  showIcon
+                  style={{ marginBottom: 24 }}
+                  message="读取主域名解析记录失败，无法确认子域名是否已被使用"
+                  description={selectedDomainRecords.error}
+                />
+              ) : null}
+              {conflictingRecords.length ? (
+                <>
+                  <Alert
+                    type="warning"
+                    showIcon
+                    style={{ marginBottom: 12 }}
+                    message={`该子域名已有 A 记录指向 ${conflictingRecords.map(recordValueText).join('、')}，创建后将改指向新实例`}
+                  />
+                  <Form.Item
+                    name="confirm_dns_overwrite"
+                    valuePropName="checked"
+                    preserve={false}
+                    rules={[{
+                      validator: async (_, checked) => {
+                        if (!checked) throw new Error('请勾选确认后再创建，或换一个子域名')
+                      },
+                    }]}
+                  >
+                    <Checkbox>确认把 {targetHostname} 改指向新实例</Checkbox>
+                  </Form.Item>
+                </>
+              ) : null}
+            </>
           ) : null}
           {user?.is_admin && selectedTemplateId && templateFields.sni ? (
             <Form.Item

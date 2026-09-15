@@ -809,6 +809,27 @@ async def create_instance(
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
             template_hostname = str(dns_target["host"])
             template_tls_overrides = {"server_name": template_hostname}
+            # ensure_record_points_to_ip repoints an existing record; a new node must
+            # never silently take over a hostname that is already in use.
+            try:
+                existing_records = await asyncio.to_thread(
+                    dnsmgr.existing_a_records, template_hostname, dns_target
+                )
+            except dnsmgr.DnsmgrError as exc:
+                raise HTTPException(
+                    status_code=400, detail=f"读取 dnsmgr 解析记录失败: {exc}"
+                ) from exc
+            if existing_records and not body.confirm_dns_overwrite:
+                values = "、".join(
+                    dnsmgr.record_value_text(record) or "未知" for record in existing_records
+                )
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"子域名 {template_hostname} 已有 A 记录指向 {values}，"
+                        "如确认改指向新实例请勾选确认"
+                    ),
+                )
         elif body.target_hostname:
             raise HTTPException(
                 status_code=400,

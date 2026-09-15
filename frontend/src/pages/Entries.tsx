@@ -1,7 +1,7 @@
 import { Alert, Button, Form, Input, InputNumber, Modal, Popconfirm, Select, Space, Table, Tag, Typography, message } from 'antd'
 import { useEffect, useState } from 'react'
 import dayjs from 'dayjs'
-import api, { EntryPoint, getErrorMessage } from '../api/client'
+import api, { DnsmgrDomain, DnsmgrRecord, EntryPoint, getErrorMessage } from '../api/client'
 import StatusDot from '../components/StatusDot'
 import { entryStatusMeta } from '../utils/status'
 
@@ -14,15 +14,6 @@ type EntryForm = {
   dnsmgr_domain_id?: number | null
   dnsmgr_record_id?: string | null
   note?: string | null
-}
-
-type DnsmgrDomain = { id: number; name: string; typename?: string }
-type DnsmgrRecord = {
-  RecordId: string | number
-  Name: string
-  Type: string
-  Value: string | string[]
-  LineName?: string
 }
 
 const fqdn = (domain: string, record: string) => {
