@@ -315,6 +315,13 @@ export default function CreateInstancePage() {
   }, [needsTargetDomain, selectedDnsDomain?.id, dnsRecords])
 
   useEffect(() => {
+    // The domain rule reflects record loading; re-run it so a stale "loading" error clears.
+    if (selectedDomainRecords !== 'loading' && form.isFieldTouched('target_domain_id')) {
+      void form.validateFields(['target_domain_id']).catch(() => undefined)
+    }
+  }, [selectedDomainRecords])
+
+  useEffect(() => {
     form.setFieldValue('confirm_dns_overwrite', false)
   }, [targetHostname])
 
