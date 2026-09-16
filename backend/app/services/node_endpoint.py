@@ -2,9 +2,11 @@
 
 A node whose panel host is an IP gets that host rewritten. A node whose host is a
 domain keeps the domain forever: real certificates (HTTP-01/DNS-01) and client
-subscriptions depend on it, so only its dnsmgr A record moves. Every domain change
-is planned before any AWS mutation, so an unmanaged or unexpected record stops the
-IP change instead of being discovered half-way through it.
+subscriptions depend on it, so only its dnsmgr A record moves. The address AWS
+reports is authoritative, so the record is repointed at it regardless of what it
+holds now; the record is created when missing. Only cases this code cannot act on
+safely — a domain dnsmgr does not manage, or several A records for one name — stop
+the IP change, and they are detected before any AWS mutation.
 """
 
 from __future__ import annotations
@@ -40,7 +42,10 @@ def _is_ip(value: str) -> bool:
 
 
 def plan_ip_change(node_type: str, node_id: int, old_ip: str | None) -> EndpointPlan:
-    """Decide how an IP change reaches clients; raise before AWS is touched if it cannot."""
+    """Decide how an IP change reaches clients; raise before AWS is touched if it cannot.
+
+    ``old_ip`` is only remembered for rollback; it is never used to veto the change.
+    """
     label = f"{node_type}#{node_id}"
     node = next(
         (
@@ -64,17 +69,10 @@ def plan_ip_change(node_type: str, node_id: int, old_ip: str | None) -> Endpoint
         records = dnsmgr.existing_a_records(host, binding)
     except dnsmgr.DnsmgrError as exc:
         raise NodeEndpointError(f"{guard}：{exc}") from exc
-    if not records:
-        raise NodeEndpointError(f"{guard}：dnsmgr 中没有 {host} 的 A 记录")
     if len(records) > 1:
         raise NodeEndpointError(f"{guard}：{host} 存在多条 A 记录，无法安全选择")
-    current = dnsmgr.record_value_text(records[0]).strip()
-    if old_ip and current != old_ip:
-        raise NodeEndpointError(
-            f"{guard}：A 记录当前指向 {current or '空'}，不是本机 IP {old_ip}"
-        )
-    record_id = records[0].get("RecordId")
-    if record_id in {None, ""}:
+    record_id = records[0].get("RecordId") if records else None
+    if records and record_id in {None, ""}:
         raise NodeEndpointError(f"{guard}：dnsmgr 解析记录缺少 RecordId")
     return EndpointPlan(
         node_type,
@@ -82,7 +80,7 @@ def plan_ip_change(node_type: str, node_id: int, old_ip: str | None) -> Endpoint
         host,
         "dns",
         domain_id=int(binding["domain_id"]),
-        record_id=str(record_id),
+        record_id=str(record_id) if record_id else None,
         old_ip=old_ip,
     )
 
@@ -91,7 +89,11 @@ def apply_ip_change(
     plan: EndpointPlan, new_ip: str, *, port: int | str | None = None
 ) -> dict[str, Any]:
     if plan.mode == "dns":
-        result = dnsmgr.update_record(int(plan.domain_id), str(plan.record_id), new_ip)
+        # The AWS address wins: repoint whatever the record holds, or create it.
+        if plan.record_id:
+            result = dnsmgr.update_record(int(plan.domain_id), str(plan.record_id), new_ip)
+        else:
+            result = dnsmgr.ensure_record_points_to_ip(plan.host, new_ip)
         return {**result, "mode": "dns", "host": plan.host}
     if port is None:
         result = xiaov2board.sync_node_ip(plan.node_type, plan.node_id, new_ip)
@@ -104,9 +106,8 @@ def rollback_ip_change(
     plan: EndpointPlan, previous_address: str, *, port: int | str | None = None
 ) -> None:
     if plan.mode == "dns":
-        dnsmgr.update_record(
-            int(plan.domain_id), str(plan.record_id), plan.old_ip or previous_address
-        )
+        # Rolling back means the machine keeps its old address, so the record follows it.
+        dnsmgr.ensure_record_points_to_ip(plan.host, plan.old_ip or previous_address)
         return
     if port is None:
         xiaov2board.sync_node_ip(plan.node_type, plan.node_id, previous_address)

@@ -42,6 +42,7 @@ class PlanIpChangeTest(unittest.TestCase):
             patch.object(node_endpoint.dnsmgr, "split_fqdn", return_value=_BINDING),
             patch.object(node_endpoint.dnsmgr, "existing_a_records", return_value=[_record()]),
             patch.object(node_endpoint.dnsmgr, "update_record", return_value={"old_value": "198.51.100.8"}) as update,
+            patch.object(node_endpoint.dnsmgr, "ensure_record_points_to_ip", return_value={"created": False}) as ensure,
             patch.object(node_endpoint.xiaov2board, "sync_node_ip") as sync,
         ):
             plan = node_endpoint.plan_ip_change("v2node", 7, "198.51.100.8")
@@ -50,8 +51,8 @@ class PlanIpChangeTest(unittest.TestCase):
 
         self.assertEqual((plan.mode, plan.domain_id, plan.record_id), ("dns", 3, "r7"))
         self.assertEqual(result["mode"], "dns")
-        self.assertEqual(update.call_args_list[0].args, (3, "r7", "203.0.113.20"))
-        self.assertEqual(update.call_args_list[1].args, (3, "r7", "198.51.100.8"))
+        update.assert_called_once_with(3, "r7", "203.0.113.20")
+        ensure.assert_called_once_with("hk1.example.com", "198.51.100.8")
         sync.assert_not_called()
 
     def test_domain_host_that_cannot_move_safely_is_refused(self):
@@ -60,9 +61,7 @@ class PlanIpChangeTest(unittest.TestCase):
         cases = [
             ({"is_configured": False}, "dnsmgr 未启用"),
             ({"split_fqdn": dnsmgr.DnsmgrError("目标主机名 hk1.example.com 不属于 dnsmgr 已管理的任何域名")}, "不属于 dnsmgr"),
-            ({"records": []}, "没有 hk1.example.com 的 A 记录"),
             ({"records": [_record(), _record(record_id="r8")]}, "多条 A 记录"),
-            ({"records": [_record(value="192.0.2.99")]}, "当前指向 192.0.2.99，不是本机 IP 198.51.100.8"),
         ]
         for overrides, expected in cases:
             with self.subTest(expected=expected):
@@ -81,6 +80,39 @@ class PlanIpChangeTest(unittest.TestCase):
                         node_endpoint.plan_ip_change("v2node", 7, "198.51.100.8")
                 self.assertIn("为避免把域名改成 IP，本次不换 IP", str(raised.exception))
                 self.assertIn(expected, str(raised.exception))
+
+    def test_aws_address_wins_over_whatever_the_record_holds(self):
+        # The AWS-reported IP is authoritative: a record pointing elsewhere is repointed.
+        with (
+            patch.object(node_endpoint.xiaov2board, "list_nodes", return_value=_node("hk1.example.com")),
+            patch.object(node_endpoint.dnsmgr, "is_configured", return_value=True),
+            patch.object(node_endpoint.dnsmgr, "split_fqdn", return_value=_BINDING),
+            patch.object(node_endpoint.dnsmgr, "existing_a_records", return_value=[_record(value="192.0.2.99")]),
+            patch.object(node_endpoint.dnsmgr, "update_record", return_value={"old_value": "192.0.2.99"}) as update,
+        ):
+            plan = node_endpoint.plan_ip_change("v2node", 7, "198.51.100.8")
+            node_endpoint.apply_ip_change(plan, "203.0.113.20")
+
+        self.assertEqual(plan.mode, "dns")
+        update.assert_called_once_with(3, "r7", "203.0.113.20")
+
+    def test_missing_record_is_created_and_rollback_points_back_to_old_ip(self):
+        with (
+            patch.object(node_endpoint.xiaov2board, "list_nodes", return_value=_node("hk1.example.com")),
+            patch.object(node_endpoint.dnsmgr, "is_configured", return_value=True),
+            patch.object(node_endpoint.dnsmgr, "split_fqdn", return_value=_BINDING),
+            patch.object(node_endpoint.dnsmgr, "existing_a_records", return_value=[]),
+            patch.object(node_endpoint.dnsmgr, "ensure_record_points_to_ip", return_value={"created": True}) as ensure,
+            patch.object(node_endpoint.dnsmgr, "update_record") as update,
+        ):
+            plan = node_endpoint.plan_ip_change("v2node", 7, "198.51.100.8")
+            node_endpoint.apply_ip_change(plan, "203.0.113.20")
+            node_endpoint.rollback_ip_change(plan, "198.51.100.8")
+
+        self.assertIsNone(plan.record_id)
+        self.assertEqual(ensure.call_args_list[0].args, ("hk1.example.com", "203.0.113.20"))
+        self.assertEqual(ensure.call_args_list[1].args, ("hk1.example.com", "198.51.100.8"))
+        update.assert_not_called()
 
     def test_missing_node_is_refused(self):
         with patch.object(node_endpoint.xiaov2board, "list_nodes", return_value=[]):
@@ -146,6 +178,7 @@ class MonitorEndpointTest(unittest.TestCase):
             patch.object(ip_monitor, "probe_tcp", return_value={"reachable": True, "message": "ok"}),
             patch.object(node_endpoint.dnsmgr, "update_record", side_effect=update_side_effect,
                          return_value={"old_value": "198.51.100.8"}) as update,
+            patch.object(node_endpoint.dnsmgr, "ensure_record_points_to_ip", return_value={"created": False}),
             patch.object(ip_monitor.xiaov2board, "sync_node_ip") as sync,
             patch.object(node_endpoint.xiaov2board, "sync_node_ip") as endpoint_sync,
             patch.object(ip_monitor.ls, "release_static_ip"),

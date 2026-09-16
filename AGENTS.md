@@ -241,8 +241,9 @@ Hysteria2/TUIC 的 `network` 只是保存接口兼容占位，面板 UI 不展�
 
 - **节点 host 是域名时，换 IP（自动 / 手动 / 换机）只改 dnsmgr A 记录，绝不把面板 host 改成 IP。**
   真实证书续期和客户端订阅都依赖这个域名。统一走 `node_endpoint.plan_ip_change` → `apply_ip_change` →
-  失败时 `rollback_ip_change`，并且必须在调用 AWS 换 IP 之前完成预检。域名不在 dnsmgr 管理下、没有 A 记录、
-  有多条记录，或记录不指向本机旧 IP 时一律不换 IP；自动换 IP 标为 `needs_confirmation`，只在状态变化时告警。
+  失败时 `rollback_ip_change`，并且必须在调用 AWS 换 IP 之前完成预检。**IP 以 AWS 返回的为准**：不核对 A 记录
+  旧值，直接改成新 IP，记录不存在就新建。只有域名不在 dnsmgr 管理下、或同名有多条 A 记录（无法判断改哪条）
+  时才不换 IP；自动换 IP 遇到这两种情况标为 `needs_confirmation`，只在状态变化时告警。
   从模板开通的真实证书实例**不建 DNS 入口**：建了入口探测会去连域名，TTL 生效前测到旧 IP，可能误判再次换 IP。
 
 - **永远不要写 `server_port`。** v2board 的节点有两个端口字段：`port` 是客户端连接端口，
