@@ -38,10 +38,10 @@ export default function LoginPage() {
     >
       <Card style={{ width: 400, boxShadow: '0 12px 40px rgba(0,0,0,.25)' }}>
         <Typography.Title level={3} style={{ textAlign: 'center', marginBottom: 8 }}>
-          Lightsail 管理平台
+          NodeKeeper
         </Typography.Title>
         <Typography.Paragraph type="secondary" style={{ textAlign: 'center' }}>
-          登录后绑定 AWS Key 管理实例
+          登录后绑定 AWS Key，管理云服务器与面板节点
         </Typography.Paragraph>
         {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }} />}
         <Form layout="vertical" onFinish={onFinish} initialValues={{ username: 'admin' }}>

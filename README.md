@@ -1,6 +1,9 @@
-# AWS Lightsail 管理平台
+# NodeKeeper
 
-通过 Docker 部署、面向个人运维的 Lightsail 与 XiaoV2board 联动管理网站。
+> 原名「AWS Lightsail 管理平台」。仓库目录、Docker 镜像与数据卷仍沿用 `aws-lightsail`，改名只涉及界面与文档。
+
+通过 Docker 部署、面向个人运维的代理节点控制台：在 AWS Lightsail 上开机、自动部署后端程序、
+把节点挂进 XiaoV2board 面板，并在节点被封锁或流量超限时自动自愈。
 
 ## 功能
 

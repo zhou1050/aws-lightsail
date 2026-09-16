@@ -87,7 +87,7 @@ export default function AppLayout() {
   )
   const brand = (
     <div style={{ color: '#fff', padding: '16px', fontWeight: 700, fontSize: 16 }}>
-      Lightsail
+      NodeKeeper
     </div>
   )
 
@@ -136,7 +136,7 @@ export default function AppLayout() {
               菜单
             </Button>
           ) : (
-            <Typography.Text type="secondary">AWS Lightsail 管理平台</Typography.Text>
+            <Typography.Text type="secondary">NodeKeeper · 节点与实例控制台</Typography.Text>
           )}
           <div style={{ display: 'flex', gap: isMobile ? 8 : 16, alignItems: 'center', minWidth: 0 }}>
             <Typography.Text ellipsis style={{ maxWidth: isMobile ? 120 : undefined }}>
