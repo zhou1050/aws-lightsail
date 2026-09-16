@@ -103,9 +103,11 @@ class NodeProtocolMatrixTest(unittest.TestCase):
                 )
 
     def test_hysteria2_rejects_inapplicable_network_fields(self):
+        # network="tcp" is the value the panel's /save forces onto every QUIC row,
+        # so it is no longer reported; a transport copied from another protocol is.
         node = _node(
             "hysteria2",
-            network="tcp",
+            network="ws",
             network_settings={"path": "/copied-from-vless"},
         )
         issues = xiaov2board.inspect_v2node_config(node)["issues"]
@@ -241,3 +243,38 @@ class NodeProtocolMatrixTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PanelInjectedFieldsTest(unittest.TestCase):
+    """面板给每行补的默认值不是用户填错的配置，不应报成「协议不适用」。
+
+    依据：2026-09-15 实测，创建 anytls 节点 #32 与模板 #35 时都没有提交
+    up_mbps/down_mbps，面板读回却是 0；hysteria2 / tuic 的 network 是保存接口
+    兼容占位（AGENTS.md 字段矩阵）。
+    """
+
+    def _codes(self, node):
+        report = xiaov2board.inspect_v2node_config(node)
+        return [issue["field"] for issue in report["issues"] if issue["code"] == "field_not_applicable"]
+
+    def test_anytls_panel_default_bandwidth_is_not_reported(self):
+        node = _node("anytls", up_mbps=0, down_mbps=0)
+        self.assertNotIn("up_mbps", self._codes(node))
+        self.assertNotIn("down_mbps", self._codes(node))
+
+    def test_anytls_real_bandwidth_value_is_still_reported(self):
+        node = _node("anytls", up_mbps=100, down_mbps=0)
+        self.assertIn("up_mbps", self._codes(node))
+        self.assertNotIn("down_mbps", self._codes(node))
+
+    def test_quic_protocols_accept_the_panel_network_placeholder(self):
+        for protocol in ("hysteria2", "tuic"):
+            with self.subTest(protocol=protocol):
+                self.assertNotIn("network", self._codes(_node(protocol, network="tcp")))
+
+    def test_quic_protocols_still_report_a_copied_transport(self):
+        # ws/xhttp on a QUIC protocol means the row was copied from another node
+        # without cleaning up, which is exactly what the check exists to catch.
+        for value in ("ws", "xhttp"):
+            with self.subTest(network=value):
+                self.assertIn("network", self._codes(_node("hysteria2", network=value)))

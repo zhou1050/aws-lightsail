@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 from typing import Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
+from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -57,7 +58,11 @@ def list_sni_entries(
     elif binding == "unbound":
         query = query.filter(SniEntry.bound_node_id.is_(None))
     if keyword and keyword.strip():
-        query = query.filter(SniEntry.domain.ilike(f"%{keyword.strip()}%"))
+        # 备注里记的是地区一类的信息（台湾 / 国内 / 美国），和域名一样是用户查找的依据。
+        pattern = f"%{keyword.strip()}%"
+        query = query.filter(
+            or_(SniEntry.domain.ilike(pattern), SniEntry.note.ilike(pattern))
+        )
     entries = query.order_by(SniEntry.domain.asc()).all()
     public_entries = [_public_entry(entry) for entry in entries]
     if qualification:

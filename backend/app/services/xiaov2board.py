@@ -1022,6 +1022,30 @@ _PROTOCOL_SPECIAL_FIELDS = frozenset(
 )
 
 
+# 面板 /save 会给每一行 v2node 补上这些列，即使提交时根本没带它们。
+# 实测 2026-09-15：不提交 up_mbps/down_mbps 建 anytls 节点（#32、#35），读回都是 0。
+# 把面板自己补的默认值报成「协议不适用」，会让配置正确的节点长期显示警告。
+_PANEL_INJECTED_DEFAULTS: dict[str, frozenset[int]] = {
+    "up_mbps": frozenset({0}),
+    "down_mbps": frozenset({0}),
+}
+# hysteria2 / tuic 的 network 是保存接口的兼容占位（见 AGENTS.md 字段矩阵），
+# 只有占位值不报；其它取值说明是从别的协议复制过来没清理，仍然要报。
+_PANEL_PLACEHOLDER_NETWORK = "tcp"
+
+
+def _is_panel_injected_default(field: str, value: Any) -> bool:
+    allowed = _PANEL_INJECTED_DEFAULTS.get(field)
+    if allowed is None or isinstance(value, bool):
+        return False
+    if isinstance(value, str):
+        text = value.strip()
+        if not text.isdigit():
+            return False
+        value = int(text)
+    return value in allowed
+
+
 def _is_configured_value(value: Any) -> bool:
     if value is None:
         return False
@@ -1130,7 +1154,10 @@ def _protocol_config_issues(
     networks = rule["networks"]
     network = str(node.get("network") or "").strip().lower()
     if not networks:
-        if _is_configured_value(node.get("network")):
+        if (
+            _is_configured_value(node.get("network"))
+            and network != _PANEL_PLACEHOLDER_NETWORK
+        ):
             issues.append(
                 _config_issue(
                     "field_not_applicable",
@@ -1173,7 +1200,8 @@ def _protocol_config_issues(
 
     applicable_special = set(rule["special"])
     for field in sorted(_PROTOCOL_SPECIAL_FIELDS - applicable_special):
-        if _is_configured_value(node.get(field)):
+        value = node.get(field)
+        if _is_configured_value(value) and not _is_panel_injected_default(field, value):
             issues.append(
                 _config_issue(
                     "field_not_applicable",

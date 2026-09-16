@@ -355,7 +355,7 @@ export default function SniPage() {
         />
         <Input.Search
           allowClear
-          placeholder="搜索域名"
+          placeholder="搜索域名或备注"
           style={{ width: 240 }}
           onSearch={(value) => setKeywordFilter(value.trim())}
           onChange={(event) => {
