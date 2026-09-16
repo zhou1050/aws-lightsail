@@ -20,28 +20,16 @@ import api, {
   EntryProbeLog,
   Instance,
   ConsistencyIssueList,
+  SniEntry,
   TrafficSummary,
+  V2Node,
   getErrorMessage,
 } from '../api/client'
 import { useAuth } from '../auth/AuthContext'
 import { formatRegion } from '../utils/regions'
-import { entryStatusMeta, monitorStatusMeta } from '../utils/status'
+import { buildAttentionItems, type AttentionItem } from '../utils/attention'
+import { entryStatusMeta } from '../utils/status'
 import StatusDot from '../components/StatusDot'
-
-const attentionStatuses = new Set([
-  'suspect',
-  'signal_mismatch',
-  'blocked',
-  'service_down',
-  'panel_down',
-  'panel_unknown',
-  'needs_confirmation',
-  'error',
-])
-
-type AttentionItem =
-  | { kind: 'monitor'; instance: Instance }
-  | { kind: 'traffic'; traffic: TrafficSummary['instances'][number] }
 
 function relativeTime(value: string): string {
   const timestamp = new Date(value).getTime()
@@ -56,11 +44,6 @@ function relativeTime(value: string): string {
   return days < 30 ? `${days} 天前` : new Date(timestamp).toLocaleString()
 }
 
-function instancePath(instance: Pick<Instance, 'region' | 'name' | 'credential_id'>): string {
-  const credential = instance.credential_id ?? ''
-  return `/instances/${encodeURIComponent(instance.region)}/${encodeURIComponent(instance.name)}?credential_id=${credential}`
-}
-
 export default function DashboardPage() {
   const { user } = useAuth()
   const [instances, setInstances] = useState<Instance[]>([])
@@ -68,12 +51,15 @@ export default function DashboardPage() {
   const [entries, setEntries] = useState<EntryPoint[]>([])
   const [events, setEvents] = useState<EntryProbeLog[]>([])
   const [consistency, setConsistency] = useState<ConsistencyIssueList | null>(null)
+  const [nodes, setNodes] = useState<V2Node[]>([])
+  const [sniEntries, setSniEntries] = useState<SniEntry[]>([])
   const [attentionOpen, setAttentionOpen] = useState(false)
   const [loadingInstances, setLoadingInstances] = useState(true)
   const [loadingTraffic, setLoadingTraffic] = useState(true)
   const [loadingEntries, setLoadingEntries] = useState(true)
   const [loadingEvents, setLoadingEvents] = useState(true)
   const [loadingConsistency, setLoadingConsistency] = useState(true)
+  const [loadingAttentionExtras, setLoadingAttentionExtras] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
   const load = async (refresh = false) => {
@@ -82,17 +68,21 @@ export default function DashboardPage() {
     setLoadingEntries(true)
     setLoadingEvents(true)
     setLoadingConsistency(true)
+    setLoadingAttentionExtras(true)
     setError(null)
     if (!user?.has_credentials) {
       setInstances([])
       setTraffic(null)
       setEntries([])
       setEvents([])
+      setNodes([])
+      setSniEntries([])
       setLoadingInstances(false)
       setLoadingTraffic(false)
       setLoadingEntries(false)
       setLoadingEvents(false)
       setLoadingConsistency(false)
+      setLoadingAttentionExtras(false)
       return
     }
 
@@ -124,6 +114,16 @@ export default function DashboardPage() {
         .then((res) => setConsistency(res.data))
         .catch(reportError)
         .finally(() => setLoadingConsistency(false)),
+      Promise.all([
+        api.get<{ nodes: V2Node[] }>('/integrations/xiaov2board/nodes'),
+        api.get<SniEntry[]>('/sni'),
+      ])
+        .then(([nodeRes, sniRes]) => {
+          setNodes((nodeRes.data.nodes || []).filter((node) => node.type === 'v2node'))
+          setSniEntries(sniRes.data)
+        })
+        .catch(reportError)
+        .finally(() => setLoadingAttentionExtras(false)),
     ]
     await Promise.allSettled(requests)
   }
@@ -133,20 +133,17 @@ export default function DashboardPage() {
   }, [user?.has_credentials])
 
   const running = instances.filter((item) => item.state === 'running').length
-  const overLimit = traffic?.instances.filter((item) => item.over_limit) || []
-  const monitorAlerts = instances.filter((item) =>
-    attentionStatuses.has(item.monitor_status || ''),
+  const attentionItems = useMemo(
+    () => buildAttentionItems({
+      instances,
+      trafficRows: traffic?.instances,
+      nodes,
+      sniEntries,
+      unresolvedConsistency: consistency?.unresolved_count,
+    }),
+    [instances, traffic, nodes, sniEntries, consistency],
   )
-  const attentionItems = useMemo<AttentionItem[]>(
-    () => [
-      ...monitorAlerts.map((instance) => ({ kind: 'monitor' as const, instance })),
-      ...overLimit.map((item) => ({ kind: 'traffic' as const, traffic: item })),
-    ],
-    [instances, traffic],
-  )
-  const criticalCount = monitorAlerts.filter((item) =>
-    ['blocked', 'service_down', 'panel_down', 'error'].includes(item.monitor_status || ''),
-  ).length
+  const criticalCount = attentionItems.filter((item) => item.severity === 'error').length
   const attentionColor = criticalCount
     ? '#cf1322'
     : attentionItems.length
@@ -179,7 +176,7 @@ export default function DashboardPage() {
         subtitle="实例、节点自愈、入口池、配置一致性与流量的整体状态。"
         extra={<Button
           onClick={() => void load(true)}
-          loading={loadingInstances || loadingTraffic || loadingEntries || loadingEvents || loadingConsistency}
+          loading={loadingInstances || loadingTraffic || loadingEntries || loadingEvents || loadingConsistency || loadingAttentionExtras}
         >
           刷新
         </Button>}
@@ -218,7 +215,7 @@ export default function DashboardPage() {
         <Col xs={24} lg={16}>
           <Card
             title="需要关注"
-            loading={loadingInstances || loadingTraffic}
+            loading={loadingInstances || loadingTraffic || loadingConsistency || loadingAttentionExtras}
             style={{ height: '100%' }}
             extra={
               attentionItems.length > 0 ? (
@@ -236,61 +233,27 @@ export default function DashboardPage() {
             <Typography.Text type="secondary">
               {attentionItems.length === 0
                 ? '一切正常'
-                : `${monitorAlerts.length} 台监控异常，${overLimit.length} 台流量超限`}
+                : `${criticalCount} 项需要立即处理，${attentionItems.length - criticalCount} 项提醒`}
             </Typography.Text>
             {attentionOpen && attentionItems.length > 0 && (
               <List<AttentionItem>
                 style={{ marginTop: 12 }}
                 size="small"
                 dataSource={attentionItems}
-                renderItem={(item) => {
-                  if (item.kind === 'monitor') {
-                    const status = item.instance.monitor_status || 'error'
-                    const meta = monitorStatusMeta[status] || { label: status, color: 'red' }
-                    return (
-                      <List.Item>
-                        <Space direction="vertical" size={2}>
-                          <Space wrap>
-                            <StatusDot color={meta.color} label={meta.label} />
-                            <Link to={instancePath(item.instance)}>
-                              {formatRegion(item.instance.region)} / {item.instance.name}
-                            </Link>
-                          </Space>
-                          <Typography.Text type="secondary">
-                            {item.instance.monitor_message || '监控状态异常，请进入实例详情检查'}
-                          </Typography.Text>
-                        </Space>
-                      </List.Item>
-                    )
-                  }
-                  return (
-                    <List.Item>
-                      <Space direction="vertical" size={2}>
-                        <Space wrap>
-                          <Tag color={item.traffic.auto_stop_on_limit ? 'red' : 'orange'}>
-                            流量超限
-                          </Tag>
-                          <Link
-                            to={instancePath({
-                              region: item.traffic.region,
-                              name: item.traffic.name,
-                              credential_id: item.traffic.credential_id,
-                            })}
-                          >
-                            {formatRegion(item.traffic.region)} / {item.traffic.name}
-                          </Link>
-                        </Space>
-                        <Typography.Text type="secondary">
-                          已用 {item.traffic.total_gb} GB
-                          {item.traffic.limit_gb != null
-                            ? `，限额 ${item.traffic.limit_gb} GB`
-                            : ''}
-                          {item.traffic.auto_stop_on_limit ? '；已开启自动关机' : '；仅告警'}
-                        </Typography.Text>
+                renderItem={(item) => (
+                  <List.Item>
+                    <Space direction="vertical" size={2}>
+                      <Space wrap>
+                        <StatusDot
+                          color={item.severity === 'error' ? 'red' : 'orange'}
+                          label={item.severity === 'error' ? '需处理' : '提醒'}
+                        />
+                        <Link to={item.to}>{item.title}</Link>
                       </Space>
-                    </List.Item>
-                  )
-                }}
+                      <Typography.Text type="secondary">{item.detail}</Typography.Text>
+                    </Space>
+                  </List.Item>
+                )}
               />
             )}
           </Card>
