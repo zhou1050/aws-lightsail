@@ -800,6 +800,8 @@ class SniEntryOut(BaseModel):
     is_redirect: bool | None = None
     ocsp_stapling: bool | None = None
     reachable_from_host: bool | None = None
+    chain_valid: bool | None = None
+    chain_issue: str | None = None
     latency_ms: float | None = None
     cert_expires_at: datetime | None = None
     last_checked_at: datetime | None = None

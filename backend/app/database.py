@@ -373,6 +373,8 @@ def migrate_schema() -> None:
 
     if "sni_entries" in tables:
         _add_column_if_missing("sni_entries", "check_error VARCHAR(512)")
+        _add_column_if_missing("sni_entries", "chain_valid BOOLEAN")
+        _add_column_if_missing("sni_entries", "chain_issue VARCHAR(255)")
 
     if "entry_points" in tables:
         _add_column_if_missing(

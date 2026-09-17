@@ -221,6 +221,46 @@ def _has_ocsp_stapling(domain: str, address: str, timeout: float) -> bool:
     return "OCSP Response Status: successful" in output
 
 
+def _verify_certificate_chain(
+    domain: str, address: str, timeout: float
+) -> tuple[bool, str | None]:
+    """Check whether the presented chain verifies against a public trust store.
+
+    A REALITY dest must look exactly like a real, publicly trusted site under
+    active probing; a self-signed or otherwise untrusted chain gives it away.
+    ``_tls_probe`` already validates the chain as a side effect of connecting,
+    but on failure that only surfaces as an opaque exception string, so this
+    runs the check separately with openssl to get a labelled, stable reason.
+    """
+    connect_address = f"[{address}]:443" if ":" in address else f"{address}:443"
+    try:
+        result = subprocess.run(
+            [
+                "openssl",
+                "s_client",
+                "-connect",
+                connect_address,
+                "-servername",
+                domain,
+                "-verify",
+                "5",
+            ],
+            input="",
+            text=True,
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise SniLibraryError(f"证书链检查失败: {exc}") from exc
+    output = f"{result.stdout}\n{result.stderr}"
+    match = re.search(r"Verify return code:\s*(\d+)\s*\(([^)]*)\)", output)
+    if not match:
+        raise SniLibraryError("证书链检查失败: 未能解析 openssl 输出")
+    code, reason = match.group(1), match.group(2)
+    return (code == "0", None if code == "0" else reason)
+
+
 def check_domain(domain: str, timeout: float = 10.0) -> dict[str, Any]:
     normalized = normalize_domain(domain)
     checked_at = datetime.now(timezone.utc)
@@ -230,6 +270,8 @@ def check_domain(domain: str, timeout: float = 10.0) -> dict[str, Any]:
         "is_redirect": None,
         "ocsp_stapling": None,
         "reachable_from_host": None,
+        "chain_valid": None,
+        "chain_issue": None,
         "latency_ms": None,
         "cert_expires_at": None,
         "last_checked_at": checked_at,
@@ -240,6 +282,9 @@ def check_domain(domain: str, timeout: float = 10.0) -> dict[str, Any]:
         tls_result = _tls_probe(normalized, addresses[0], timeout)
         redirect = _redirects_to_other_domain(normalized, addresses[0], timeout)
         ocsp_stapling = _has_ocsp_stapling(normalized, addresses[0], timeout)
+        chain_valid, chain_issue = _verify_certificate_chain(
+            normalized, addresses[0], timeout
+        )
         result.update(
             {
                 "tls13_ok": tls_result["tls_version"] == "TLSv1.3",
@@ -247,6 +292,8 @@ def check_domain(domain: str, timeout: float = 10.0) -> dict[str, Any]:
                 "is_redirect": redirect,
                 "ocsp_stapling": ocsp_stapling,
                 "reachable_from_host": True,
+                "chain_valid": chain_valid,
+                "chain_issue": chain_issue,
                 "latency_ms": tls_result["latency_ms"],
                 "cert_expires_at": tls_result["cert_expires_at"],
             }
@@ -258,6 +305,8 @@ def check_domain(domain: str, timeout: float = 10.0) -> dict[str, Any]:
             "is_redirect",
             "ocsp_stapling",
             "reachable_from_host",
+            "chain_valid",
+            "chain_issue",
             "latency_ms",
             "cert_expires_at",
         ):
@@ -281,6 +330,7 @@ def automatic_checks_ok(value: Any, now: datetime | None = None) -> bool | None:
         or field("tls13_ok") is False
         or field("http2_ok") is False
         or field("is_redirect") is True
+        or field("chain_valid") is False
         or (expires_at is not None and expires_at <= (now or datetime.now(timezone.utc)))
     ):
         return False
@@ -289,6 +339,7 @@ def automatic_checks_ok(value: Any, now: datetime | None = None) -> bool | None:
         or field("tls13_ok") is None
         or field("http2_ok") is None
         or field("is_redirect") is None
+        or field("chain_valid") is None
         or expires_at is None
     ):
         return None
@@ -319,6 +370,8 @@ def apply_check_result(entry: SniEntry, result: dict[str, Any]) -> None:
         "is_redirect",
         "ocsp_stapling",
         "reachable_from_host",
+        "chain_valid",
+        "chain_issue",
         "latency_ms",
         "cert_expires_at",
         "last_checked_at",

@@ -208,6 +208,7 @@ class SniBatchTest(unittest.TestCase):
             "http2_ok": True,
             "is_redirect": False,
             "reachable_from_host": True,
+            "chain_valid": True,
             "cert_expires_at": datetime.now(timezone.utc) + timedelta(days=30),
             "last_checked_at": datetime.now(timezone.utc),
             "cn_reachable": True,

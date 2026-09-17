@@ -16,6 +16,7 @@ def qualified_entry(**overrides):
         "is_redirect": False,
         "ocsp_stapling": False,
         "reachable_from_host": True,
+        "chain_valid": True,
         "cert_expires_at": datetime.now(timezone.utc) + timedelta(days=30),
         "last_checked_at": datetime.now(timezone.utc),
         "cn_reachable": True,
@@ -58,10 +59,40 @@ class SniQualificationTests(unittest.TestCase):
                     return_value=case["redirect"],
                 ),
                 patch.object(sni_library, "_has_ocsp_stapling", return_value=True),
+                patch.object(
+                    sni_library, "_verify_certificate_chain", return_value=(True, None)
+                ),
             ):
                 result = sni_library.check_domain("fixture-sni.invalid")
 
             self.assertFalse(sni_library.automatic_checks_ok(result))
+
+    def test_untrusted_chain_is_unqualified(self):
+        with (
+            patch.object(sni_library, "_resolve_public_addresses", return_value=["203.0.113.1"]),
+            patch.object(
+                sni_library,
+                "_tls_probe",
+                return_value={
+                    "tls_version": "TLSv1.3",
+                    "alpn": "h2",
+                    "latency_ms": 20.0,
+                    "cert_expires_at": datetime.now(timezone.utc) + timedelta(days=30),
+                },
+            ),
+            patch.object(sni_library, "_redirects_to_other_domain", return_value=False),
+            patch.object(sni_library, "_has_ocsp_stapling", return_value=True),
+            patch.object(
+                sni_library,
+                "_verify_certificate_chain",
+                return_value=(False, "self-signed certificate"),
+            ),
+        ):
+            result = sni_library.check_domain("fixture-sni.invalid")
+
+        self.assertFalse(result["chain_valid"])
+        self.assertEqual(result["chain_issue"], "self-signed certificate")
+        self.assertFalse(sni_library.automatic_checks_ok(result))
 
     def test_probe_failure_is_unknown_instead_of_unqualified(self):
         result = {
@@ -100,6 +131,8 @@ class SniPublicDnsTests(unittest.TestCase):
                 "is_redirect",
                 "ocsp_stapling",
                 "reachable_from_host",
+                "chain_valid",
+                "chain_issue",
                 "latency_ms",
                 "cert_expires_at",
             ):
@@ -123,6 +156,9 @@ class SniPublicDnsTests(unittest.TestCase):
             ),
             patch.object(sni_library, "_redirects_to_other_domain", return_value=False),
             patch.object(sni_library, "_has_ocsp_stapling", return_value=True),
+            patch.object(
+                sni_library, "_verify_certificate_chain", return_value=(True, None)
+            ),
         ):
             result = sni_library.check_domain("fixture-sni.invalid")
 
@@ -131,8 +167,42 @@ class SniPublicDnsTests(unittest.TestCase):
         self.assertTrue(result["http2_ok"])
         self.assertTrue(result["reachable_from_host"])
         self.assertFalse(result["is_redirect"])
+        self.assertTrue(result["chain_valid"])
         self.assertIsNone(result["error"])
         self.assertTrue(sni_library.automatic_checks_ok(result))
+
+
+class SniCertificateChainTests(unittest.TestCase):
+    def test_verify_return_code_zero_is_valid(self):
+        completed = MagicMock(
+            stdout="...\nVerify return code: 0 (ok)\n", stderr=""
+        )
+        with patch.object(sni_library.subprocess, "run", return_value=completed):
+            valid, issue = sni_library._verify_certificate_chain(
+                "fixture-sni.invalid", "203.0.113.1", 5.0
+            )
+        self.assertTrue(valid)
+        self.assertIsNone(issue)
+
+    def test_verify_return_code_nonzero_reports_reason(self):
+        completed = MagicMock(
+            stdout="...\nVerify return code: 18 (self-signed certificate)\n",
+            stderr="",
+        )
+        with patch.object(sni_library.subprocess, "run", return_value=completed):
+            valid, issue = sni_library._verify_certificate_chain(
+                "fixture-sni.invalid", "203.0.113.1", 5.0
+            )
+        self.assertFalse(valid)
+        self.assertEqual(issue, "self-signed certificate")
+
+    def test_unparseable_output_raises(self):
+        completed = MagicMock(stdout="garbled openssl output", stderr="")
+        with patch.object(sni_library.subprocess, "run", return_value=completed):
+            with self.assertRaises(sni_library.SniLibraryError):
+                sni_library._verify_certificate_chain(
+                    "fixture-sni.invalid", "203.0.113.1", 5.0
+                )
 
 
 class SniBindingTests(unittest.TestCase):

@@ -238,6 +238,17 @@ export default function SniPage() {
     },
     { title: 'OCSP', render: (_: unknown, row: SniEntry) => checkDot(row.ocsp_stapling, '有装订', '无装订') },
     {
+      title: '证书链',
+      render: (_: unknown, row: SniEntry) => (
+        <Space direction="vertical" size={0}>
+          {checkDot(row.chain_valid, '可信', '不可信')}
+          {row.chain_valid === false && row.chain_issue && (
+            <Typography.Text type="danger">{row.chain_issue}</Typography.Text>
+          )}
+        </Space>
+      ),
+    },
+    {
       title: '证书有效期',
       render: (_: unknown, row: SniEntry) => row.cert_expires_at
         ? <StatusDot

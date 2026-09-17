@@ -240,6 +240,8 @@ class SniEntry(Base):
     is_redirect: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     ocsp_stapling: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     reachable_from_host: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    chain_valid: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    chain_issue: Mapped[str | None] = mapped_column(String(255), nullable=True)
     latency_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
     cert_expires_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True

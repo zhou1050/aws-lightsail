@@ -24,6 +24,7 @@ class NodeSniSelectionTest(unittest.TestCase):
         now = datetime.now(timezone.utc)
         self.entry = SniEntry(user_id=1, domain='user-supplied.invalid', tls13_ok=True,
                               http2_ok=True, is_redirect=False, reachable_from_host=True,
+                              chain_valid=True,
                               cn_reachable=True, last_checked_at=now,
                               cert_expires_at=now + timedelta(days=30))
         self.old = SniEntry(user_id=1, domain='previous.invalid', bound_node_id=9,

@@ -352,6 +352,8 @@ export interface SniEntry {
   is_redirect: boolean | null
   ocsp_stapling: boolean | null
   reachable_from_host: boolean | null
+  chain_valid: boolean | null
+  chain_issue?: string | null
   latency_ms?: number | null
   cert_expires_at?: string | null
   last_checked_at?: string | null
