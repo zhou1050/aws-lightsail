@@ -9,6 +9,10 @@ const { nodePresets } = await import(`data:text/javascript;base64,${Buffer.from(
 const preset = (key) => nodePresets.find((item) => item.key === key)
 const json = (value) => (value ? JSON.parse(value) : {})
 
+const capabilitiesSource = await readFile(new URL('../src/utils/nodeFormCapabilities.ts', import.meta.url), 'utf8')
+const { outputText: capabilitiesJs } = ts.transpileModule(capabilitiesSource, { compilerOptions: { module: ts.ModuleKind.ESNext } })
+const { withBackfilledObfsPassword } = await import(`data:text/javascript;base64,${Buffer.from(capabilitiesJs).toString('base64')}`)
+
 test('post-quantum REALITY preset sends only mode and ticket, never key material or SNI', () => {
   const item = preset('vless-xhttp-reality-mlkem')
   assert.equal(item.fields.protocol, 'vless')
@@ -52,5 +56,21 @@ test('no preset pins an SNI, domain or generated key', () => {
   for (const key of ['vless-xhttp-reality-auto', 'vless-xhttp-reality-packet-up', 'vless-tcp-reality-vision', 'vless-xhttp-reality-mlkem']) {
     assert.doesNotMatch(preset(key).caveat, /人工填写/)
     assert.match(preset(key).caveat, /开通实例时从 SNI 库选择/)
+  }
+})
+
+test('applying a preset that turns on obfs never leaves obfs_password empty', () => {
+  // hysteria2-standard once set obfs='salamander' without obfs_password, which the
+  // panel's own capability catalog requires as soon as obfs is set: selecting that
+  // preset in Nodes.tsx blocked on a "please fill Obfs Password" validation error
+  // until the admin noticed and clicked "generate" by hand. Nodes.tsx.applyPreset
+  // now runs every preset's fields through this backfill before handing them to the form.
+  for (const item of nodePresets) {
+    const applied = withBackfilledObfsPassword(item.fields)
+    if (item.fields.obfs) {
+      assert.ok(applied.obfs_password, `${item.key} sets obfs but applyPreset left obfs_password empty`)
+    } else {
+      assert.equal(applied.obfs_password, item.fields.obfs_password, `${item.key} obfs_password should be untouched when obfs is off`)
+    }
   }
 })

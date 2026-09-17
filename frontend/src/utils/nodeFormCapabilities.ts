@@ -232,3 +232,18 @@ export function generateShortId(length = 8): string {
   crypto.getRandomValues(bytes)
   return Array.from(bytes, (value) => alphabet[value % alphabet.length]).join('')
 }
+
+/**
+ * A preset that turns on obfs must also hand over a password, or the panel's own
+ * "obfs set -> obfs_password required" rule blocks the save the preset promised.
+ * Generating one fresh here (rather than baking a fixed value into the preset) keeps
+ * it unique per node instead of a shared secret every use of the preset would repeat.
+ */
+export function withBackfilledObfsPassword<T extends { obfs?: string; obfs_password?: string }>(
+  fields: T,
+): T {
+  if (fields.obfs && !fields.obfs_password) {
+    return { ...fields, obfs_password: generateObfsPassword() }
+  }
+  return fields
+}

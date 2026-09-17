@@ -11,6 +11,7 @@ import api, {
 import {
   fieldState, fixedJsonValues, generateObfsPassword, generateShortId, parseJsonObject, readJsonPath,
   resolveNodeFormCapabilities, tabForValidationPath, updateJsonPath, validationPathsFromError,
+  withBackfilledObfsPassword,
 } from '../utils/nodeFormCapabilities'
 import {
   NODE_JSON_FIELDS, SERVER_PORT_LOCKED_HINT, buildNodePayload, inapplicableNodeFieldResets,
@@ -285,7 +286,7 @@ export default function NodesPage() {
   const applyPreset = (key?: string) => {
     setSelectedSniId(undefined); setSelectedPresetKey(key)
     const preset = nodePresets.find((item) => item.key === key)
-    if (preset) form.setFieldsValue(preset.fields)
+    if (preset) form.setFieldsValue(withBackfilledObfsPassword(preset.fields))
   }
   const selectedPreset = nodePresets.find((preset) => preset.key === selectedPresetKey)
 
