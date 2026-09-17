@@ -124,6 +124,8 @@ class InstanceCreate(BaseModel):
     # 可选：从一个 tags 含 template、show=0 的 v2node 创建新节点并绑定。
     xiaov2board_template_id: int | None = Field(default=None, ge=1)
     xiaov2board_sni_id: int | None = Field(default=None, ge=1)
+    # 可选：覆盖模板里保存的 group_id，不传则沿用模板原值（向后兼容）。
+    group_id: list[int] | None = None
     auto_deploy_v2node: bool = False
     takeover_bound_node: bool = False
     # Nginx 掩护档专用；服务端还会校验它属于 dnsmgr 已管理域名。

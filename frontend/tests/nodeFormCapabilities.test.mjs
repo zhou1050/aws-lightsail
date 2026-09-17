@@ -94,3 +94,10 @@ test('trusted forwarded marker is shown only for vless nginx cover', () => {
     assert.equal(hy2.fields.trusted_x_forwarded_for, undefined)
   }
 })
+
+test('generateShortId produces an even-length lowercase hex string', () => {
+  const id = mod.generateShortId()
+  assert.equal(id.length, 8)
+  assert.match(id, /^[0-9a-f]{8}$/)
+  assert.notEqual(id, mod.generateShortId())
+})

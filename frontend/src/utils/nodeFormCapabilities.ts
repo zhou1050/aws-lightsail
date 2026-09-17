@@ -224,3 +224,11 @@ export function generateObfsPassword(length = 24): string {
   crypto.getRandomValues(bytes)
   return Array.from(bytes, (value) => alphabet[value % alphabet.length]).join('')
 }
+
+/** REALITY short_id is a hex string of even length (up to 16 chars); 8 matches the panel's own default length. */
+export function generateShortId(length = 8): string {
+  const alphabet = '0123456789abcdef'
+  const bytes = new Uint8Array(length)
+  crypto.getRandomValues(bytes)
+  return Array.from(bytes, (value) => alphabet[value % alphabet.length]).join('')
+}

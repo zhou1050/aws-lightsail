@@ -261,6 +261,8 @@ class Xiaov2boardTest(unittest.TestCase):
             rate=1,
             tls_settings={
                 "dest": "example.com:443",
+                "short_id": "11223344",
+                "fingerprint": "chrome",
                 "private_key": "must-not-leave-panel",
                 "publicKey": "must-not-leave-panel",
             },
@@ -276,7 +278,11 @@ class Xiaov2boardTest(unittest.TestCase):
         self.assertTrue(url.endswith("/server/v2node/save"))
         self.assertNotIn("id", payload)
         self.assertEqual(payload["server_port"], 2443)
-        self.assertEqual(payload["tls_settings"], {"dest": "example.com:443"})
+        # short_id/fingerprint are not secrets the panel owns, unlike the key pair above.
+        self.assertEqual(
+            payload["tls_settings"],
+            {"dest": "example.com:443", "short_id": "11223344", "fingerprint": "chrome"},
+        )
         self.assertEqual(payload["encryption_settings"], {"padding": "enabled"})
         self.assertTrue(result["created"])
 
@@ -601,6 +607,113 @@ class Xiaov2boardTest(unittest.TestCase):
         self.assertNotIn("private_key", payload["tls_settings"])
         self.assertNotIn("public_key", payload["tls_settings"])
         self.assertNotIn("ech_key", payload["encryption_settings"])
+
+    @patch("app.services.xiaov2board.runtime_config")
+    @patch("app.services.xiaov2board._auth", return_value="jwt")
+    @patch("app.services.xiaov2board._nodes")
+    @patch("app.services.xiaov2board.httpx.Client")
+    def test_create_from_template_group_id_override_replaces_template_value(
+        self, client_cls, nodes, _auth, runtime_config
+    ):
+        runtime_config.return_value = xiaov2board.RuntimeConfig(
+            True, "https://panel.example.com", "admin", "a@b.c", "pwd", True, "database"
+        )
+        template = {
+            "id": 31,
+            "type": "v2node",
+            "group_id": [1, 6, 5],
+            "name": "template",
+            "host": "template.invalid",
+            "port": 443,
+            "server_port": 2443,
+            "protocol": "vless",
+            "tls": 0,
+            "network": "tcp",
+            "disable_sni": 0,
+            "zero_rtt_handshake": 0,
+            "rate": 1,
+            "listen_ip": "0.0.0.0",
+            "tags": ["template"],
+            "show": 0,
+        }
+        created_node = {**template, "id": 44, "name": "new-instance", "host": "203.0.113.44"}
+        nodes.side_effect = [[template], [template, created_node]]
+        client = MagicMock()
+        client_cls.return_value.__enter__.return_value = client
+        client.post.return_value.json.return_value = {"data": True}
+
+        xiaov2board.create_node_from_template(
+            31, name="new-instance", host="203.0.113.44", group_id=[1]
+        )
+
+        payload = client.post.call_args.kwargs["json"]
+        self.assertEqual(payload["group_id"], [1])
+
+    @patch("app.services.xiaov2board.runtime_config")
+    @patch("app.services.xiaov2board._auth", return_value="jwt")
+    @patch("app.services.xiaov2board._nodes")
+    @patch("app.services.xiaov2board.httpx.Client")
+    def test_create_from_template_drops_stale_forwarded_for_when_not_local(
+        self, client_cls, nodes, _auth, runtime_config
+    ):
+        runtime_config.return_value = xiaov2board.RuntimeConfig(
+            True, "https://panel.example.com", "admin", "a@b.c", "pwd", True, "database"
+        )
+        template = {
+            "id": 31,
+            "type": "v2node",
+            "group_id": [1],
+            "name": "template",
+            "host": "template.invalid",
+            "port": 443,
+            "server_port": 2443,
+            "protocol": "vless",
+            "tls": 0,
+            "network": "tcp",
+            "disable_sni": 0,
+            "zero_rtt_handshake": 0,
+            "rate": 1,
+            # Left over from when this template used the Nginx-cover preset.
+            "listen_ip": "0.0.0.0",
+            "trusted_x_forwarded_for": ["X-V2Node-Proxy"],
+            "tags": ["template"],
+            "show": 0,
+        }
+        created_node = {**template, "id": 44, "name": "new-instance", "host": "203.0.113.44"}
+        nodes.side_effect = [[template], [template, created_node]]
+        client = MagicMock()
+        client_cls.return_value.__enter__.return_value = client
+        client.post.return_value.json.return_value = {"data": True}
+
+        xiaov2board.create_node_from_template(
+            31, name="new-instance", host="203.0.113.44"
+        )
+
+        payload = client.post.call_args.kwargs["json"]
+        self.assertNotIn("trusted_x_forwarded_for", payload)
+
+    def test_template_fields_strips_short_id_and_stale_forwarded_for(self):
+        fields = xiaov2board._template_fields(
+            {
+                "protocol": "vless",
+                "tls": 2,
+                "listen_ip": "0.0.0.0",
+                "trusted_x_forwarded_for": ["X-V2Node-Proxy"],
+                "tls_settings": {
+                    "dest": "example.com:443",
+                    "server_name": "example.com",
+                    "short_id": "11223344",
+                    "fingerprint": "chrome",
+                },
+            }
+        )
+
+        self.assertNotIn("trusted_x_forwarded_for", fields)
+        self.assertNotIn("dest", fields["tls_settings"])
+        self.assertNotIn("server_name", fields["tls_settings"])
+        self.assertNotIn("short_id", fields["tls_settings"])
+        # Fingerprint is a style preference, not a per-node identifier; templates keep it.
+        self.assertEqual(fields["tls_settings"]["fingerprint"], "chrome")
 
     def test_reality_direct_auto_deploy_validation_accepts_three_profiles(self):
         base = {

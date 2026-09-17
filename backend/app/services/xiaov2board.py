@@ -875,6 +875,22 @@ _NODE_FORM_SECURITY_RULES: dict[str, Any] = {
                 "json_field": "tls_settings",
                 "json_path": ["server_name"],
             },
+            "short_id": {
+                "section": "security",
+                "state": "optional",
+                "json_field": "tls_settings",
+                "json_path": ["short_id"],
+            },
+            "fingerprint": {
+                "section": "security",
+                "state": "optional",
+                "json_field": "tls_settings",
+                "json_path": ["fingerprint"],
+                "options": [
+                    "chrome", "firefox", "safari", "ios", "android", "edge",
+                    "360", "qq", "random", "randomized",
+                ],
+            },
         }
     },
 }
@@ -1487,19 +1503,32 @@ def template_requirements(node: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _without_stale_forwarded_for(payload: dict[str, Any]) -> dict[str, Any]:
+    """Drop trusted_x_forwarded_for unless the node actually sits behind a
+    local reverse proxy (listen_ip=127.0.0.1). Copied verbatim from a template
+    or an older config, it otherwise survives protocol/listen_ip switches and
+    reappears on nodes that have no proxy in front of them to set it."""
+    if payload.get("listen_ip") != "127.0.0.1" and "trusted_x_forwarded_for" in payload:
+        payload = dict(payload)
+        payload.pop("trusted_x_forwarded_for", None)
+    return payload
+
+
 def _template_fields(fields: dict[str, Any]) -> dict[str, Any]:
     payload = dict(fields)
     payload["host"] = TEMPLATE_PLACEHOLDER_HOST
     payload["show"] = 0
     tags = _template_tags(payload.get("tags"))
     payload["tags"] = [*tags, "template"] if "template" not in tags else tags
+    payload = _without_stale_forwarded_for(payload)
     tls_settings = payload.get("tls_settings")
     if isinstance(tls_settings, dict):
         tls_settings = dict(tls_settings)
-        # Templates contain preferences, never a machine-specific domain or SNI.
+        # Templates contain preferences, never a machine-specific domain, SNI or short_id.
         tls_settings.pop("server_name", None)
         if payload.get("tls") in {2, "2"}:
             tls_settings.pop("dest", None)
+            tls_settings.pop("short_id", None)
         payload["tls_settings"] = tls_settings
     return payload
 
@@ -1797,6 +1826,7 @@ def create_node_from_template(
     port: int | str | None = None,
     require_auto_deployable: bool = False,
     tls_settings_overrides: dict[str, Any] | None = None,
+    group_id: list[int] | None = None,
 ) -> dict[str, Any]:
     """Create a v2node from a hidden tagged node and reliably discover its new ID."""
     config = runtime_config()
@@ -1828,6 +1858,13 @@ def create_node_from_template(
             "tags": [tag for tag in tags if tag != "template"],
         }
     )
+    # A template's group_id and trusted_x_forwarded_for are copied verbatim
+    # from whatever the template happened to have stored; without an explicit
+    # override every deployed node silently inherits them, including stale
+    # values left over from editing the template for a different purpose.
+    if group_id is not None:
+        fields["group_id"] = group_id
+    fields = _without_stale_forwarded_for(fields)
     if tls_settings_overrides:
         current_tls = fields.get("tls_settings")
         if not isinstance(current_tls, dict):

@@ -139,6 +139,7 @@ async def _prepare_auto_deploy_plan(
     profile: dict | None = None,
     agent_config: tuple[str, str] | None = None,
     tls_settings_overrides: dict | None = None,
+    group_id: list[int] | None = None,
 ) -> _AutoDeployPlan:
     """Prepare and preflight the shared v2node unattended-deploy configuration."""
     api_host, server_token = agent_config or xiaov2board.agent_install_config()
@@ -240,6 +241,8 @@ async def _prepare_auto_deploy_plan(
         }
         if tls_settings_overrides:
             template_create_kwargs["tls_settings_overrides"] = tls_settings_overrides
+        if group_id is not None:
+            template_create_kwargs["group_id"] = group_id
         created_node = await asyncio.to_thread(
             xiaov2board.create_node_from_template,
             template_id,
@@ -876,6 +879,7 @@ async def create_instance(
                     requested_hostname=template_hostname or body.target_hostname,
                     profile=(template_context or {}).get("profile"),
                     tls_settings_overrides=template_tls_overrides,
+                    group_id=body.group_id,
                 )
                 v2node_deploy = auto_deploy_plan.deploy_config
                 auto_deploy_profile = auto_deploy_plan.profile
@@ -1034,6 +1038,8 @@ async def create_instance(
                 }
                 if template_tls_overrides:
                     template_create_kwargs["tls_settings_overrides"] = template_tls_overrides
+                if body.group_id is not None:
+                    template_create_kwargs["group_id"] = body.group_id
                 created_node = await asyncio.to_thread(
                     xiaov2board.create_node_from_template,
                     body.xiaov2board_template_id,

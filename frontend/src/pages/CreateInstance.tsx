@@ -69,6 +69,7 @@ interface Blueprint {
 interface PanelNode {
   id: number
   type: string
+  group_id?: number[] | null
   name?: string | null
   host?: string | null
   port?: number | string | null
@@ -432,6 +433,7 @@ export default function CreateInstancePage() {
                 payload.xiaov2board_node_id = Number(nodeId)
               }
               if (nodeTemplateId) payload.xiaov2board_template_id = Number(nodeTemplateId)
+              if (Array.isArray(payload.group_id)) payload.group_id = payload.group_id.map(Number)
               if (templateSniId) payload.xiaov2board_sni_id = Number(templateSniId)
               if (selectedPlatform) payload.platform = selectedPlatform
               // 未填写时不要传 password 字段，让后端走默认行为
@@ -679,6 +681,7 @@ export default function CreateInstancePage() {
                   if (template && templateBlockReason(template as Parameters<typeof templateBlockReason>[0])) {
                     form.setFieldValue('auto_deploy_v2node', false)
                   }
+                  form.setFieldValue('group_id', template?.group_id?.map(String) || [])
                 }}
               />
             </Form.Item>
@@ -690,6 +693,16 @@ export default function CreateInstancePage() {
               style={{ marginBottom: 24 }}
               message={`开通要求：${templateRequirementText(selectedTemplate as Parameters<typeof templateRequirementText>[0])}`}
             />
+          ) : null}
+          {user?.is_admin && selectedTemplateId ? (
+            <Form.Item
+              name="group_id"
+              label="用户组 ID"
+              extra="默认带入模板里保存的用户组 ID，开通前请确认这台实例真的要开放给这些用户组。"
+              rules={[{ required: true, message: '至少填写一个用户组 ID' }]}
+            >
+              <Select mode="tags" tokenSeparators={[',']} />
+            </Form.Item>
           ) : null}
           {user?.is_admin ? (
             <Form.Item

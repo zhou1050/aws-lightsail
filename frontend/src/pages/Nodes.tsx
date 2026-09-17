@@ -9,7 +9,7 @@ import api, {
   SniEntry, V2Node, V2NodeBatchDeleteResult, V2NodeConfigHealth, getErrorMessage,
 } from '../api/client'
 import {
-  fieldState, fixedJsonValues, generateObfsPassword, parseJsonObject, readJsonPath,
+  fieldState, fixedJsonValues, generateObfsPassword, generateShortId, parseJsonObject, readJsonPath,
   resolveNodeFormCapabilities, tabForValidationPath, updateJsonPath, validationPathsFromError,
 } from '../utils/nodeFormCapabilities'
 import {
@@ -47,6 +47,7 @@ const labels: Record<string, string> = {
   obfs: 'Obfs', obfs_password: 'Obfs Password', padding_scheme: 'Padding Scheme',
   disable_sni: '禁用 SNI', zero_rtt_handshake: '0-RTT', listen_ip: '监听 IP', route_id: '路由 ID',
   trusted_x_forwarded_for: '可信 X-Forwarded-For', parent_id: '父节点 ID', sort: '排序', tags: '标签', show: '订阅中显示',
+  short_id: 'Short ID', fingerprint: 'TLS 指纹',
 }
 
 function jsonText(value: unknown): string {
@@ -421,7 +422,7 @@ export default function NodesPage() {
     if (definition.must_include) return <Form.Item label={label} extra={`必须包含 ${definition.must_include}`}><Select mode="tags" value={Array.isArray(value) ? value.map(String) : []}
       onChange={change} /></Form.Item>
     if (field === 'allow_insecure') return <Form.Item label={label}><Input disabled value={String(definition.value ?? value ?? '')} /></Form.Item>
-    if (field === 'cert_mode' || definition.options) return <Form.Item label={label}><Select disabled={fixed} value={value}
+    if (field === 'cert_mode' || definition.options) return <Form.Item label={label} extra={field === 'fingerprint' ? '不选则由面板使用默认值（Chrome）' : undefined}><Select disabled={fixed} allowClear={!required} value={value}
       options={(definition.options || []).map((item) => ({ value: item, label: String(item) }))} onChange={(next) => {
         if (field === 'cert_mode') {
           const current = parseJsonObject(form.getFieldValue('tls_settings'), 'tls_settings')
@@ -437,6 +438,7 @@ export default function NodesPage() {
     if (['up_mbps', 'down_mbps'].includes(field)) return <Form.Item label={label}><InputNumber min={0} style={{ width: '100%' }} value={value as number} onChange={change} /></Form.Item>
     if (['disable_sni', 'zero_rtt_handshake'].includes(field)) return <Form.Item label={label}><Switch checked={Boolean(value)} onChange={change} /></Form.Item>
     if (field === 'obfs_password') return <Form.Item label={label}><Space.Compact style={{ width: '100%' }}><Input.Password value={String(value || '')} onChange={(e) => change(e.target.value)} /><Button onClick={() => change(generateObfsPassword())}>生成</Button></Space.Compact></Form.Item>
+    if (field === 'short_id') return <Form.Item label={label}><Space.Compact style={{ width: '100%' }}><Input value={String(value || '')} onChange={(e) => change(e.target.value)} /><Button onClick={() => change(generateShortId())}>一键随机</Button></Space.Compact></Form.Item>
     return <Form.Item label={label}><Input disabled={fixed} value={String(value ?? '')} onChange={(event) => change(event.target.value)} /></Form.Item>
   }
 
@@ -455,13 +457,17 @@ export default function NodesPage() {
   </Row>
 
   const realityBlock = capabilities && realitySni && <Card size="small" title="REALITY 伪装目标">
-    {mode === 'template' ? <Alert type="info" showIcon message="模板不固定 SNI" description="保存模板时会清空 dest 与 server_name；开通实例时从 SNI 库选择未占用的合格条目。" /> : <>
+    {mode === 'template' ? <Alert type="info" showIcon message="模板不固定 SNI" description="保存模板时会清空 dest、server_name 与 short_id；开通实例时从 SNI 库选择未占用的合格条目，short_id 由面板重新生成。" /> : <>
       <Space style={{ marginBottom: 12 }}><Switch checked={manualSni} onChange={(manual) => { setManualSni(manual); setSelectedSniId(undefined) }} /><span>手工输入</span><Button size="small" loading={sniLoading} onClick={() => void loadSni()}>刷新 SNI 库</Button></Space>
       {!manualSni ? <Form.Item label="SNI 库 *"><Select showSearch allowClear loading={sniLoading} value={selectedSniId} filterOption={filterSniOption} placeholder="选择合格 SNI，将同时填充 dest 与 server_name" options={sniOptions(sniEntries, nodes, editing?.id)} onChange={chooseSni} /></Form.Item>
         : <Row gutter={16}><Col span={12}>{structuredField('dest')}</Col><Col span={12}>{structuredField('server_name')}</Col></Row>}
       {(manualSni || !selectedSniId) && <Alert type="warning" showIcon message="手工填写的伪装目标未纳入 SNI 库，不受合格性校验与定期复检保护" />}
       <Collapse ghost size="small" items={[{ key: 'guide', label: '伪装目标怎么选？', children: <ul>{sniGuidance.map((item) => <li key={item}>{item}</li>)}</ul> }]} />
     </>}
+    <Row gutter={16} style={{ marginTop: 12 }}>
+      <Col span={12}>{structuredField('fingerprint')}</Col>
+      {mode === 'node' && <Col span={12}>{structuredField('short_id')}</Col>}
+    </Row>
   </Card>
 
   const securitySection = capabilities && <Space direction="vertical" style={{ width: '100%' }}><Row gutter={16}>
