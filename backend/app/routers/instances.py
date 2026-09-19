@@ -22,6 +22,7 @@ from app.schemas import (
     InstanceReplaceRequest,
     InstanceSettingsUpdate,
     InstanceTraffic,
+    IpChangePlanOut,
     OperationResult,
     ProbeResult,
 )
@@ -108,7 +109,19 @@ def _generate_instance_password(length: int = 20) -> str:
     return "".join(chars)
 
 
-REPLACE_READY_TIMEOUT_SECONDS = 600
+def _startup_script_fields(db: Session, setting: InstanceSetting | None) -> dict:
+    """Output fields describing an instance's boot script and where it comes from."""
+    if setting is None:
+        return {}
+    eff = startup_scripts.effective(db, setting)
+    return {
+        "startup_script": startup_scripts.read_script(setting),
+        "startup_script_mode": setting.startup_script_mode,
+        "startup_variables": startup_scripts.read_variables(setting) or None,
+        "startup_script_pending": eff is not None
+        and startup_scripts.effective_hash(eff) != setting.startup_script_applied_hash,
+        "startup_script_source": eff.source if eff else None,
+    }
 
 
 async def _create_instance_resource(
@@ -168,6 +181,7 @@ def _build_replacement_setting(
     instance_name: str,
     node_id: int,
     root_password_enc: str,
+    startup_applied_hash: str | None = None,
 ) -> InstanceSetting:
     """Copy persistent policy/monitor settings while keeping the new password distinct."""
     return InstanceSetting(
@@ -193,9 +207,8 @@ def _build_replacement_setting(
         xiaov2board_node_type="v2node",
         startup_script=old_setting.startup_script,
         startup_script_mode=old_setting.startup_script_mode,
-        startup_script_applied_hash=startup_scripts.script_hash(
-            startup_scripts.read_script(old_setting), old_setting.startup_script_mode
-        ),
+        startup_variables=old_setting.startup_variables,
+        startup_script_applied_hash=startup_applied_hash,
     )
 
 
@@ -307,9 +320,7 @@ def _to_out(
         monitor_message=setting.monitor_message if setting else None,
         xiaov2board_node_id=setting.xiaov2board_node_id if setting else None,
         xiaov2board_node_type=setting.xiaov2board_node_type if setting else None,
-        startup_script=startup_scripts.read_script(setting) if setting else None,
-        startup_script_mode=setting.startup_script_mode if setting else None,
-        startup_script_pending=startup_scripts.is_pending(setting) if setting else False,
+        **_startup_script_fields(db, setting),
     )
 
 
@@ -546,11 +557,24 @@ async def create_instance(
         takeover_bound_node=body.takeover_bound_node,
     )
     try:
-        startup_scripts.validate(
-            body.startup_script,
-            body.startup_script_mode,
-            platform=body.platform,
-            blueprint_id=body.blueprint_id,
+        eff = startup_scripts.effective_for(
+            startup_scripts.load_default(db),
+            script=body.startup_script,
+            mode=body.startup_script_mode,
+            variables=startup_scripts.check_variables(body.startup_variables),
+        )
+        startup_scripts.validate_effective(
+            eff, platform=body.platform, blueprint_id=body.blueprint_id
+        )
+        rendered_script = (
+            startup_scripts.prepare(
+                eff,
+                node_id=body.xiaov2board_node_id,
+                region=body.region,
+                instance_name=body.instance_name,
+            )
+            if eff
+            else None
         )
     except ls.LightsailError as exc:
         raise HTTPException(status_code=422, detail=exc.message) from exc
@@ -572,8 +596,8 @@ async def create_instance(
             root_password=root_password,
             platform=body.platform,
             open_all_ports=body.open_all_ports,
-            startup_script=body.startup_script,
-            startup_script_mode=body.startup_script_mode,
+            startup_script=rendered_script,
+            startup_script_mode=eff.mode if eff else "once",
         )
         # 写入默认设置（含用户级 auto_stop 默认）
         setting = get_setting(db, user.id, body.region, body.instance_name, cred.id)
@@ -595,8 +619,11 @@ async def create_instance(
         setting.xiaov2board_node_id = body.xiaov2board_node_id
         setting.xiaov2board_node_type = body.xiaov2board_node_type
         startup_scripts.store_script(setting, body.startup_script)
-        setting.startup_script_mode = body.startup_script_mode
-        startup_scripts.mark_applied(setting)
+        setting.startup_script_mode = (
+            body.startup_script_mode if (body.startup_script or "").strip() else None
+        )
+        startup_scripts.store_variables(setting, body.startup_variables)
+        startup_scripts.mark_applied(db, setting)
         panel_message = ""
         takeover_message = ""
         firewall_ok = bool(result.get("firewall_ok", True))
@@ -742,6 +769,24 @@ async def replace_instance(
             endpoint_plan = await asyncio.to_thread(
                 node_endpoint.plan_ip_change, "v2node", node_id, old_ip
             )
+            # 新机靠开机脚本装 v2node 并落地配置；没有脚本就会得到一台空机器。
+            eff = startup_scripts.effective(db, old_setting)
+            if eff is None and not body.allow_empty_startup_script:
+                raise RuntimeError(
+                    "这台实例没有开机脚本，全局默认模板也没有设置，新机会是一台空机器、"
+                    "不会监听任何端口。请先在「开机脚本模板」页设置默认模板，或给该实例设置脚本；"
+                    "确实要建空机器时勾选「仍然继续」"
+                )
+            rendered_script = (
+                startup_scripts.prepare(
+                    eff,
+                    node_id=node_id,
+                    region=target_region,
+                    instance_name=body.new_instance_name,
+                )
+                if eff
+                else None
+            )
         except HTTPException:
             raise
         except Exception as exc:  # noqa: BLE001
@@ -767,8 +812,8 @@ async def replace_instance(
                 root_password=root_password,
                 platform=None,
                 open_all_ports=True,
-                startup_script=startup_scripts.read_script(old_setting),
-                startup_script_mode=old_setting.startup_script_mode or "once",
+                startup_script=rendered_script,
+                startup_script_mode=eff.mode if eff else "once",
             )
             new_created = True
             if not result.get("firewall_ok", True):
@@ -791,11 +836,11 @@ async def replace_instance(
                 new_ip,
                 int(old_setting.monitor_port or 443),
                 refused_is_reachable=await _node_uses_udp("v2node", node_id),
-                timeout_seconds=REPLACE_READY_TIMEOUT_SECONDS,
+                timeout_seconds=body.ready_timeout_minutes * 60,
             )
             if not ready.get("reachable"):
                 raise RuntimeError(
-                    f"新实例在 {REPLACE_READY_TIMEOUT_SECONDS} 秒内没有就绪，"
+                    f"新实例在 {body.ready_timeout_minutes} 分钟内没有就绪，"
                     f"已把节点地址改回并保留老实例: {ready.get('message')}"
                 )
 
@@ -807,6 +852,7 @@ async def replace_instance(
                 instance_name=body.new_instance_name,
                 node_id=node_id,
                 root_password_enc=root_password_enc,
+                startup_applied_hash=startup_scripts.effective_hash(eff),
             )
             db.add(new_setting)
             old_setting.xiaov2board_node_id = None
@@ -1198,15 +1244,22 @@ async def update_settings(
         else setting.xiaov2board_node_id
     )
     _validate_unique_node_binding(db, user.id, requested_type, requested_id, setting.id)
-    if {"startup_script", "startup_script_mode"}.intersection(body.model_fields_set):
+    script_fields = {"startup_script", "startup_script_mode", "startup_variables"}
+    if script_fields.intersection(body.model_fields_set):
         try:
-            startup_scripts.validate(
-                body.startup_script
-                if "startup_script" in body.model_fields_set
-                else startup_scripts.read_script(setting),
-                body.startup_script_mode
-                if "startup_script_mode" in body.model_fields_set
-                else setting.startup_script_mode,
+            startup_scripts.validate_effective(
+                startup_scripts.effective_for(
+                    startup_scripts.load_default(db),
+                    script=body.startup_script
+                    if "startup_script" in body.model_fields_set
+                    else startup_scripts.read_script(setting),
+                    mode=body.startup_script_mode
+                    if "startup_script_mode" in body.model_fields_set
+                    else setting.startup_script_mode,
+                    variables=startup_scripts.check_variables(body.startup_variables)
+                    if "startup_variables" in body.model_fields_set
+                    else startup_scripts.read_variables(setting),
+                )
             )
         except ls.LightsailError as exc:
             raise HTTPException(status_code=422, detail=exc.message) from exc
@@ -1252,6 +1305,8 @@ async def update_settings(
             setattr(setting, field, getattr(body, field))
     if "startup_script" in body.model_fields_set:
         startup_scripts.store_script(setting, body.startup_script)
+    if "startup_variables" in body.model_fields_set:
+        startup_scripts.store_variables(setting, body.startup_variables)
     if not setting.monitor_enabled:
         setting.monitor_status = "disabled"
         setting.monitor_failures = 0
@@ -1286,10 +1341,52 @@ async def update_settings(
             monitor_message=setting.monitor_message,
             xiaov2board_node_id=setting.xiaov2board_node_id,
             xiaov2board_node_type=setting.xiaov2board_node_type,
-            startup_script=startup_scripts.read_script(setting),
-            startup_script_mode=setting.startup_script_mode,
-            startup_script_pending=startup_scripts.is_pending(setting),
+            **_startup_script_fields(db, setting),
         )
+
+
+@router.get("/{region}/{name}/ip-change-plan", response_model=IpChangePlanOut)
+async def ip_change_plan(
+    region: str,
+    name: str,
+    credential_id: int | None = Query(None),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> IpChangePlanOut:
+    """Dry run: how would a node address follow this instance's next IP change?"""
+    _, _, cred = _keys(user, credential_id)
+    setting = get_setting(db, user.id, region, name, cred.id)
+    if (
+        setting is None
+        or not user.is_admin
+        or not setting.xiaov2board_node_id
+        or not setting.xiaov2board_node_type
+    ):
+        return IpChangePlanOut(message="这台实例没有绑定面板节点，换 IP 不会联动任何地址")
+    node_id, node_type = int(setting.xiaov2board_node_id), setting.xiaov2board_node_type
+    try:
+        plan = await asyncio.to_thread(node_endpoint.plan_ip_change, node_type, node_id, None)
+    except node_endpoint.NodeEndpointError as exc:
+        return IpChangePlanOut(bound=True, node_id=node_id, ok=False, message=str(exc))
+    except Exception as exc:  # noqa: BLE001
+        return IpChangePlanOut(
+            bound=True, node_id=node_id, ok=False, message=f"读取面板节点失败: {exc}"
+        )
+    if plan.mode == "dns":
+        action = "更新已有 A 记录" if plan.record_id else "记录不存在，将新建 A 记录"
+        message = (
+            f"节点 host 是域名 {plan.host}：换 IP 时只改 dnsmgr 里的 A 记录（{action}），"
+            "面板 host 保持域名不变"
+        )
+    else:
+        message = (
+            f"节点 host 是 IP {plan.host}：换 IP 时会把面板里的 host 改成新 IP"
+            if plan.host
+            else "节点没有填写 host：换 IP 时会把新 IP 写进面板"
+        )
+    return IpChangePlanOut(
+        bound=True, node_id=node_id, host=plan.host or None, mode=plan.mode, ok=True, message=message
+    )
 
 
 @router.post("/{region}/{name}/probe", response_model=ProbeResult)

@@ -10,6 +10,12 @@ from app.services import startup_script as scripts
 from app.services.lightsail import LightsailError
 
 
+def _db():
+    db = MagicMock()
+    db.get.return_value = None  # no shared default template
+    return db
+
+
 def _setting(**overrides):
     values = {
         "startup_script": None,
@@ -43,34 +49,34 @@ class EncryptedStorageTest(unittest.TestCase):
 class DriftTest(unittest.TestCase):
     def test_saved_edit_is_pending_until_it_is_applied_to_a_new_instance(self):
         setting = _setting()
-        self.assertFalse(scripts.is_pending(setting))
+        self.assertFalse(scripts.is_pending(_db(), setting))
 
         scripts.store_script(setting, "echo v1")
-        self.assertTrue(scripts.is_pending(setting))
+        self.assertTrue(scripts.is_pending(_db(), setting))
 
-        scripts.mark_applied(setting)
-        self.assertFalse(scripts.is_pending(setting))
+        scripts.mark_applied(_db(), setting)
+        self.assertFalse(scripts.is_pending(_db(), setting))
 
         scripts.store_script(setting, "echo v2")
-        self.assertTrue(scripts.is_pending(setting))
+        self.assertTrue(scripts.is_pending(_db(), setting))
 
     def test_changing_only_the_mode_is_also_pending(self):
         setting = _setting()
         scripts.store_script(setting, "echo v1")
-        scripts.mark_applied(setting)
+        scripts.mark_applied(_db(), setting)
 
         setting.startup_script_mode = "every_boot"
 
-        self.assertTrue(scripts.is_pending(setting))
+        self.assertTrue(scripts.is_pending(_db(), setting))
 
     def test_removing_the_script_is_not_pending(self):
         setting = _setting()
         scripts.store_script(setting, "echo v1")
-        scripts.mark_applied(setting)
+        scripts.mark_applied(_db(), setting)
 
         scripts.store_script(setting, None)
 
-        self.assertFalse(scripts.is_pending(setting))
+        self.assertFalse(scripts.is_pending(_db(), setting))
 
 
 class ValidateTest(unittest.TestCase):
@@ -111,7 +117,7 @@ class RouteValidationTest(unittest.IsolatedAsyncioTestCase):
         ):
             with self.assertRaises(HTTPException) as raised:
                 await instances.create_instance(
-                    request, user=SimpleNamespace(id=1, is_admin=True), db=MagicMock()
+                    request, user=SimpleNamespace(id=1, is_admin=True), db=_db()
                 )
 
         self.assertEqual(raised.exception.status_code, 422)
@@ -134,7 +140,7 @@ class RouteValidationTest(unittest.IsolatedAsyncioTestCase):
         seen = {}
 
         def to_out(db, user, raw, credential_id, account_label):
-            seen["pending"] = scripts.is_pending(setting)
+            seen["pending"] = scripts.is_pending(_db(), setting)
             return "out"
 
         with (
@@ -151,7 +157,7 @@ class RouteValidationTest(unittest.IsolatedAsyncioTestCase):
                 body,
                 credential_id=2,
                 user=SimpleNamespace(id=1, is_admin=True),
-                db=MagicMock(),
+                db=_db(),
             )
 
         self.assertEqual(out, "out")
@@ -171,7 +177,7 @@ class RouteValidationTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(HTTPException) as raised:
                 await instances.update_settings(
                     "ap-northeast-1", "node", body, credential_id=2,
-                    user=SimpleNamespace(id=1, is_admin=True), db=MagicMock(),
+                    user=SimpleNamespace(id=1, is_admin=True), db=_db(),
                 )
 
         self.assertEqual(raised.exception.status_code, 422)
@@ -202,7 +208,7 @@ class BindingKeepsDomainHostTest(unittest.IsolatedAsyncioTestCase):
         ):
             await instances.update_settings(
                 "ap-northeast-1", "node", body, credential_id=2,
-                user=SimpleNamespace(id=1, is_admin=True), db=MagicMock(),
+                user=SimpleNamespace(id=1, is_admin=True), db=_db(),
             )
 
         apply_change.assert_called_once_with(plan, "203.0.113.9")

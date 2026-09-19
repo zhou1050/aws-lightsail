@@ -48,7 +48,14 @@ def _monitor_db() -> MagicMock:
     user = SimpleNamespace(id=1, username="admin")
     credential = SimpleNamespace(id=2, user_id=1)
     db = MagicMock()
+    db.get.return_value = None
     db.query.return_value.filter.return_value.first.side_effect = [user, credential]
+    return db
+
+
+def _no_default_db():
+    db = MagicMock()
+    db.get.return_value = None
     return db
 
 
@@ -200,6 +207,7 @@ class UdpAutoChangeSettingsTest(unittest.IsolatedAsyncioTestCase):
         setting = _setting()
         setting.auto_change_ip = False
         db = MagicMock()
+        db.get.return_value = None
 
         with (
             patch.object(instances, "_external_setting_for_aws_route", return_value=None),
@@ -262,7 +270,7 @@ class UdpAutoChangeSettingsTest(unittest.IsolatedAsyncioTestCase):
             patch.object(instances.ls, "get_instance", return_value={"public_ip": "198.51.100.8"}),
             patch.object(instances.instance_cache, "drop"),
         ):
-            result = await instances.create_instance(body, user=user, db=MagicMock())
+            result = await instances.create_instance(body, user=user, db=_no_default_db())
 
         self.assertIn("已绑定并同步面板节点", result.message)
         self.assertTrue(setting.auto_change_ip)
@@ -296,7 +304,7 @@ class UdpEntryAndManualProbeTest(unittest.IsolatedAsyncioTestCase):
                 }) as probe,
             ):
                 result = await instances.probe_instance(
-                    "ap-northeast-1", "udp-node", port=443, credential_id=None, user=user, db=MagicMock()
+                    "ap-northeast-1", "udp-node", port=443, credential_id=None, user=user, db=_no_default_db()
                 )
             probe.assert_called_once_with("198.51.100.8", 443, refused_is_reachable=uses_udp)
             self.assertTrue(result.reachable)
@@ -313,7 +321,7 @@ class UdpEntryAndManualProbeTest(unittest.IsolatedAsyncioTestCase):
         ):
             await instances.probe_instance(
                 "ap-northeast-1", "node", port=443, credential_id=None,
-                user=SimpleNamespace(id=1), db=MagicMock(),
+                user=SimpleNamespace(id=1), db=_no_default_db(),
             )
         uses_udp.assert_not_called()
         probe.assert_called_once_with("198.51.100.8", 443, refused_is_reachable=False)

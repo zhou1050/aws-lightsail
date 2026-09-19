@@ -114,6 +114,8 @@ class InstanceCreate(BaseModel):
     # AWS Lightsail userData；持久化到 InstanceSetting，换机时原样复制给新实例
     startup_script: str | None = Field(default=None, max_length=14000)
     startup_script_mode: str = Field(default="once", pattern="^(once|every_boot)$")
+    # 覆盖全局变量的单实例变量；脚本留空时跟随全局默认模板
+    startup_variables: dict[str, str] | None = None
     # 可选：创建完成后同时绑定一个现有面板节点（节点参数本身在面板上维护）
     xiaov2board_node_id: int | None = Field(default=None, ge=1)
     xiaov2board_node_type: str | None = Field(
@@ -136,6 +138,11 @@ class InstanceReplaceRequest(BaseModel):
     )
     bundle_id: str | None = Field(default=None, max_length=128)
     target_region: str | None = Field(default=None, max_length=32)
+    # 开机脚本要跑多久才会监听端口因机而异；REALITY 通常 2-3 分钟，要签证书的可能更久。
+    # 上限受 nginx 读超时（20 分钟）限制。
+    ready_timeout_minutes: int = Field(default=10, ge=1, le=15)
+    # 没有任何开机脚本（实例自己的和全局默认模板都没有）时，新机是一台空机器，默认拒绝。
+    allow_empty_startup_script: bool = False
 
     @field_validator("bundle_id", "target_region")
     @classmethod
@@ -160,6 +167,7 @@ class InstanceSettingsUpdate(BaseModel):
     )
     startup_script: str | None = Field(default=None, max_length=14000)
     startup_script_mode: str | None = Field(default=None, pattern="^(once|every_boot)$")
+    startup_variables: dict[str, str] | None = None
 
 
 class ExternalNodeCreate(BaseModel):
@@ -274,6 +282,9 @@ class InstanceOut(BaseModel):
     startup_script: str | None = None
     startup_script_mode: str | None = None
     startup_script_pending: bool = False
+    startup_variables: dict[str, str] | None = None
+    # "instance"=实例自己的脚本；"default"=跟随全局默认模板；None=没有任何开机脚本
+    startup_script_source: str | None = None
 
 
 class InstanceCredentialsOut(BaseModel):
@@ -651,3 +662,30 @@ class OperationResult(BaseModel):
 
 
 TokenResponse.model_rebuild()
+
+
+class StartupTemplateOut(BaseModel):
+    script: str | None = None
+    mode: str = "once"
+    variables: dict[str, str] = Field(default_factory=dict)
+    builtin_variables: dict[str, str] = Field(default_factory=dict)
+    recommended_template: str = ""
+    examples: list[dict[str, str]] = Field(default_factory=list)
+    updated_at: datetime | None = None
+
+
+class StartupTemplateUpdate(BaseModel):
+    script: str | None = Field(default=None, max_length=14000)
+    mode: str = Field(default="once", pattern="^(once|every_boot)$")
+    variables: dict[str, str] = Field(default_factory=dict)
+
+
+class IpChangePlanOut(BaseModel):
+    """换 IP 时这台实例的节点地址会怎么联动（只读预检，不改任何东西）。"""
+
+    bound: bool = False
+    node_id: int | None = None
+    host: str | None = None
+    mode: str | None = None  # "panel"=改面板 host；"dns"=改 dnsmgr A 记录
+    ok: bool = False
+    message: str = ""

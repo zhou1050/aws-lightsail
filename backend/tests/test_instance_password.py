@@ -45,6 +45,7 @@ class InstancePasswordTest(unittest.IsolatedAsyncioTestCase):
         credential = SimpleNamespace(id=2, account_label="test")
         setting = SimpleNamespace()
         db = MagicMock()
+        db.get.return_value = None
         lock = MagicMock()
         lock.acquire.return_value = True
 
@@ -89,6 +90,7 @@ class InstancePasswordTest(unittest.IsolatedAsyncioTestCase):
         credential = SimpleNamespace(id=2, account_label="test")
         setting = SimpleNamespace()
         db = MagicMock()
+        db.get.return_value = None
         lock = MagicMock()
         lock.acquire.return_value = True
 
@@ -143,6 +145,7 @@ class InstancePasswordTest(unittest.IsolatedAsyncioTestCase):
 
     def test_other_user_cannot_view_password(self):
         db = MagicMock()
+        db.get.return_value = None
         with (
             patch.object(instances, "get_setting", return_value=None),
             patch.object(instances, "decrypt_secret") as decrypt,

@@ -19,6 +19,7 @@ from app.routers import (
     logs,
     metrics,
     sni,
+    startup_script,
     users,
 )
 from app.seed import seed_admin
@@ -85,6 +86,7 @@ app.include_router(metrics.router, prefix="/api")
 app.include_router(logs.router, prefix="/api")
 app.include_router(sni.router, prefix="/api")
 app.include_router(consistency.router, prefix="/api")
+app.include_router(startup_script.router, prefix="/api")
 
 
 @app.get("/api/health")

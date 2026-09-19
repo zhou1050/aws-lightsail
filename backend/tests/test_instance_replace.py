@@ -38,6 +38,7 @@ def _old_setting():
         xiaov2board_node_type="v2node",
         startup_script=real_encrypt_secret(SCRIPT_TEXT),
         startup_script_mode="every_boot",
+        startup_variables=None,
     )
 
 
@@ -60,6 +61,12 @@ def _new_raw():
     }
 
 
+def _no_default_db():
+    db = MagicMock()
+    db.get.return_value = None
+    return db
+
+
 class InstanceReplaceTest(unittest.IsolatedAsyncioTestCase):
     def test_new_setting_uses_fresh_password_instead_of_old_password(self):
         old_setting = _old_setting()
@@ -72,6 +79,7 @@ class InstanceReplaceTest(unittest.IsolatedAsyncioTestCase):
             instance_name="new-node",
             node_id=4,
             root_password_enc="new-encrypted-password",
+            startup_applied_hash=startup_scripts.script_hash(SCRIPT_TEXT, "every_boot"),
         )
 
         self.assertEqual(old_setting.root_password_enc, "old-encrypted-password")
@@ -88,6 +96,7 @@ class InstanceReplaceTest(unittest.IsolatedAsyncioTestCase):
         credential = SimpleNamespace(id=2, account_label="test")
         old_setting = _old_setting()
         db = MagicMock()
+        db.get.return_value = None
         old_lock = MagicMock()
         new_lock = MagicMock()
         old_lock.acquire.return_value = True
@@ -142,7 +151,7 @@ class InstanceReplaceTest(unittest.IsolatedAsyncioTestCase):
             )
 
         # AWS receives the decrypted script; the stored copy stays encrypted.
-        self.assertEqual(create_aws.call_args.args[-2], SCRIPT_TEXT)
+        self.assertEqual(create_aws.call_args.args[-2], SCRIPT_TEXT.strip())
         self.assertEqual(create_aws.call_args.args[-1], old_setting.startup_script_mode)
         sync_node_ip.assert_called_once_with("v2node", 4, "203.0.113.4")
         wait_ready.assert_called_once()
@@ -174,6 +183,7 @@ class InstanceReplaceTest(unittest.IsolatedAsyncioTestCase):
     async def test_unbound_instance_returns_400_without_creating_aws_resources(self):
         credential = SimpleNamespace(id=2, account_label="test")
         db = MagicMock()
+        db.get.return_value = None
         old_lock = MagicMock()
         new_lock = MagicMock()
         old_lock.acquire.return_value = True
@@ -214,6 +224,7 @@ class InstanceReplaceTest(unittest.IsolatedAsyncioTestCase):
         credential = SimpleNamespace(id=2, account_label="test")
         old_setting = _old_setting()
         db = MagicMock()
+        db.get.return_value = None
         db.commit.side_effect = [RuntimeError("database write failed"), None]
         old_lock = MagicMock()
         new_lock = MagicMock()
@@ -309,7 +320,7 @@ class ReplaceDomainHostTest(unittest.IsolatedAsyncioTestCase):
         ):
             with self.assertRaises(HTTPException) as raised:
                 await instances.replace_instance(
-                    "ap-northeast-1", "old-node", _request(), credential_id=None, user=_user(), db=MagicMock()
+                    "ap-northeast-1", "old-node", _request(), credential_id=None, user=_user(), db=_no_default_db()
                 )
 
         self.assertEqual(raised.exception.status_code, 400)
@@ -323,6 +334,7 @@ class ReplaceSafetyTest(unittest.IsolatedAsyncioTestCase):
     async def _replace(self, *, created, ready):
         credential = SimpleNamespace(id=2, account_label="test")
         db = MagicMock()
+        db.get.return_value = None
         old_lock = MagicMock()
         new_lock = MagicMock()
         old_lock.acquire.return_value = True

@@ -142,6 +142,8 @@ class InstanceSetting(Base):
     startup_script_mode: Mapped[str | None] = mapped_column(String(16), nullable=True)
     # 上次注入实例 userData 的脚本哈希；与当前脚本不同说明编辑尚未应用到运行中的实例
     startup_script_applied_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # 单实例覆盖的自定义变量（Fernet 加密的 JSON 对象），与全局变量合并，实例优先
+    startup_variables: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     user: Mapped[User] = relationship(back_populates="instance_settings")
@@ -275,6 +277,20 @@ class Xiaov2boardConfig(Base):
     orphan_exclude_tags: Mapped[str] = mapped_column(
         String(512), default="relay", nullable=False
     )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
+class StartupScriptDefault(Base):
+    """全局默认开机脚本模板与自定义变量；实例没有自己的脚本时使用它。加密保存。"""
+
+    __tablename__ = "startup_script_default"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    script_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
+    mode: Mapped[str] = mapped_column(String(16), default="once", nullable=False)
+    variables_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow
     )

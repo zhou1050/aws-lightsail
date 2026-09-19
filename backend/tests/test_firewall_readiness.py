@@ -170,6 +170,7 @@ class CreateRouteFirewallTest(unittest.IsolatedAsyncioTestCase):
         )
         setting = SimpleNamespace()
         db = MagicMock()
+        db.get.return_value = None
         lock = MagicMock()
         lock.acquire.return_value = True
         with (

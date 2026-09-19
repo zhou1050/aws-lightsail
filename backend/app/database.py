@@ -310,6 +310,7 @@ def migrate_schema() -> None:
         _add_column_if_missing(
             "instance_settings", "startup_script_applied_hash VARCHAR(64)"
         )
+        _add_column_if_missing("instance_settings", "startup_variables TEXT")
 
     if "traffic_usage" in tables:
         cols = _sqlite_columns("traffic_usage")
