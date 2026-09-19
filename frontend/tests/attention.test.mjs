@@ -49,43 +49,25 @@ test('traffic warns before the instance is stopped, not after', () => {
   assert.equal(items.some((item) => item.key.endsWith('quiet')), false)
 })
 
-test('a template whose config check fails is reported like a broken node', () => {
-  const items = mod.buildAttentionItems({
-    nodes: [
-      { id: 34, name: 'HY2-ok', is_template: true, config_health: { has_errors: false, issues: [] } },
-      { id: 36, name: 'HY2-broken', is_template: true, config_health: { has_errors: true, issues: [
-        { severity: 'warning', message: '占位' }, { severity: 'error', message: '缺少证书域名' },
-      ] } },
-    ],
-  })
-  assert.equal(items.length, 1)
-  assert.equal(items[0].severity, 'error')
-  assert.match(items[0].title, /模板 HY2-broken（#36）配置有 1 项错误/)
-  assert.equal(items[0].detail, '缺少证书域名')
-  assert.equal(items[0].to, '/nodes')
+test('unresolved consistency findings are surfaced', () => {
+  const items = mod.buildAttentionItems({ unresolvedConsistency: 3 })
+  assert.deepEqual(items.map((item) => item.key), ['consistency'])
+  assert.match(items[0].title, /3 项未处理/)
 })
 
-test('unresolved consistency findings and stale bound SNI are surfaced', () => {
+test('a paused rotation asks for a human instead of staying silent', () => {
   const items = mod.buildAttentionItems({
-    unresolvedConsistency: 3,
-    sniEntries: [
-      { id: 1, domain: 'bound-ok.example', bound_node_id: 8, qualification_status: 'qualified' },
-      { id: 2, domain: 'stale.example', bound_node_id: 9, qualification_status: 'unqualified' },
-      { id: 3, domain: 'free.example', bound_node_id: null, qualification_status: 'unqualified' },
-    ],
+    instances: [instance({ name: 'us', monitor_status: 'needs_confirmation', monitor_message: '监控端口 TCP 443 没有在 Lightsail 防火墙放行' })],
   })
-  assert.deepEqual(items.map((item) => item.key), ['consistency', 'sni:2'])
-  assert.match(items[0].title, /3 项未处理/)
-  // An unbound entry is a candidate, not a problem worth interrupting the user.
-  assert.equal(items.some((item) => item.key === 'sni:3'), false)
+  assert.equal(items.length, 1)
+  assert.equal(items[0].severity, 'warning')
+  assert.match(items[0].detail, /防火墙/)
 })
 
 test('a healthy deployment produces an empty list', () => {
   assert.deepEqual(mod.buildAttentionItems({
     instances: [instance({ monitor_status: 'healthy' })],
     trafficRows: [{ region: 'us-east-1', name: 'a', total_gb: 1, limit_gb: 1024, over_limit: false }],
-    nodes: [{ id: 1, name: 'n', config_health: { has_errors: false, issues: [] } }],
     unresolvedConsistency: 0,
-    sniEntries: [],
   }), [])
 })

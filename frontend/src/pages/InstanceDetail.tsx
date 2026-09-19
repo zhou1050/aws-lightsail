@@ -18,6 +18,7 @@ import {
   message,
 } from 'antd'
 import PageHeader, { PageContainer } from '../components/PageHeader'
+import StartupScriptHints from '../components/StartupScriptHints'
 import { useEffect, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import {
@@ -583,12 +584,17 @@ export default function InstanceDetailPage() {
 
       <Card title="开机脚本">
         <Alert
-          type="info"
+          type={inst?.startup_script_pending ? 'warning' : 'info'}
           showIcon
           style={{ marginBottom: 16 }}
-          message="只影响换机"
-          description="保存后不会推送到当前正在运行的实例；下次「一键换机」时会把这里保存的脚本原样注入新实例。"
+          message={inst?.startup_script_pending ? '已修改，尚未应用到运行中的实例' : '只影响换机'}
+          description={
+            inst?.startup_script_pending
+              ? 'AWS 只在创建实例时读取开机脚本。当前运行的机器仍是旧脚本；下次「一键换机」会注入新脚本，或自行登录机器手工执行。'
+              : '保存后不会推送到当前正在运行的实例；下次「一键换机」时会把这里保存的脚本原样注入新实例。'
+          }
         />
+        <StartupScriptHints />
         <Form form={scriptForm} layout="vertical" onFinish={(v) => void saveScript(v)}>
           <Form.Item
             name="startup_script_mode"
@@ -605,7 +611,7 @@ export default function InstanceDetailPage() {
           <Form.Item
             name="startup_script"
             label="脚本内容"
-            extra="最大 14KB，请勿在脚本中填写长期密钥。"
+            extra="脚本加密保存。体积按字节校验：Linux 首次启动约 14KB，每次开机约 10KB（中文每字 3 字节）。"
           >
             <Input.TextArea rows={10} maxLength={14000} showCount />
           </Form.Item>

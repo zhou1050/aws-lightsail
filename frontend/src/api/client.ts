@@ -127,6 +127,7 @@ export interface Instance {
   xiaov2board_node_type?: string | null
   startup_script?: string | null
   startup_script_mode?: string | null
+  startup_script_pending?: boolean
 }
 
 export interface OperationLog {

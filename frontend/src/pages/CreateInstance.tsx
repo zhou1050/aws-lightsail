@@ -12,6 +12,7 @@ import {
   message,
 } from 'antd'
 import PageHeader, { FORM_MAX_WIDTH, PageContainer } from '../components/PageHeader'
+import StartupScriptHints from '../components/StartupScriptHints'
 import { useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import api, { CredentialItem, CredentialOut, getErrorMessage } from '../api/client'
@@ -438,10 +439,11 @@ export default function CreateInstancePage() {
             />
           </Form.Item>
 
+          <StartupScriptHints />
           <Form.Item
             name="startup_script"
             label="开机脚本"
-            extra="通过 AWS Lightsail user data 注入，并保存在本系统里；换机时会原样复制给新实例。编辑后不会推送到已运行的实例上。最大 14KB，请勿在脚本中填写长期密钥。"
+            extra="通过 AWS Lightsail user data 注入，并加密保存在本系统里；换机时会复制给新实例。编辑后不会推送到已运行的实例上。体积按字节校验：Linux 首次启动约 14KB，每次开机约 10KB（中文每字 3 字节）。"
           >
             <Input.TextArea
               rows={10}

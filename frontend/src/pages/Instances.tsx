@@ -179,14 +179,13 @@ export default function InstancesPage() {
             new_instance_name: values.new_instance_name,
             bundle_id: values.bundle_id || null,
             target_region: values.target_region || null,
-            enable_network_tuning: values.enable_network_tuning !== false,
           }
           const res = await api.post(
             `/instances/${oldInstance.region}/${oldInstance.name}/replace`,
             payload,
             {
               params: { credential_id: oldInstance.credential_id || undefined },
-              timeout: 300000,
+              timeout: 1200000,
             },
           )
           message.success(res.data.message || '换机完成')
@@ -300,7 +299,6 @@ export default function InstancesPage() {
           new_instance_name: `${row.name.slice(0, 60)}-new`,
           bundle_id: undefined,
           target_region: undefined,
-          enable_network_tuning: true,
         })
       } else if (key === 'limit') {
         setLimitModal(row)
@@ -538,13 +536,6 @@ export default function InstancesPage() {
               </Form.Item>
               <Form.Item name="bundle_id" label="新机套餐（留空则克隆老机）">
                 <Input placeholder={replaceModal.bundle_id || undefined} />
-              </Form.Item>
-              <Form.Item
-                name="enable_network_tuning"
-                label="启用网络调优"
-                valuePropName="checked"
-              >
-                <Switch />
               </Form.Item>
             </Form>
           </>
