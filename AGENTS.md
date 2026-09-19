@@ -6,8 +6,13 @@
 
 ## 一、这是什么项目
 
-一个**个人自用**的代理节点控制面：在云服务器上开机、自动安装后端程序、把节点挂进
-Xiaov2board 面板，并在节点被封锁或流量超限时自动自愈。
+一个**个人自用**的 AWS Lightsail 机器管家：开机、换机、换 IP、开机密码、按实例独立的开机脚本，
+探测绑定节点的 IP 是否被墙并自动更换 IP，换 IP 时联动域名解析。
+
+**范围已在 2026-09-19 收窄：节点参数不在本工具里配置。** 协议、REALITY、证书、SNI 等一律在
+Xiaov2board 面板里维护，需要在机器上落地的伪装与配置写进该实例的开机脚本。已删除：v2node
+节点 CRUD / 模板 / 预设 / 开机自动部署、入口池与探活日志、SNI 与节点的绑定。**不要把这些加回来**；
+本工具对面板只剩「读取节点状态」和「换 IP / 换机时改节点地址（或 dnsmgr 的 A 记录）」。
 
 - **单管理员部署**，不是多租户 SaaS。全局唯一的面板配置（`Xiaov2boardConfig` id 固定为 1）
   是有意设计，不要改成按用户隔离。
@@ -15,7 +20,7 @@ Xiaov2board 面板，并在节点被封锁或流量超限时自动自愈。
   （`backend/app/services/xiaov2board.py`）。**永远不要提议 fork 或修改面板源码**，新能力一律
   做在本仓库里。
 - 面板这一侧是 wyx2685 的 v2board 分支 + `wyx2685/v2node` agent。
-- 计划改名为 **NodeKeeper**（尚未执行）。
+- 界面与文档已改名 **NodeKeeper**，仓库目录名、镜像与数据卷仍是 `aws-lightsail`。
 
 ---
 
@@ -37,6 +42,9 @@ Xiaov2board 面板，并在节点被封锁或流量超限时自动自愈。
 | `self` | 无 | v2node 源码确认支持：证书不存在时自动生成自签证书，不走 ACME，**不需要域名解析也不占用 80 端口**，但也**不会启动自动续期任务**。客户端需开启 `allowInsecure` |
 | `http` | 域名已解析到该机 + 80 端口空闲 | HTTP-01 签发，自动续期 |
 | `dns` | 面板里配好 DNS provider 凭证 | DNS-01 签发，不占 80 端口，自动续期 |
+
+> 以下「七协议字段矩阵」「节点配置标准流程」是**面板侧配置的参考资料**，用来写开机脚本或排查面板里的节点；
+> 本工具已不再编辑节点，不要据此重新实现节点表单或体检。
 
 ### v2node 七协议字段矩阵（以源码为准）
 
@@ -89,8 +97,7 @@ Hysteria2/TUIC 的 `network` 只是保存接口兼容占位，面板 UI 不展�
 ### 节点配置标准流程
 
 `docs/node-config-flow.md` 按协议写清了**配置步骤、必填字段、不适用字段和真实故障清单**，
-并定义了表单的渐进披露规则。改动节点表单、预设或体检规则前先读它；它与上面的字段矩阵
-是同一套事实的两种呈现——矩阵是字段级依据，那份是流程级规格。
+作为在面板里配置节点时的参考。它与上面的字段矩阵是同一套事实的两种呈现。
 
 ### 术语对照
 
@@ -204,8 +211,7 @@ Hysteria2/TUIC 的 `network` 只是保存接口兼容占位，面板 UI 不展�
   换 IP 后验证新 IP 同样按此口径；超时 + 面板离线 → 只告警。已放开 UDP 节点开启自动换 IP 的限制。
   前提是防火墙放行探测端口的 TCP（开机默认放行全部端口），否则 TCP 会被丢弃成超时而误判；误判时
   新 IP 验证同样超时，会回滚且受冷却期与每日次数限制。只能发现整 IP 被封，发现不了单独封 UDP 或限速。
-  入口本身不关联节点，靠 `EntryPoint.transport`（`tcp`/`udp`，默认 `tcp`）决定入口池定时探活的口径；
-  入口切换、手动切换入口、实例页手动探测则按绑定节点的协议决定。
+  实例页手动探测与换机后的就绪校验同样按绑定节点的协议决定口径。
 
 - **所有探测一律连 IP，绝不直接连域名。** 本机在墙内，纯 IP 流量墙内直出，但域名做了分流：系统解析
   返回 fake-ip（`198.18.0.0/15`）并走代理出墙，连域名测到的是代理链路，节点被墙也会显示可达。
@@ -216,70 +222,64 @@ Hysteria2/TUIC 的 `network` 只是保存接口兼容占位，面板 UI 不展�
   dnsmgr 自带的故障切换功能去管同一批记录（两套系统会抢着"修复"同一条记录，而且
   dnsmgr 的健康检查是简单阈值，没有面板心跳交叉验证）。
 
-- **入口池只覆盖直连节点，不覆盖中转。** 中转/转发由外部平台负责（用户在用 pass、ny 面板、
-  ForwardX 等多个），怎么纳入还没想清楚，**本仓库当前不做任何转发相关的对接**。
+- **自愈只有「更换 AWS 静态 IP」这一个动作，入口池已删除。** 中转/转发由外部平台负责，
+  **本仓库不做任何转发相关的对接**。
+
+- **换 IP 只能治「IP 被封」，治不了防火墙没放行或服务没起。** 自动换 IP 前先读 Lightsail 防火墙，
+  监控端口的 TCP 没放行就不换、只告警；换 IP 后「新 IP 验证失败」连续 2 次（`InstanceSetting.rotation_verify_failures`）
+  就熔断并告警，探测恢复健康后清零。2026-09-19 事故：新机 443 没开，自动换 IP 白白烧了 7 个 IP。
+
+### 开机与换机
+
+- **创建 / 换机必须等实例进入 `running` 才能改防火墙。** AWS 在 `pending` / `unknown` 期间会拒绝
+  （`Cannot change ports on Instance X because it is in an unknown state`）。放行要带重试并**读回校验**；
+  Lightsail 把「全部协议」规则读回成协议 `-1`，不是 `all`。放行失败**不是警告**：`create_instance`
+  返回 `firewall_ok=False`，创建流程跳过节点绑定、换机流程不切换也不停老机。
+- **换机必须确认新机监控端口可连之后才停老机。** 顺序固定：创建新机 → 切节点地址（或 DNS）→
+  等新机端口可连（默认最长 10 分钟）→ 才停老机。任一步失败都走回滚，老机保持运行；老机只停不删。
+- **开机脚本加密保存**（`services/startup_script.py`，Fernet），日志、`OperationLog`、异常信息里不得出现明文。
+  AWS 只在创建时读取 userData，编辑后不会推到运行中的机器；用 `startup_script_applied_hash` 与当前内容比对，
+  界面提示「已修改，尚未应用」。长度限制以真实的 `build_instance_user_data` 预演为准（按字节、含 base64 膨胀），
+  不要改回「字符数上限」。
+- **域名节点的 dnsmgr 盲区。** dnsmgr 对部分托管商（已见 Spaceship）读记录为空而公网 DNS 有解析。
+  `plan_ip_change` 在 dnsmgr 无记录但公网已有 A 记录时直接拒绝，避免「记录不存在就新建」造成重复；
+  写入后用 dnsmgr 自己的记录读回，**不要用公网 DNS 读回**（解析器缓存会让正确的修改被误回滚）。
 
 ### 面板交互
 
-- **更新节点必须保留面板生成的密钥字段。** Xiaov2board
+- **`sync_node_ip` 回写节点时必须保留面板生成的密钥字段。** Xiaov2board
   `app/Http/Controllers/V1/Admin/Server/V2nodeController.php` 的 `save()` 在 `tls=2` 且提交体缺少
   `private_key` 时会生成新密钥；它会整块替换 `tls_settings`，不会与旧值合并。因此更新必须以面板
   原始读回值为底，保留 `private_key` / `public_key`、ECH 等面板生成字段，只覆盖用户实际修改项。
   2026-09-14 的事故曾因此重置 #4、#6、#8、#14 的 REALITY 密钥，导致全部客户端断线；#8
   公钥前缀由 `0aUV6Y3B` 变为 `cNptz78V`。新建节点仍不得提交密钥，继续由面板首次生成。
 
-- **REALITY 密钥和 SNI 无关，换 SNI 绝不能换密钥。** `dest` / `server_name` 负责伪装目标，
-  `private_key` / `public_key` 负责客户端认证；`short_id`、`fingerprint` 同样不因 SNI 改变。
-  XTLS 官方 `XTLS/Xray-examples/VLESS-TCP-XTLS-Vision-REALITY/config_server.jsonc` 把一把独立由
-  `xray x25519` 生成的 `privateKey` 与 `dest`、`serverNames` 分开配置，并允许同一私钥对应多个
-  `serverNames`。SNI 库绑定只应改 `tls_settings.dest` 与单数 `tls_settings.server_name`。
-
-- **SNI 绑定在节点删除或不再是 `vless + tls=2` 时自动释放。** 只清本地 `SniEntry` 的绑定并写
-  `release_sni_binding` 操作日志，**绝不回写面板**的 `dest` / `server_name`。触发点：单个/批量删除
-  节点、删除实例且 `panel_action=delete`、PATCH 更新节点后、每小时一致性巡检。仅 `server_name`
-  与 SNI 不一致只由巡检报告，不释放；停用（`show=0`）不释放；面板列表读取失败或为空时绝不释放。
-
 - **节点 host 是域名时，换 IP（自动 / 手动 / 换机）只改 dnsmgr A 记录，绝不把面板 host 改成 IP。**
   真实证书续期和客户端订阅都依赖这个域名。统一走 `node_endpoint.plan_ip_change` → `apply_ip_change` →
   失败时 `rollback_ip_change`，并且必须在调用 AWS 换 IP 之前完成预检。**IP 以 AWS 返回的为准**：不核对 A 记录
   旧值，直接改成新 IP，记录不存在就新建。只有域名不在 dnsmgr 管理下、或同名有多条 A 记录（无法判断改哪条）
   时才不换 IP；自动换 IP 遇到这两种情况标为 `needs_confirmation`，只在状态变化时告警。
-  从模板开通的真实证书实例**不建 DNS 入口**：建了入口探测会去连域名，TTL 生效前测到旧 IP，可能误判再次换 IP。
 
 - **永远不要写 `server_port`。** v2board 的节点有两个端口字段：`port` 是客户端连接端口，
   `server_port` 是后端本地监听端口，由 node agent 自己读取。入口切换只改 `host` + `port`。
   现有的 `sync_node_ip` 会把读回的节点整体回写但排除一个denylist，`server_port` 靠这个机制
   保持原值，**不要把它加进任何写入路径**。
 
-- **只用 `v2node` 统一表，不要碰遗留的分协议表。** 面板里同时存在 `ServerVmess`/
-  `ServerShadowsocks`/`ServerTrojan`/`ServerVless`/`ServerTuic`/`ServerHysteria`/`ServerAnytls`
-  七张老表，和统一的 `v2node` 表。本仓库一律只对 `v2node` 操作。
+- **只认 `v2node` 统一表。** 面板里同时存在七张分协议老表和统一的 `v2node` 表，且**两边的节点 ID 会重名**
+  （例如老表 trojan#4 与 v2node#4）。任何按 ID 匹配节点的地方都必须同时比对 type。
 
-- **从模板创建节点不要用面板的 `copy` 接口。** 它只返回 `{"data": true}`，拿不到新节点的 id，
-  事后无法定位。正确做法见 `create_node_from_template`：读模板字段、去掉 id、覆盖
-  name/host/port、剥掉 `template` 标签，然后走 `create_node`。
-
-- **REALITY 的伪装字段在 `tls_settings` 里，注意是单数 `server_name`。** 已对四个真实
-  REALITY 节点验证：面板实际使用 `tls_settings.dest` 和 `tls_settings.server_name`，
-  **没有任何节点返回复数的 `server_names`**（v2node 源码虽然两者都兼容，但当前面板数据用单数）。
-  写入时必须用 `**tls_settings` 展开保留其余字段，否则会抹掉 REALITY 密钥等配置。
-
-- **当前只支持一个 Xiaov2board 面板，禁止在「面板联动」里把地址改成另一个面板。** 实例绑定与 SNI 绑定
+- **当前只支持一个 Xiaov2board 面板，禁止在「面板联动」里把地址改成另一个面板。** 实例绑定
   只记节点 ID、不记面板，换面板后会指向新面板里恰好同 ID 的无关节点，自愈换 IP 会改错节点的 host。
   用户已明确要求不要动生产面板；多面板支持未排期，要做须先出方案并获用户确认。
 
 - **一台实例只绑一个节点。** `InstanceSetting.xiaov2board_node_id` / `xiaov2board_node_type`
   是单值字段，这是确认过的真实用法，不要重构成一对多。
 
-- 模板的定义：`tags` 包含 `template` 且 `show=0` 的 v2node 行，由用户手工创建。没有独立的
-  模板表，不要新建。
-
 ### 伪装配置
 
 - **不要在代码里内置任何具体的 `dest` / `serverNames` 域名。** 选哪个域名伪装是有实际后果的
   判断，由用户人工决定。程序只能提供判断标准和校验，**不能生成候选域名**。
-- REALITY（`tls=2`）和后量子加密的密钥由**面板自己生成**，本仓库不需要也不应该生成或存储
-  任何密钥材料，只需要传标志位。
+- REALITY（`tls=2`）和后量子加密的密钥由**面板自己生成**，本仓库不生成、不存储任何密钥材料。
 
 ### 破坏性操作
 
@@ -305,19 +305,21 @@ Hysteria2/TUIC 的 `network` 只是保存接口兼容占位，面板 UI 不展�
 | 关注点 | 位置 |
 |---|---|
 | IP 自愈 / 探测 / 自动换 IP | `backend/app/services/ip_monitor.py` |
-| 面板 API 适配器（登录、节点 CRUD、同步、模板） | `backend/app/services/xiaov2board.py` |
-| AWS Lightsail 封装 + 开机脚本生成 | `backend/app/services/lightsail.py` |
+| 面板 API 适配器（登录、读取节点、`sync_node_ip`、启停/删除） | `backend/app/services/xiaov2board.py` |
+| 换 IP 的落点（面板 host 或 dnsmgr A 记录）：预检 / 应用 / 回滚 | `backend/app/services/node_endpoint.py` |
+| AWS Lightsail 封装 + 开机脚本 userData 生成 + 防火墙放行与校验 | `backend/app/services/lightsail.py` |
+| 开机脚本加密存取、长度预演校验、漂移哈希 | `backend/app/services/startup_script.py` |
 | dnsmgr 签名 API 客户端（仅作执行器） | `backend/app/services/dnsmgr.py` |
 | 实例路由：创建 / 删除 / 换 IP / 迁移 / 换机 / 设置 | `backend/app/routers/instances.py` |
 | 面板与 dnsmgr 配置、节点列表 | `backend/app/routers/integrations.py` |
-| 入口池 CRUD 与探活 | `backend/app/routers/entries.py`、`services/entry_points.py` |
+| SNI 库（用户维护的伪装域名参考库，已不绑定节点） | `backend/app/routers/sni.py`、`services/sni_library.py` |
 | 操作日志查询 | `backend/app/routers/logs.py` |
 | 流量采集、超限预警、自动关机、定时任务注册 | `backend/app/services/collector.py` |
 | 外发通知（Telegram / Bark / webhook） | `backend/app/services/notifications.py` |
 | 数据模型 + 启动时自动加列 | `backend/app/models.py`、`database.py` |
 
 **前端**：`frontend/src/pages/` 下按页面组织；共享的状态映射放 `frontend/src/utils/`
-（`status.ts` 状态徽标、`operationLogs.ts` 动作中文名、`nodePresets.ts` 节点预设），
+（`status.ts` 状态徽标、`operationLogs.ts` 动作中文名、`attention.ts` 总览待办），
 新增同类映射请沿用这个位置和写法。
 
 **数据库**：SQLite，位于 docker volume `aws-lightsail_ls_data` 的 `/data/app.db`。
@@ -334,18 +336,27 @@ Hysteria2/TUIC 的 `network` 只是保存接口兼容占位，面板 UI 不展�
 
 ```bash
 docker run --rm -v /root/aws-lightsail/backend:/src -w /src \
-  -e PYTHONPATH=/src \
-  -e ENCRYPTION_KEY=dGVzdC1rZXktZm9yLXVuaXQtdGVzdHMtMzJieXRlcw== \
+  -e PYTHONPATH=/src -e PYTHONDONTWRITEBYTECODE=1 \
+  -e ENCRYPTION_KEY=dGVzdC1rZXktZm9yLXVuaXQtdGVzdHMtMzJieXRlcyE= \
   aws-lightsail-backend python -m unittest discover -s tests
 ```
+
+`ENCRYPTION_KEY` 必须是合法的 Fernet 密钥（32 字节 base64）。旧文档里那把只有 31 字节，
+测试一旦真的加解密（如开机脚本）就会报 `Fernet key must be 32 url-safe base64-encoded bytes`。
 
 新功能必须补测试，放在 `backend/tests/` 下，沿用现有文件的风格。
 
 ### 前端构建
 
 ```bash
-cd frontend && npm run build     # 必须无 TypeScript 报错
+cd frontend && npm run build                 # 必须无 TypeScript 报错
+cd frontend && node --test tests/attention.test.mjs   # 前端纯函数测试
 ```
+
+改了 `database.py` 的迁移后，除了单测，还要在三种库上各启动一次：**全新空库**、**线上库的在线备份副本**
+（`sqlite3` 的 `.backup` 取快照，不要直接拷贝正在写的文件）、**老结构库**（`credential_id` 非空，会走表重建）。
+2026-09-19 就是靠这个发现残留的入口池迁移会让全新库的所有 `instance_settings` 写入报
+`no such table: main.entry_points`。
 
 ### 部署（代码改动不会自动生效）
 
@@ -368,28 +379,21 @@ nginx 已给 `index.html` 设了 `Cache-Control: no-cache`，assets 是带 hash 
 
 ## 六、当前状态
 
-**已完成并上线**：入口池与秒切 · v2node 节点 CRUD · 节点模板与开机自动部署（REALITY 直连
-三档 + Nginx 掩护档）· dnsmgr 集成 · BBR 与 TCP 调优开关 · 流量核对 · 节点迁移与接管 ·
-流量超限预警 · 节点预设与伪装引导 · 实例登录密码留存 · 一键换机与失败回滚 · 操作日志与
-监控历史。
+**范围**（2026-09-19 收窄，详见第一节）：AWS 开机 / 换机 / 换 IP / 开机密码 · 按实例独立的开机脚本 ·
+被墙探测与自动换 IP（非对称双信号 + 防火墙前置诊断 + 熔断）· 换 IP / 换机联动域名 ·
+流量监控与超限预警 · 操作日志 · 一致性巡检 · 通知 · SNI 参考库（已不绑定节点）· 外部节点监控。
 
-**工作分支**：`codex/performance-stability-regions`，最新提交 `9817188`，已部署，工作区干净。
+**工作分支**：`codex/performance-stability-regions`。提交历史见 `git log`；改完必须提交并部署，
+工作区不得留未提交改动。
 
-**队列**（由用户按顺序下发，不要自行提前做后面的）：
+**未做 / 待办**：
 
-1. 多协议自动部署 —— 现在只支持 vless + REALITY + 443，根源是 `lightsail.py` 里
-   `_v2node_agent_user_data` 的健康检查写死了 `ss -ltn ... :443`（端口固定且只查 TCP）。
-   需按节点实际 `server_port` 与协议判断，UDP 协议（hysteria2 / tuic）改用 `ss -lun`，
-   证书模式做成可选（REALITY 与无 TLS 组合不需要证书）。
-2. SNI 库 —— 用户维护的伪装域名库，一个 SNI 只绑一个节点，可自动校验 TLS1.3 / HTTP/2 /
-   是否跳转站；**"大陆是否可访问"本机测不出来**，只能接第三方探测或手动标记，
-   不要把未验证显示成合格。
-3. 一致性巡检 —— 自动比对面板 host、实例真实 IP、DNS 记录、面板心跳与本地探测是否一致。
-4. 改名 NodeKeeper（只改界面文案与 README，**不改目录名**）。
-5. 后端程序可插拔 —— 当前 agent 安装脚本写死了 v2node，要支持 soga / heki 等需改成配置驱动。
-6. 备份自动化与恢复演练 —— `ops/backup.sh` 目前是手工脚本，没有定时也没验证过恢复。
+1. 备份自动化与恢复演练 —— `ops/backup.sh` 目前是手工脚本，没有定时也没验证过恢复。
+2. 旧实例遗留提醒 —— 换机只停不删，Lightsail 对已停止的实例照常计费；可加「没绑任何节点的已停机实例」提醒
+   （删除仍然只能人工做）。
+3. 面板节点配置的定期导出备份 —— 节点配置的唯一来源现在是面板，换机依赖它。
 
 **待用户决策，不要自行开工**：探测升级为协议级握手（现在只是裸 TCP connect，
-证明不了代理协议真的可用，但判定口径需用户确定）；转发/中转节点如何纳入；多云
-（阿里云/腾讯云/GCP/Azure）抽象层——**明确建议等真正接入第二家云时再做**，
+证明不了代理协议真的可用，但判定口径需用户确定）；转发/中转节点如何纳入；SNI 库、外部节点、
+一致性巡检页面是否继续保留；多云（阿里云/腾讯云/GCP/Azure）抽象层——**明确建议等真正接入第二家云时再做**，
 现在只有 AWS 一个样本，提前抽象几乎必错。
