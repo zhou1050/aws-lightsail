@@ -18,6 +18,7 @@ import {
 import PageHeader, { FORM_MAX_WIDTH, PageContainer } from '../components/PageHeader'
 import { useEffect, useState } from 'react'
 import api, { getErrorMessage } from '../api/client'
+import StartupTemplateTab from '../components/StartupTemplateTab'
 
 interface PanelConfig {
   configured: boolean
@@ -241,7 +242,7 @@ export default function IntegrationsPage() {
     <PageContainer>
       <PageHeader
         title="面板与集成"
-        subtitle="Xiaov2board 面板连接、dnsmgr DNS 执行器与事件通知。"
+        subtitle="Xiaov2board 面板连接、dnsmgr DNS 执行器、开机脚本模板与事件通知。"
         tags={<>
           <Tag color={config?.configured ? 'green' : 'default'}>
             {config?.configured ? '面板已配置' : '面板未配置'}
@@ -487,6 +488,11 @@ export default function IntegrationsPage() {
                 </Form>
               </Card>
             ),
+          },
+          {
+            key: 'startup-template',
+            label: '开机脚本模板',
+            children: <StartupTemplateTab />,
           },
           {
             key: 'notifications',

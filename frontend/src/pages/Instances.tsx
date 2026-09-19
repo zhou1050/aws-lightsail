@@ -1,6 +1,7 @@
 import {
   Alert,
   Button,
+  Checkbox,
   Form,
   Input,
   InputNumber,
@@ -167,7 +168,7 @@ export default function InstancesPage() {
     const oldInstance = replaceModal
     Modal.confirm({
       title: '再次确认换机',
-      content: `确认创建 ${values.new_instance_name}、迁移节点并停止老实例 ${oldInstance.name}？`,
+      content: `确认创建 ${values.new_instance_name}、迁移节点并停止老实例 ${oldInstance.name}？创建后会等新机端口可连（最长 ${values.ready_timeout_minutes || 10} 分钟），期间请勿关闭或重复提交；连不上会自动回滚，老机不会被停。`,
       okText: '确认创建并迁移',
       cancelText: '返回检查',
       okButtonProps: { danger: true },
@@ -179,6 +180,8 @@ export default function InstancesPage() {
             new_instance_name: values.new_instance_name,
             bundle_id: values.bundle_id || null,
             target_region: values.target_region || null,
+            ready_timeout_minutes: values.ready_timeout_minutes || 10,
+            allow_empty_startup_script: Boolean(values.allow_empty_startup_script),
           }
           const res = await api.post(
             `/instances/${oldInstance.region}/${oldInstance.name}/replace`,
@@ -299,6 +302,8 @@ export default function InstancesPage() {
           new_instance_name: `${row.name.slice(0, 60)}-new`,
           bundle_id: undefined,
           target_region: undefined,
+          ready_timeout_minutes: 10,
+          allow_empty_startup_script: false,
         })
       } else if (key === 'limit') {
         setLimitModal(row)
@@ -537,6 +542,27 @@ export default function InstancesPage() {
               <Form.Item name="bundle_id" label="新机套餐（留空则克隆老机）">
                 <Input placeholder={replaceModal.bundle_id || undefined} />
               </Form.Item>
+              <Form.Item
+                name="ready_timeout_minutes"
+                label="等待新机就绪的最长时间（分钟）"
+                extra="新机靠开机脚本装好服务才会监听端口。REALITY 通常 2–3 分钟，要签证书的可能更久。超时会回滚，老机保持运行。"
+              >
+                <InputNumber min={1} max={15} style={{ width: 160 }} />
+              </Form.Item>
+              {replaceModal.startup_script_source ? null : (
+                <>
+                  <Alert
+                    type="error"
+                    showIcon
+                    style={{ marginBottom: 12 }}
+                    message="这台实例没有任何开机脚本"
+                    description="本实例没有自己的脚本，全局默认模板也没有设置。新机会是一台空机器，不会监听任何端口，换机默认会被拒绝。请先到「面板与集成 → 开机脚本模板」设置。"
+                  />
+                  <Form.Item name="allow_empty_startup_script" valuePropName="checked">
+                    <Checkbox>仍然继续（我清楚新机会是空机器）</Checkbox>
+                  </Form.Item>
+                </>
+              )}
             </Form>
           </>
         ) : null}

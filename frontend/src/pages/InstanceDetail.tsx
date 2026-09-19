@@ -19,6 +19,7 @@ import {
 } from 'antd'
 import PageHeader, { PageContainer } from '../components/PageHeader'
 import StartupScriptHints from '../components/StartupScriptHints'
+import VariablesEditor, { rowsToVariables, variablesToRows } from '../components/VariablesEditor'
 import { useEffect, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import {
@@ -33,6 +34,7 @@ import {
 } from 'recharts'
 import api, {
   Instance,
+  IpChangePlan,
   OperationLog,
   OperationLogList,
   getErrorMessage,
@@ -71,6 +73,7 @@ export default function InstanceDetailPage() {
   const [savingMonitor, setSavingMonitor] = useState(false)
   const [scriptForm] = Form.useForm()
   const [savingScript, setSavingScript] = useState(false)
+  const [ipPlan, setIpPlan] = useState<IpChangePlan | null>(null)
   const [probing, setProbing] = useState(false)
   const [panelNodes, setPanelNodes] = useState<Xiaov2boardNode[]>([])
   const [rootPassword, setRootPassword] = useState<string | null | undefined>(undefined)
@@ -117,12 +120,23 @@ export default function InstanceDetailPage() {
       scriptForm.setFieldsValue({
         startup_script: res.data.startup_script || '',
         startup_script_mode: res.data.startup_script_mode || 'once',
+        variable_rows: variablesToRows(res.data.startup_variables),
       })
       void loadRecentOperations()
+      void loadIpPlan()
     } catch (err) {
       message.error(getErrorMessage(err))
     } finally {
       setLoading(false)
+    }
+  }
+
+  const loadIpPlan = async () => {
+    try {
+      const res = await api.get<IpChangePlan>(`/instances/${region}/${name}/ip-change-plan`, { params })
+      setIpPlan(res.data)
+    } catch {
+      setIpPlan(null)
     }
   }
 
@@ -202,16 +216,38 @@ export default function InstanceDetailPage() {
       const payload = {
         startup_script: String(values.startup_script || ''),
         startup_script_mode: String(values.startup_script_mode || 'once'),
+        startup_variables: rowsToVariables(values.variable_rows as never),
       }
       const res = await api.patch<Instance>(`/instances/${region}/${name}/settings`, payload, {
         params,
       })
       setInst(res.data)
+      scriptForm.setFieldsValue({
+        startup_script: res.data.startup_script || '',
+        variable_rows: variablesToRows(res.data.startup_variables),
+      })
       message.success('开机脚本已保存（只对下一次换机生效，不会推送到当前运行的实例）')
     } catch (err) {
       message.error(getErrorMessage(err))
     } finally {
       setSavingScript(false)
+    }
+  }
+
+  const followDefaultTemplate = async () => {
+    await saveScript({
+      ...scriptForm.getFieldsValue(),
+      startup_script: '',
+    })
+  }
+
+  const loadDefaultIntoEditor = async () => {
+    try {
+      const res = await api.get<{ script: string | null }>('/startup-script/default')
+      scriptForm.setFieldsValue({ startup_script: res.data.script || '' })
+      message.info('已载入全局默认模板，可在此基础上修改后保存为本实例自己的脚本')
+    } catch (err) {
+      message.error(getErrorMessage(err))
     }
   }
 
@@ -492,6 +528,15 @@ export default function InstanceDetailPage() {
           message="检测含义"
           description="管理机探测实例公网 IP。TCP 连续失败但面板心跳在线才判断为单向封锁并触发自动换 IP；两路都失败表示服务故障，只告警。"
         />
+        {ipPlan?.bound ? (
+          <Alert
+            type={ipPlan.ok ? 'success' : 'warning'}
+            showIcon
+            style={{ marginBottom: 16 }}
+            message={ipPlan.ok ? '换 IP 联动' : '换 IP 联动：目前无法执行'}
+            description={ipPlan.message}
+          />
+        ) : null}
         {inst.monitor_message ? (
           <Typography.Paragraph type="secondary">
             最近结果：{inst.monitor_message}
@@ -583,22 +628,62 @@ export default function InstanceDetailPage() {
       </Card>
 
       <Card title="开机脚本">
-        <Alert
-          type={inst?.startup_script_pending ? 'warning' : 'info'}
-          showIcon
-          style={{ marginBottom: 16 }}
-          message={inst?.startup_script_pending ? '已修改，尚未应用到运行中的实例' : '只影响换机'}
-          description={
-            inst?.startup_script_pending
-              ? 'AWS 只在创建实例时读取开机脚本。当前运行的机器仍是旧脚本；下次「一键换机」会注入新脚本，或自行登录机器手工执行。'
-              : '保存后不会推送到当前正在运行的实例；下次「一键换机」时会把这里保存的脚本原样注入新实例。'
-          }
-        />
+        {inst?.startup_script_pending ? (
+          <Alert
+            type="warning"
+            showIcon
+            style={{ marginBottom: 16 }}
+            message="模板或变量已修改，尚未应用到运行中的实例"
+            description="AWS 只在创建实例时读取开机脚本。当前运行的机器仍是旧内容；下次「一键换机」会注入新的，或自行登录机器手工执行。"
+          />
+        ) : null}
+        {inst?.startup_script_source === 'default' ? (
+          <Alert
+            type="success"
+            showIcon
+            style={{ marginBottom: 16 }}
+            message="本实例跟随全局默认模板"
+            description={
+              <>
+                创建和换机时使用「面板与集成 → 开机脚本模板」里的内容，模板升级会自动流到本实例。需要不一样的地方，
+                用下面的「变量」覆盖即可；确实要完全自定义再填写脚本。
+              </>
+            }
+          />
+        ) : inst?.startup_script_source === 'instance' ? (
+          <Alert
+            type="info"
+            showIcon
+            style={{ marginBottom: 16 }}
+            message="本实例使用自己的脚本"
+            description="不再跟随全局默认模板。换机时原样继承；全局自定义变量仍然会代入。"
+          />
+        ) : (
+          <Alert
+            type="error"
+            showIcon
+            style={{ marginBottom: 16 }}
+            message="没有任何开机脚本"
+            description={
+              <>
+                本实例没有自己的脚本，全局默认模板也没有设置。此时换机会得到一台空机器，系统默认会拒绝。请先到
+                <Link to="/integrations"> 面板与集成 → 开机脚本模板 </Link>
+                设置，或在下面为本实例填写脚本。
+              </>
+            }
+          />
+        )}
         <StartupScriptHints />
         <Form form={scriptForm} layout="vertical" onFinish={(v) => void saveScript(v)}>
           <Form.Item
+            label="本实例的变量（覆盖全局同名变量）"
+            extra="例如 FORCE_PROFILE=4、MODE=3。留空则完全用全局值。"
+          >
+            <VariablesEditor />
+          </Form.Item>
+          <Form.Item
             name="startup_script_mode"
-            label="运行方式"
+            label="脚本运行方式（仅本实例自己的脚本生效）"
             extra="Windows 仅支持首次启动；Linux 可安装为 systemd 服务，在每次开机时执行。"
           >
             <Select
@@ -610,14 +695,22 @@ export default function InstanceDetailPage() {
           </Form.Item>
           <Form.Item
             name="startup_script"
-            label="脚本内容"
-            extra="脚本加密保存。体积按字节校验：Linux 首次启动约 14KB，每次开机约 10KB（中文每字 3 字节）。"
+            label="本实例自己的脚本（留空 = 跟随全局默认模板）"
+            extra="可以只写一行命令，例如 wget -qO x.sh {{URL}} && bash x.sh 模式={{MODE|1}}。脚本加密保存，体积按字节校验：首次启动约 14KB，每次开机约 10KB。"
           >
-            <Input.TextArea rows={10} maxLength={14000} showCount />
+            <Input.TextArea rows={8} maxLength={14000} showCount spellCheck={false} style={{ fontFamily: 'monospace' }} />
           </Form.Item>
-          <Button type="primary" htmlType="submit" loading={savingScript}>
-            保存开机脚本
-          </Button>
+          <Space wrap>
+            <Button type="primary" htmlType="submit" loading={savingScript}>
+              保存
+            </Button>
+            <Button onClick={() => void loadDefaultIntoEditor()}>载入全局模板到编辑框</Button>
+            {inst?.startup_script_source === 'instance' ? (
+              <Button onClick={() => void followDefaultTemplate()} loading={savingScript}>
+                改回跟随全局模板
+              </Button>
+            ) : null}
+          </Space>
         </Form>
       </Card>
 

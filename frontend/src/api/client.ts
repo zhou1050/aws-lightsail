@@ -128,6 +128,8 @@ export interface Instance {
   startup_script?: string | null
   startup_script_mode?: string | null
   startup_script_pending?: boolean
+  startup_variables?: Record<string, string> | null
+  startup_script_source?: 'instance' | 'default' | null
 }
 
 export interface OperationLog {
@@ -315,3 +317,22 @@ export interface TrafficSummary {
 }
 
 export default api
+
+export interface StartupTemplate {
+  script: string | null
+  mode: string
+  variables: Record<string, string>
+  builtin_variables: Record<string, string>
+  recommended_template: string
+  examples: { name: string; note: string; text: string }[]
+  updated_at?: string | null
+}
+
+export interface IpChangePlan {
+  bound: boolean
+  node_id?: number | null
+  host?: string | null
+  mode?: 'panel' | 'dns' | null
+  ok: boolean
+  message: string
+}

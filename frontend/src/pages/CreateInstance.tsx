@@ -13,6 +13,7 @@ import {
 } from 'antd'
 import PageHeader, { FORM_MAX_WIDTH, PageContainer } from '../components/PageHeader'
 import StartupScriptHints from '../components/StartupScriptHints'
+import VariablesEditor, { rowsToVariables } from '../components/VariablesEditor'
 import { useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import api, { CredentialItem, CredentialOut, getErrorMessage } from '../api/client'
@@ -185,7 +186,14 @@ export default function CreateInstancePage() {
           onFinish={async (values) => {
             setSubmitting(true)
             try {
-              const { password_confirm: _confirm, node_binding: nodeBinding, ...payload } = values
+              const {
+                password_confirm: _confirm,
+                node_binding: nodeBinding,
+                variable_rows: variableRows,
+                ...payload
+              } = values
+              const variables = rowsToVariables(variableRows)
+              if (Object.keys(variables).length) payload.startup_variables = variables
               if (nodeBinding) {
                 const [nodeType, nodeId] = String(nodeBinding).split(':')
                 payload.xiaov2board_node_type = nodeType
@@ -422,9 +430,37 @@ export default function CreateInstancePage() {
           </Form.Item>
 
           <Divider orientation="left">5. 开机脚本</Divider>
+          <Alert
+            type="info"
+            showIcon
+            style={{ marginBottom: 16 }}
+            message="不填就用「面板与集成 → 开机脚本模板」里的全局模板"
+            description="模板里的 {{PANEL_URL}}、{{SERVER_TOKEN}}、{{NODE_ID}} 会在创建时自动代入（节点 ID 来自上面选的面板节点）。只有这台要不一样时才需要填写下面的内容。"
+          />
+          <StartupScriptHints />
+          <Form.Item
+            label="本实例的变量（可选，覆盖全局同名变量）"
+            extra="例如 FORCE_PROFILE=4、MODE=3。"
+          >
+            <VariablesEditor />
+          </Form.Item>
+          <Form.Item
+            name="startup_script"
+            label="本实例自己的开机脚本（可选，留空 = 跟随全局模板）"
+            extra="可以只写一行命令，例如 wget -qO x.sh {{URL}} && bash x.sh 模式={{MODE|1}}。通过 AWS Lightsail user data 注入并加密保存；换机时会继承。体积按字节校验：首次启动约 14KB，每次开机约 10KB。"
+          >
+            <Input.TextArea
+              rows={8}
+              maxLength={14000}
+              showCount
+              spellCheck={false}
+              style={{ fontFamily: 'monospace' }}
+              placeholder={'留空则使用全局默认模板\n或填写：wget -qO /root/setup.sh https://.../setup.sh && bash /root/setup.sh 模式=1'}
+            />
+          </Form.Item>
           <Form.Item
             name="startup_script_mode"
-            label="自定义开机脚本运行方式"
+            label="脚本运行方式（仅本实例自己的脚本生效）"
             extra="Windows 仅支持首次启动；Linux 可安装为 systemd 服务，在每次开机时执行。"
           >
             <Select
@@ -436,20 +472,6 @@ export default function CreateInstancePage() {
                   disabled: Boolean(selectedPlatform?.toUpperCase().includes('WIN')),
                 },
               ]}
-            />
-          </Form.Item>
-
-          <StartupScriptHints />
-          <Form.Item
-            name="startup_script"
-            label="开机脚本"
-            extra="通过 AWS Lightsail user data 注入，并加密保存在本系统里；换机时会复制给新实例。编辑后不会推送到已运行的实例上。体积按字节校验：Linux 首次启动约 14KB，每次开机约 10KB（中文每字 3 字节）。"
-          >
-            <Input.TextArea
-              rows={10}
-              maxLength={14000}
-              showCount
-              placeholder={'#!/bin/bash\napt-get update -y\n# 在这里填写初始化命令，例如安装并注册 v2node agent'}
             />
           </Form.Item>
 
