@@ -15,7 +15,7 @@ import ipaddress
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from app.services import dnsmgr, xiaov2board
+from app.services import dnsmgr, sni_library, xiaov2board
 
 
 class NodeEndpointError(RuntimeError):
@@ -39,6 +39,19 @@ def _is_ip(value: str) -> bool:
     except ValueError:
         return False
     return True
+
+
+def _public_ipv4(host: str) -> list[str]:
+    """IPv4 answers from public DNS; an empty list means none (or unresolvable)."""
+    try:
+        addresses = sni_library.resolve_public_addresses(host)
+    except sni_library.SniLibraryError:
+        return []
+    return [item for item in addresses if not _is_ipv6(item)]
+
+
+def _is_ipv6(value: str) -> bool:
+    return ipaddress.ip_address(value).version == 6
 
 
 def plan_ip_change(node_type: str, node_id: int, old_ip: str | None) -> EndpointPlan:
@@ -71,6 +84,16 @@ def plan_ip_change(node_type: str, node_id: int, old_ip: str | None) -> Endpoint
         raise NodeEndpointError(f"{guard}：{exc}") from exc
     if len(records) > 1:
         raise NodeEndpointError(f"{guard}：{host} 存在多条 A 记录，无法安全选择")
+    if not records:
+        # dnsmgr may be blind to a domain it nominally manages (e.g. a provider whose
+        # record listing comes back empty). Creating a record then duplicates the
+        # real one, so a public A record dnsmgr cannot see stops the change.
+        public = _public_ipv4(host)
+        if public:
+            raise NodeEndpointError(
+                f"{guard}：dnsmgr 读不到 {host} 的 A 记录，但公网 DNS 已解析到 "
+                f"{', '.join(public)}，无法安全修改，避免新建重复记录"
+            )
     record_id = records[0].get("RecordId") if records else None
     if records and record_id in {None, ""}:
         raise NodeEndpointError(f"{guard}：dnsmgr 解析记录缺少 RecordId")
@@ -94,6 +117,16 @@ def apply_ip_change(
             result = dnsmgr.update_record(int(plan.domain_id), str(plan.record_id), new_ip)
         else:
             result = dnsmgr.ensure_record_points_to_ip(plan.host, new_ip)
+        # Read back from dnsmgr, not public DNS: resolver caches keep the old answer for
+        # a full TTL, so a public readback would fail (and roll back) a correct change.
+        held = [
+            dnsmgr.record_value_text(record)
+            for record in dnsmgr.existing_a_records(plan.host)
+        ]
+        if not any(new_ip in value for value in held):
+            raise NodeEndpointError(
+                f"dnsmgr 已提交修改，但回读 {plan.host} 的 A 记录是 {held or '空'}，不是 {new_ip}"
+            )
         return {**result, "mode": "dns", "host": plan.host}
     if port is None:
         result = xiaov2board.sync_node_ip(plan.node_type, plan.node_id, new_ip)

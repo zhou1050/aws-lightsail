@@ -40,7 +40,11 @@ class PlanIpChangeTest(unittest.TestCase):
             patch.object(node_endpoint.xiaov2board, "list_nodes", return_value=_node("hk1.example.com")),
             patch.object(node_endpoint.dnsmgr, "is_configured", return_value=True),
             patch.object(node_endpoint.dnsmgr, "split_fqdn", return_value=_BINDING),
-            patch.object(node_endpoint.dnsmgr, "existing_a_records", return_value=[_record()]),
+            patch.object(
+                node_endpoint.dnsmgr,
+                "existing_a_records",
+                side_effect=[[_record()], [_record("203.0.113.20")]],
+            ),
             patch.object(node_endpoint.dnsmgr, "update_record", return_value={"old_value": "198.51.100.8"}) as update,
             patch.object(node_endpoint.dnsmgr, "ensure_record_points_to_ip", return_value={"created": False}) as ensure,
             patch.object(node_endpoint.xiaov2board, "sync_node_ip") as sync,
@@ -87,7 +91,11 @@ class PlanIpChangeTest(unittest.TestCase):
             patch.object(node_endpoint.xiaov2board, "list_nodes", return_value=_node("hk1.example.com")),
             patch.object(node_endpoint.dnsmgr, "is_configured", return_value=True),
             patch.object(node_endpoint.dnsmgr, "split_fqdn", return_value=_BINDING),
-            patch.object(node_endpoint.dnsmgr, "existing_a_records", return_value=[_record(value="192.0.2.99")]),
+            patch.object(
+                node_endpoint.dnsmgr,
+                "existing_a_records",
+                side_effect=[[_record(value="192.0.2.99")], [_record("203.0.113.20")]],
+            ),
             patch.object(node_endpoint.dnsmgr, "update_record", return_value={"old_value": "192.0.2.99"}) as update,
         ):
             plan = node_endpoint.plan_ip_change("v2node", 7, "198.51.100.8")
@@ -101,7 +109,16 @@ class PlanIpChangeTest(unittest.TestCase):
             patch.object(node_endpoint.xiaov2board, "list_nodes", return_value=_node("hk1.example.com")),
             patch.object(node_endpoint.dnsmgr, "is_configured", return_value=True),
             patch.object(node_endpoint.dnsmgr, "split_fqdn", return_value=_BINDING),
-            patch.object(node_endpoint.dnsmgr, "existing_a_records", return_value=[]),
+            patch.object(
+                node_endpoint.dnsmgr,
+                "existing_a_records",
+                side_effect=[[], [_record("203.0.113.20")]],
+            ),
+            patch.object(
+                node_endpoint.sni_library,
+                "resolve_public_addresses",
+                side_effect=node_endpoint.sni_library.SniLibraryError("公共 DNS 解析失败: A 状态码 3"),
+            ),
             patch.object(node_endpoint.dnsmgr, "ensure_record_points_to_ip", return_value={"created": True}) as ensure,
             patch.object(node_endpoint.dnsmgr, "update_record") as update,
         ):
@@ -119,6 +136,52 @@ class PlanIpChangeTest(unittest.TestCase):
             with self.assertRaises(NodeEndpointError):
                 node_endpoint.plan_ip_change("v2node", 7, "198.51.100.8")
 
+    def test_public_record_dnsmgr_cannot_see_blocks_the_change_before_any_aws_call(self):
+        # Observed on a real Spaceship-hosted domain: dnsmgr lists no records while public
+        # DNS answers. "Create when missing" would then duplicate the real record.
+        with (
+            patch.object(node_endpoint.xiaov2board, "list_nodes", return_value=_node("hk1.example.com")),
+            patch.object(node_endpoint.dnsmgr, "is_configured", return_value=True),
+            patch.object(node_endpoint.dnsmgr, "split_fqdn", return_value=_BINDING),
+            patch.object(node_endpoint.dnsmgr, "existing_a_records", return_value=[]),
+            patch.object(node_endpoint.sni_library, "resolve_public_addresses", return_value=["35.88.21.195"]),
+        ):
+            with self.assertRaises(NodeEndpointError) as raised:
+                node_endpoint.plan_ip_change("v2node", 7, "198.51.100.8")
+
+        self.assertIn("dnsmgr 读不到 hk1.example.com 的 A 记录", str(raised.exception))
+        self.assertIn("35.88.21.195", str(raised.exception))
+
+    def test_ipv6_only_public_answer_does_not_block_creating_an_a_record(self):
+        with (
+            patch.object(node_endpoint.xiaov2board, "list_nodes", return_value=_node("hk1.example.com")),
+            patch.object(node_endpoint.dnsmgr, "is_configured", return_value=True),
+            patch.object(node_endpoint.dnsmgr, "split_fqdn", return_value=_BINDING),
+            patch.object(node_endpoint.dnsmgr, "existing_a_records", return_value=[]),
+            patch.object(node_endpoint.sni_library, "resolve_public_addresses", return_value=["2001:db8::1"]),
+        ):
+            plan = node_endpoint.plan_ip_change("v2node", 7, "198.51.100.8")
+
+        self.assertIsNone(plan.record_id)
+
+    def test_readback_that_does_not_hold_the_new_ip_is_an_error(self):
+        with (
+            patch.object(node_endpoint.xiaov2board, "list_nodes", return_value=_node("hk1.example.com")),
+            patch.object(node_endpoint.dnsmgr, "is_configured", return_value=True),
+            patch.object(node_endpoint.dnsmgr, "split_fqdn", return_value=_BINDING),
+            patch.object(
+                node_endpoint.dnsmgr,
+                "existing_a_records",
+                side_effect=[[_record()], [_record("198.51.100.8")]],
+            ),
+            patch.object(node_endpoint.dnsmgr, "update_record", return_value={"old_value": "198.51.100.8"}),
+        ):
+            plan = node_endpoint.plan_ip_change("v2node", 7, "198.51.100.8")
+            with self.assertRaises(NodeEndpointError) as raised:
+                node_endpoint.apply_ip_change(plan, "203.0.113.20")
+
+        self.assertIn("回读", str(raised.exception))
+
 
 def _setting(**overrides):
     values = dict(
@@ -128,6 +191,7 @@ def _setting(**overrides):
         xiaov2board_node_id=7, xiaov2board_node_type="v2node", monitor_last_change_at=None,
         monitor_cooldown_minutes=360, active_entry_id=None, entry_last_failover_at=None,
         entry_failover_cooldown_minutes=10, entry_failover_max_changes_per_day=12,
+        rotation_verify_failures=0,
     )
     values.update(overrides)
     return SimpleNamespace(**values)
@@ -147,6 +211,7 @@ class MonitorEndpointTest(unittest.TestCase):
             }),
             patch.object(ip_monitor, "probe_tcp", return_value={"reachable": False, "message": "timeout"}),
             patch.object(ip_monitor, "_daily_change_count", return_value=0),
+            patch.object(ip_monitor.ls, "instance_port_open", return_value=True),
             patch.object(ip_monitor.node_endpoint, "plan_ip_change", side_effect=NodeEndpointError("域名不在 dnsmgr 管理下")),
             patch.object(ip_monitor, "_rotate_with_rollback") as rotate,
             patch.object(ip_monitor.notifications, "send_notification") as notify,
@@ -179,6 +244,7 @@ class MonitorEndpointTest(unittest.TestCase):
             patch.object(node_endpoint.dnsmgr, "update_record", side_effect=update_side_effect,
                          return_value={"old_value": "198.51.100.8"}) as update,
             patch.object(node_endpoint.dnsmgr, "ensure_record_points_to_ip", return_value={"created": False}),
+            patch.object(node_endpoint.dnsmgr, "existing_a_records", return_value=[_record("203.0.113.20")]),
             patch.object(ip_monitor.xiaov2board, "sync_node_ip") as sync,
             patch.object(node_endpoint.xiaov2board, "sync_node_ip") as endpoint_sync,
             patch.object(ip_monitor.ls, "release_static_ip"),
@@ -258,6 +324,7 @@ class ManualChangeIpEndpointTest(unittest.IsolatedAsyncioTestCase):
         with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], \
                 patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14], \
                 patch.object(node_endpoint.dnsmgr, "update_record", return_value={"old_value": "198.51.100.8"}) as update, \
+                patch.object(node_endpoint.dnsmgr, "existing_a_records", return_value=[_record("203.0.113.20")]), \
                 patch.object(instances.xiaov2board, "sync_node_ip") as sync:
             result = await instances.change_ip("ap-northeast-1", "node-1", credential_id=None,
                                                user=SimpleNamespace(id=1), db=MagicMock())
