@@ -47,7 +47,6 @@ const batchStatusLabels: Record<SniBatchResult['status'], string> = {
 
 export default function SniPage() {
   const [entries, setEntries] = useState<SniEntry[]>([])
-  const [nodes, setNodes] = useState<V2Node[]>([])
   const [loading, setLoading] = useState(false)
   const [checkingId, setCheckingId] = useState<number | null>(null)
   const [selectedIds, setSelectedIds] = useState<number[]>([])
@@ -55,45 +54,31 @@ export default function SniPage() {
   const [batchCnValue, setBatchCnValue] = useState<'unknown' | 'reachable' | 'blocked'>('unknown')
   const [batchResults, setBatchResults] = useState<SniBatchResult[]>([])
   const [qualificationFilter, setQualificationFilter] = useState('all')
-  const [bindingFilter, setBindingFilter] = useState('all')
   const [keywordFilter, setKeywordFilter] = useState('')
   const [addOpen, setAddOpen] = useState(false)
-  const [bindOpen, setBindOpen] = useState(false)
   const [addForm] = Form.useForm()
-  const [bindForm] = Form.useForm()
-  const takeover = Form.useWatch('takeover', bindForm) || false
 
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const [entryRes, nodeRes] = await Promise.all([
-        api.get<SniEntry[]>('/sni', {
-          params: {
-            qualification: qualificationFilter === 'all' ? undefined : qualificationFilter,
-            binding: bindingFilter === 'all' ? undefined : bindingFilter,
-            keyword: keywordFilter || undefined,
-          },
-        }),
-        api.get<{ nodes: V2Node[] }>('/integrations/xiaov2board/nodes'),
-      ])
-      setEntries(entryRes.data)
-      setNodes((nodeRes.data.nodes || []).filter((node) => node.protocol === 'vless' && Number(node.tls) === 2))
+      const res = await api.get<SniEntry[]>('/sni', {
+        params: {
+          qualification: qualificationFilter === 'all' ? undefined : qualificationFilter,
+          keyword: keywordFilter || undefined,
+        },
+      })
+      setEntries(res.data)
     } catch (err) {
       message.error(getErrorMessage(err, '读取 SNI 库失败'))
     } finally {
       setLoading(false)
     }
-  }, [bindingFilter, keywordFilter, qualificationFilter])
+  }, [keywordFilter, qualificationFilter])
 
   useEffect(() => {
     setSelectedIds([])
     void load()
   }, [load])
-
-  const nodeNames = useMemo(
-    () => new Map(nodes.map((node) => [node.id, node.name])),
-    [nodes],
-  )
 
   async function addEntry(values: { domains: string; note?: string }) {
     try {
@@ -198,22 +183,6 @@ export default function SniPage() {
     }
   }
 
-  async function bindEntry(values: { node_id: number; entry_id: number; takeover?: boolean }) {
-    try {
-      await api.post(`/sni/${values.entry_id}/bind`, {
-        node_id: values.node_id,
-        node_type: 'v2node',
-        takeover: Boolean(values.takeover),
-      })
-      message.success('面板节点与本地绑定已同步更新')
-      setBindOpen(false)
-      bindForm.resetFields()
-      await load()
-    } catch (err) {
-      message.error(getErrorMessage(err, '更换 SNI 失败'))
-    }
-  }
-
   const columns = [
     {
       title: '域名',
@@ -281,20 +250,14 @@ export default function SniPage() {
         />
       ),
     },
-    {
-      title: '绑定节点',
-      render: (_: unknown, row: SniEntry) => row.bound_node_id
-        ? `${nodeNames.get(row.bound_node_id) || '节点'} (#${row.bound_node_id})`
-        : '未绑定',
-    },
     { title: '最后校验', render: (_: unknown, row: SniEntry) => formatTime(row.last_checked_at) },
     {
       title: '操作',
       render: (_: unknown, row: SniEntry) => (
         <Space>
           <Button size="small" loading={checkingId === row.id} onClick={() => void checkEntry(row.id)}>校验</Button>
-          <Popconfirm title="确定从库中删除？面板节点配置不会自动改写。" onConfirm={() => void deleteEntry(row.id)}>
-            <Button size="small" danger disabled={row.bound_node_id != null}>删除</Button>
+          <Popconfirm title="确定从库中删除？" onConfirm={() => void deleteEntry(row.id)}>
+            <Button size="small" danger>删除</Button>
           </Popconfirm>
         </Space>
       ),
@@ -305,11 +268,8 @@ export default function SniPage() {
     <PageContainer>
       <PageHeader
         title="SNI 库"
-        subtitle="REALITY 伪装目标库：一个 SNI 只绑定一个节点，定期复检合格性。"
-        extra={<>
-          <Button onClick={() => setBindOpen(true)}>给节点更换 SNI</Button>
-          <Button type="primary" onClick={() => setAddOpen(true)}>添加域名</Button>
-        </>}
+        subtitle="REALITY 伪装目标体检库：独立的域名质量检查工具，不会改动任何节点配置。"
+        extra={<Button type="primary" onClick={() => setAddOpen(true)}>添加域名</Button>}
       />
       <Alert
         type="info"
@@ -351,16 +311,6 @@ export default function SniPage() {
             { value: 'cn_unverified', label: '大陆可达性未验证' },
             { value: 'unqualified', label: '不合格' },
             { value: 'pending', label: '待检测' },
-          ]}
-        />
-        <Select
-          value={bindingFilter}
-          style={{ width: 140 }}
-          onChange={setBindingFilter}
-          options={[
-            { value: 'all', label: '全部绑定状态' },
-            { value: 'bound', label: '已绑定' },
-            { value: 'unbound', label: '未绑定' },
           ]}
         />
         <Input.Search
@@ -422,7 +372,7 @@ export default function SniPage() {
           </Popconfirm>
           <Popconfirm
             title={`确认删除选中的 ${selectedIds.length} 条 SNI？`}
-            description="选择可跨分页；仅删除上方明确选中的条目。仍绑定节点的条目会跳过，其余条目会继续删除。"
+            description="选择可跨分页；仅删除上方明确选中的条目。"
             disabled={!selectedIds.length}
             onConfirm={() => void batchDelete()}
           >
@@ -437,32 +387,6 @@ export default function SniPage() {
             <Input.TextArea rows={10} placeholder={'example.com\nexample.net'} />
           </Form.Item>
           <Form.Item name="note" label="备注"><Input /></Form.Item>
-        </Form>
-      </Modal>
-
-      <Modal title="给 REALITY 节点更换 SNI" open={bindOpen} onCancel={() => setBindOpen(false)} onOk={() => bindForm.submit()}>
-        <Alert
-          type="warning"
-          showIcon
-          style={{ marginBottom: 16 }}
-          message="面板同步成功后才会更新本地绑定。接管会释放原节点的库内绑定，请明确确认。"
-        />
-        <Form form={bindForm} layout="vertical" initialValues={{ takeover: false }} onFinish={(values) => void bindEntry(values)}>
-          <Form.Item name="node_id" label="目标节点" rules={[{ required: true, message: '请选择目标节点' }]}>
-            <Select options={nodes.map((node) => ({ value: node.id, label: `${node.name} (#${node.id})` }))} />
-          </Form.Item>
-          <Form.Item name="entry_id" label="SNI" rules={[{ required: true, message: '请选择 SNI' }]}>
-            <Select
-              options={entries.map((entry) => ({
-                value: entry.id,
-                label: entry.bound_node_id ? `${entry.domain}（已绑定 #${entry.bound_node_id}）` : entry.domain,
-                disabled: !entry.qualified || Boolean(entry.bound_node_id && !takeover),
-              }))}
-            />
-          </Form.Item>
-          <Form.Item name="takeover" valuePropName="checked">
-            <Checkbox>允许从原节点接管已占用的 SNI</Checkbox>
-          </Form.Item>
         </Form>
       </Modal>
     </PageContainer>
