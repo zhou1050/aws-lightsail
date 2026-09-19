@@ -16,11 +16,10 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.database import SessionLocal
-from app.models import AwsCredential, EntryPoint, InstanceSetting, OperationLog, User
-from app.services import dnsmgr, instance_cache, node_endpoint, notifications
+from app.models import AwsCredential, InstanceSetting, OperationLog, User
+from app.services import instance_cache, node_endpoint, notifications
 from app.services import lightsail as ls
 from app.services import xiaov2board
-from app.services.entry_points import add_log as add_entry_log
 from app.services.operation_locks import instance_operation_lock
 from app.services.probe_address import ProbeAddressError, resolve_probe_ip
 from app.services.traffic import get_credential_keys
@@ -125,21 +124,6 @@ def _daily_change_count(db: Session, setting: InstanceSetting, now: datetime) ->
     )
 
 
-def _daily_entry_failover_count(db: Session, setting: InstanceSetting, now: datetime) -> int:
-    return (
-        db.query(OperationLog)
-        .filter(
-            OperationLog.user_id == setting.user_id,
-            OperationLog.action == "entry_failover",
-            OperationLog.region == setting.region,
-            OperationLog.target == setting.instance_name,
-            OperationLog.status == "success",
-            OperationLog.created_at >= now - timedelta(days=1),
-        )
-        .count()
-    )
-
-
 def _log_result(
     db: Session,
     setting: InstanceSetting,
@@ -168,7 +152,6 @@ def _rotate_with_rollback(
     old_ip: str,
     old_panel_host: str | None = None,
     old_panel_port: int | None = None,
-    dns_entry: EntryPoint | None = None,
     *,
     refused_is_reachable: bool = False,
     endpoint_plan: node_endpoint.EndpointPlan | None = None,
@@ -185,19 +168,7 @@ def _rotate_with_rollback(
 
     result: dict = {}
     panel_updated = False
-    dns_updated = False
-    old_dns_value: str | None = None
-    dns_managed = bool(
-        dns_entry and getattr(dns_entry, "management_mode", "direct") == "dns"
-    )
     try:
-        if dns_managed:
-            if not getattr(dns_entry, "dnsmgr_domain_id", None) or not getattr(
-                dns_entry, "dnsmgr_record_id", None
-            ):
-                raise RuntimeError("DNS 托管入口缺少 dnsmgr 域名或记录绑定")
-            if not dnsmgr.is_configured():
-                raise RuntimeError("dnsmgr 尚未启用或配置不完整")
         result = ls.change_static_ip(
             ak,
             sk,
@@ -212,11 +183,7 @@ def _rotate_with_rollback(
             raise RuntimeError("AWS 未返回完整的新旧静态 IP 信息")
 
         # 新地址先通过连续 TCP 验证，再修改面板，避免把坏地址同步给用户。
-        verification_port = (
-            int(dns_entry.probe_port or dns_entry.service_port)
-            if dns_managed
-            else int(setting.monitor_port)
-        )
+        verification_port = int(setting.monitor_port)
         check = probe_tcp(
             new_ip, verification_port, refused_is_reachable=refused_is_reachable
         )
@@ -228,24 +195,7 @@ def _rotate_with_rollback(
         if not check["reachable"]:
             raise RuntimeError(f"新 IP 连通性验证失败: {check['message']}")
 
-        if dns_managed:
-            dns_result = dnsmgr.update_record(
-                int(dns_entry.dnsmgr_domain_id),
-                str(dns_entry.dnsmgr_record_id),
-                new_ip,
-            )
-            old_dns_value = dns_result.get("old_value") or old_ip
-            dns_updated = True
-            # DNS needs TTL propagation; the next monitor round is the only health confirmer.
-            dns_entry.status = "propagating"
-            add_entry_log(
-                db,
-                dns_entry.id,
-                "dns_update",
-                "warn",
-                f"DNS 记录已更新为 {new_ip}，等待 TTL 生效并由下一轮探测确认",
-            )
-        elif endpoint_plan is not None:
+        if endpoint_plan is not None:
             # Domain hosts move only their A record; IP hosts are rewritten on the panel.
             node_endpoint.apply_ip_change(
                 endpoint_plan,
@@ -272,17 +222,10 @@ def _rotate_with_rollback(
 
         now = datetime.now(timezone.utc)
         endpoint_dns = endpoint_plan is not None and endpoint_plan.mode == "dns"
-        setting.monitor_status = "dns_propagating" if dns_managed or endpoint_dns else "healthy"
+        setting.monitor_status = "dns_propagating" if endpoint_dns else "healthy"
         setting.monitor_failures = 0
         setting.monitor_last_change_at = now
-        if old_panel_host and not dns_managed:
-            setting.active_entry_id = None
-        if dns_managed:
-            setting.monitor_message = (
-                f"自动换 IP 并更新 DNS 成功: {old_ip} -> {new_ip}；"
-                f"等待 TTL 生效，下一轮探测确认{release_warning}"
-            )
-        elif endpoint_dns:
+        if endpoint_dns:
             setting.monitor_message = (
                 f"自动换 IP 成功: {old_ip} -> {new_ip}；已把 {endpoint_plan.host} 的 A 记录改到新 IP，"
                 f"面板地址保持域名，等待 TTL 生效{release_warning}"
@@ -315,22 +258,6 @@ def _rotate_with_rollback(
     except Exception as exc:  # noqa: BLE001
         old_sip = result.get("old_static_ip_name")
         new_sip = result.get("static_ip_name")
-        if dns_updated and dns_entry and old_dns_value:
-            try:
-                dnsmgr.update_record(
-                    int(dns_entry.dnsmgr_domain_id),
-                    str(dns_entry.dnsmgr_record_id),
-                    old_dns_value,
-                )
-            except Exception:  # noqa: BLE001
-                logger.exception("回滚 dnsmgr DNS 记录失败")
-                add_entry_log(
-                    db,
-                    dns_entry.id,
-                    "dns_rollback",
-                    "error",
-                    "AWS 换 IP 失败后的 DNS 记录回滚失败，需要人工检查",
-                )
         if old_sip and new_sip:
             ls.restore_static_ip_change(
                 ak,
@@ -378,146 +305,6 @@ def _rotate_with_rollback(
         return False
     finally:
         lock.release()
-
-
-def _try_entry_failover(
-    db: Session,
-    setting: InstanceSetting,
-    current_entry: EntryPoint,
-    now: datetime,
-    *,
-    allow_aws_fallback: bool = True,
-    refused_is_reachable: bool = False,
-) -> bool:
-    last_change = _aware(getattr(setting, "entry_last_failover_at", None))
-    cooldown_minutes = max(
-        1, int(getattr(setting, "entry_failover_cooldown_minutes", 10) or 10)
-    )
-    if last_change and now - last_change < timedelta(minutes=cooldown_minutes):
-        setting.monitor_status = "entry_cooldown"
-        setting.monitor_message = f"入口切换仍在 {cooldown_minutes} 分钟冷却期"
-        return False
-    daily_limit = max(
-        1, int(getattr(setting, "entry_failover_max_changes_per_day", 12) or 12)
-    )
-    if _daily_entry_failover_count(db, setting, now) >= daily_limit:
-        setting.monitor_status = "entry_cooldown"
-        setting.monitor_message = f"24 小时入口切换已达到 {daily_limit} 次上限"
-        return False
-
-    candidates = (
-        db.query(EntryPoint)
-        .filter(
-            EntryPoint.user_id == setting.user_id,
-            EntryPoint.id != current_entry.id,
-            EntryPoint.status == "healthy",
-        )
-        .order_by(EntryPoint.last_probe_at.desc(), EntryPoint.id.asc())
-        .all()
-    )
-    had_reachable_candidate = False
-    for candidate in candidates:
-        check = probe_tcp(
-            candidate.host,
-            candidate.probe_port or candidate.service_port,
-            refused_is_reachable=refused_is_reachable,
-        )
-        if check.get("inconclusive"):
-            add_entry_log(db, candidate.id, "dns_resolve", "warn", check["message"])
-            continue
-        candidate.last_probe_at = now
-        candidate.status = "healthy" if check["reachable"] else "unhealthy"
-        add_entry_log(
-            db,
-            candidate.id,
-            "tcping",
-            "info" if check["reachable"] else "warn",
-            check["message"],
-        )
-        if not check["reachable"]:
-            continue
-        had_reachable_candidate = True
-        try:
-            xiaov2board.sync_node_ip(
-                setting.xiaov2board_node_type,
-                setting.xiaov2board_node_id,
-                candidate.host,
-                candidate.service_port,
-            )
-        except Exception as exc:  # noqa: BLE001
-            add_entry_log(
-                db,
-                candidate.id,
-                "failover",
-                "error",
-                f"同步面板失败，未切换入口: {exc}",
-            )
-            continue
-
-        setting.active_entry_id = candidate.id
-        setting.entry_last_failover_at = now
-        setting.monitor_status = "healthy"
-        setting.monitor_failures = 0
-        setting.monitor_message = (
-            f"入口秒切成功: {current_entry.name} -> {candidate.name} "
-            f"({candidate.host}:{candidate.service_port})"
-        )
-        add_entry_log(db, current_entry.id, "failover", "warn", setting.monitor_message)
-        # 单独 action 计数，绝不占用 AWS auto_change_ip 的每日次数。
-        db.add(
-            OperationLog(
-                user_id=setting.user_id,
-                action="entry_failover",
-                region=setting.region,
-                target=setting.instance_name,
-                status="success",
-                message=setting.monitor_message,
-            )
-        )
-        notifications.send_notification(
-            "entry_failover",
-            "入口自动切换成功",
-            setting.monitor_message,
-            {"region": setting.region, "name": setting.instance_name},
-        )
-        return True
-
-    if had_reachable_candidate:
-        # A usable pool member exists, so an AWS rotation would violate the pool-first
-        # contract and would likely fail at the same panel-sync step after spending an IP.
-        setting.monitor_status = "error"
-        setting.monitor_message = (
-            "健康备用入口可达，但面板同步失败；"
-            + (
-                "本轮不触发 AWS 静态 IP 更换"
-                if allow_aws_fallback
-                else "外部节点不会执行 AWS 换 IP"
-            )
-        )
-        add_entry_log(
-            db,
-            current_entry.id,
-            "failover",
-            "error",
-            setting.monitor_message,
-        )
-        return False
-
-    add_entry_log(
-        db,
-        current_entry.id,
-        "all_unavailable",
-        "error",
-        (
-            f"{setting.region}/{setting.instance_name} 没有可达的健康备用入口，"
-            + (
-                "将检查 AWS 换 IP 条件"
-                if allow_aws_fallback
-                else "外部节点只告警，不执行 AWS 换 IP"
-            )
-        ),
-    )
-    return False
 
 
 def _check_one_impl(
@@ -589,42 +376,13 @@ def _check_one_impl(
             node_protocol = None
     udp_node = node_protocol in _UDP_PROTOCOLS
 
-    active_entry = None
-    if getattr(setting, "active_entry_id", None):
-        active_entry = (
-            db.query(EntryPoint)
-            .filter(
-                EntryPoint.id == setting.active_entry_id,
-                EntryPoint.user_id == setting.user_id,
-            )
-            .first()
-        )
-        if active_entry is None:
-            setting.active_entry_id = None
-    probe_host = active_entry.host if active_entry else public_ip
-    probe_port = (
-        int(active_entry.probe_port or active_entry.service_port)
-        if active_entry
-        else int(setting.monitor_port)
-    )
-    result = probe_tcp(probe_host, probe_port, refused_is_reachable=udp_node)
+    probe_port = int(setting.monitor_port)
+    result = probe_tcp(public_ip, probe_port, refused_is_reachable=udp_node)
     if result.get("inconclusive"):
         # A public DNS hiccup says nothing about blocking; never count it as a failure.
-        if active_entry:
-            add_entry_log(db, active_entry.id, "dns_resolve", "warn", result["message"])
         setting.monitor_status = "probe_unknown"
         setting.monitor_message = result["message"]
         return
-    if active_entry:
-        active_entry.last_probe_at = now
-        active_entry.status = "healthy" if result["reachable"] else "unhealthy"
-        add_entry_log(
-            db,
-            active_entry.id,
-            "tcping",
-            "info" if result["reachable"] else "warn",
-            result["message"],
-        )
     if result["reachable"]:
         if setting.xiaov2board_node_id and setting.xiaov2board_node_type:
             try:
@@ -710,33 +468,9 @@ def _check_one_impl(
         else "TCP 连续失败但面板心跳在线，判断入口可能被单向封锁"
     )
     if is_external:
-        dns_managed = bool(
-            active_entry
-            and getattr(active_entry, "management_mode", "direct") == "dns"
-        )
-        if (
-            active_entry
-            and not dns_managed
-            and _try_entry_failover(
-                db,
-                setting,
-                active_entry,
-                now,
-                allow_aws_fallback=False,
-                refused_is_reachable=udp_node,
-            )
-        ):
-            return
-        if (
-            active_entry
-            and not dns_managed
-            and setting.monitor_status in {"entry_cooldown", "error"}
-        ):
-            return
         setting.monitor_status = "external_alert"
         setting.monitor_message = (
-            "外部节点 TCP 连续失败但面板心跳在线；只告警"
-            "并保留入口池切换能力，不执行 AWS 换 IP"
+            "外部节点 TCP 连续失败但面板心跳在线；只告警，不执行 AWS 换 IP"
         )
         if previous_status != "external_alert":
             notifications.send_notification(
@@ -753,24 +487,6 @@ def _check_one_impl(
     if not setting.auto_change_ip:
         return
 
-    dns_managed = bool(
-        active_entry
-        and getattr(active_entry, "management_mode", "direct") == "dns"
-    )
-    if (
-        active_entry
-        and not dns_managed
-        and _try_entry_failover(
-            db, setting, active_entry, now, refused_is_reachable=udp_node
-        )
-    ):
-        return
-    if (
-        active_entry
-        and not dns_managed
-        and setting.monitor_status in {"entry_cooldown", "error"}
-    ):
-        return
     if not instance.get("is_static_ip") or not instance.get("static_ip_name"):
         setting.monitor_status = "error"
         setting.monitor_message = "自动换 IP 要求实例已绑定静态 IP"
@@ -787,30 +503,28 @@ def _check_one_impl(
         setting.monitor_status = "cooldown"
         setting.monitor_message = f"24 小时自动换 IP 已达到 {max_per_day} 次上限"
         return
-    endpoint_plan = None
-    if not dns_managed:
-        # Plan before touching AWS: a domain host that dnsmgr cannot move safely must
-        # stop the rotation instead of being overwritten with a raw IP.
-        try:
-            endpoint_plan = node_endpoint.plan_ip_change(
-                setting.xiaov2board_node_type, setting.xiaov2board_node_id, public_ip
+    # Plan before touching AWS: a domain host that dnsmgr cannot move safely must
+    # stop the rotation instead of being overwritten with a raw IP.
+    try:
+        endpoint_plan = node_endpoint.plan_ip_change(
+            setting.xiaov2board_node_type, setting.xiaov2board_node_id, public_ip
+        )
+    except Exception as exc:  # noqa: BLE001
+        setting.monitor_status = "needs_confirmation"
+        setting.monitor_message = f"TCP 连续失败但面板心跳在线，未自动换 IP：{exc}"
+        if previous_status != "needs_confirmation":
+            notifications.send_notification(
+                "auto_change_ip_blocked",
+                "自动换 IP 已暂停，需要人工处理",
+                f"{setting.region}/{setting.instance_name}: {setting.monitor_message}",
+                {
+                    "region": setting.region,
+                    "name": setting.instance_name,
+                    "node_type": setting.xiaov2board_node_type,
+                    "node_id": setting.xiaov2board_node_id,
+                },
             )
-        except Exception as exc:  # noqa: BLE001
-            setting.monitor_status = "needs_confirmation"
-            setting.monitor_message = f"TCP 连续失败但面板心跳在线，未自动换 IP：{exc}"
-            if previous_status != "needs_confirmation":
-                notifications.send_notification(
-                    "auto_change_ip_blocked",
-                    "自动换 IP 已暂停，需要人工处理",
-                    f"{setting.region}/{setting.instance_name}: {setting.monitor_message}",
-                    {
-                        "region": setting.region,
-                        "name": setting.instance_name,
-                        "node_type": setting.xiaov2board_node_type,
-                        "node_id": setting.xiaov2board_node_id,
-                    },
-                )
-            return
+        return
     _rotate_with_rollback(
         db,
         setting,
@@ -819,9 +533,6 @@ def _check_one_impl(
         ak,
         sk,
         public_ip,
-        active_entry.host if active_entry and not dns_managed else None,
-        active_entry.service_port if active_entry and not dns_managed else None,
-        dns_entry=active_entry if dns_managed else None,
         refused_is_reachable=udp_node,
         endpoint_plan=endpoint_plan,
     )

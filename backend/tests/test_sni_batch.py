@@ -122,21 +122,17 @@ class SniBatchTest(unittest.TestCase):
         self.assertIsNone(first.last_checked_at)
         self.assertIsNone(second.last_checked_at)
 
-    def test_batch_delete_skips_bound_entry_and_deletes_the_rest(self):
-        bound = self._entry(
-            "bound.example", bound_node_type="v2node", bound_node_id=7
-        )
-        free = self._entry("free.example")
+    def test_batch_delete_removes_every_requested_entry(self):
+        first = self._entry("first.example")
+        second = self._entry("second.example")
 
         results = sni.batch_delete_sni_entries(
-            SniBatchIds(ids=[bound.id, free.id]), user=self.user, db=self.db
+            SniBatchIds(ids=[first.id, second.id]), user=self.user, db=self.db
         )
 
-        self.assertEqual(results[0]["status"], "skipped")
-        self.assertIn("仍绑定节点", results[0]["reason"])
-        self.assertEqual(results[1]["status"], "deleted")
-        self.assertIsNotNone(self.db.get(SniEntry, bound.id))
-        self.assertIsNone(self.db.get(SniEntry, free.id))
+        self.assertEqual([item["status"] for item in results], ["deleted", "deleted"])
+        self.assertIsNone(self.db.get(SniEntry, first.id))
+        self.assertIsNone(self.db.get(SniEntry, second.id))
 
     def test_batch_cn_reachability_updates_multiple_entries(self):
         first = self._entry("cn-one.example")
@@ -164,7 +160,6 @@ class SniBatchTest(unittest.TestCase):
 
         filtered = sni.list_sni_entries(
             qualification=None,
-            binding="unbound",
             keyword="bulk-",
             user=self.user,
             db=self.db,
@@ -202,7 +197,7 @@ class SniBatchTest(unittest.TestCase):
 
         self.assertEqual(maximum, 5)
 
-    def test_list_filters_combine_qualification_binding_and_keyword(self):
+    def test_list_filters_combine_qualification_and_keyword(self):
         automatic_pass = {
             "tls13_ok": True,
             "http2_ok": True,
@@ -213,18 +208,9 @@ class SniBatchTest(unittest.TestCase):
             "last_checked_at": datetime.now(timezone.utc),
             "cn_reachable": True,
         }
-        expected = self._entry(
-            "good-alpha.example",
-            **automatic_pass,
-            bound_node_type="v2node",
-            bound_node_id=7,
-        )
+        expected = self._entry("good-alpha.example", **automatic_pass)
         self._entry("good-beta.example", **automatic_pass)
-        self._entry(
-            "pending-alpha.example",
-            bound_node_type="v2node",
-            bound_node_id=8,
-        )
+        self._entry("pending-alpha.example")
         self._entry(
             "bad-alpha.example",
             tls13_ok=False,
@@ -234,13 +220,10 @@ class SniBatchTest(unittest.TestCase):
             cert_expires_at=datetime.now(timezone.utc) + timedelta(days=30),
             last_checked_at=datetime.now(timezone.utc),
             cn_reachable=True,
-            bound_node_type="v2node",
-            bound_node_id=9,
         )
 
         results = sni.list_sni_entries(
             qualification="qualified",
-            binding="bound",
             keyword="ALPHA",
             user=self.user,
             db=self.db,

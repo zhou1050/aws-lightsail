@@ -14,7 +14,6 @@ from app.schemas import (
     SniBatchCreate,
     SniBatchIds,
     SniBatchResult,
-    SniBindingUpdate,
     SniCnReachabilityUpdate,
     SniEntryCreate,
     SniEntryOut,
@@ -48,15 +47,10 @@ def _public_entry(entry: SniEntry) -> SniEntryOut:
 @router.get("", response_model=list[SniEntryOut])
 def list_sni_entries(
     qualification: Literal["qualified", "cn_unverified", "unqualified", "pending"] | None = None,
-    binding: Literal["bound", "unbound"] | None = None,
     keyword: str | None = None,
     user: User = Depends(get_current_admin), db: Session = Depends(get_db)
 ) -> list[SniEntryOut]:
     query = db.query(SniEntry).filter(SniEntry.user_id == user.id)
-    if binding == "bound":
-        query = query.filter(SniEntry.bound_node_id.isnot(None))
-    elif binding == "unbound":
-        query = query.filter(SniEntry.bound_node_id.is_(None))
     if keyword and keyword.strip():
         # 备注里记的是地区一类的信息（台湾 / 国内 / 美国），和域名一样是用户查找的依据。
         pattern = f"%{keyword.strip()}%"
@@ -283,15 +277,6 @@ def batch_delete_sni_entries(
                     {"id": entry_id, "status": "failed", "reason": "SNI 条目不存在"}
                 )
                 continue
-            if entry.bound_node_id is not None:
-                results.append(
-                    {
-                        "id": entry_id,
-                        "status": "skipped",
-                        "reason": "SNI 仍绑定节点，请先为该节点更换其它 SNI",
-                    }
-                )
-                continue
             domain = entry.domain
             db.delete(entry)
             db.add(
@@ -320,8 +305,6 @@ def delete_sni_entry(
     db: Session = Depends(get_db),
 ) -> dict:
     entry = _get_entry(db, user.id, entry_id)
-    if entry.bound_node_id is not None:
-        raise HTTPException(status_code=409, detail="SNI 仍绑定节点，请先为该节点更换其它 SNI")
     domain = entry.domain
     db.delete(entry)
     db.add(
@@ -360,42 +343,6 @@ def update_cn_reachability(
     entry = _get_entry(db, user.id, entry_id)
     entry.cn_reachable = body.cn_reachable
     entry.cn_marked_at = datetime.now(timezone.utc) if body.cn_reachable is not None else None
-    db.commit()
-    db.refresh(entry)
-    return _public_entry(entry)
-
-
-@router.post("/{entry_id}/bind", response_model=SniEntryOut)
-def bind_sni_entry(
-    entry_id: int,
-    body: SniBindingUpdate,
-    user: User = Depends(get_current_admin),
-    db: Session = Depends(get_db),
-) -> SniEntryOut:
-    entry = _get_entry(db, user.id, entry_id)
-    try:
-        result = sni_library.bind_entry_to_node(
-            db,
-            entry,
-            node_id=body.node_id,
-            node_type=body.node_type,
-            takeover=body.takeover,
-        )
-    except sni_library.SniBindingConflict as exc:
-        db.rollback()
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except sni_library.SniLibraryError as exc:
-        db.rollback()
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    db.add(
-        OperationLog(
-            user_id=user.id,
-            action="bind_sni_entry",
-            target=entry.domain,
-            status="success",
-            message=f"绑定 v2node/{body.node_id}; takeover={result['takeover']}",
-        )
-    )
     db.commit()
     db.refresh(entry)
     return _public_entry(entry)

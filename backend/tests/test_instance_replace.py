@@ -32,9 +32,8 @@ def _old_setting():
         auto_change_ip=True,
         xiaov2board_node_id=4,
         xiaov2board_node_type="v2node",
-        active_entry_id=7,
-        entry_failover_cooldown_minutes=12,
-        entry_failover_max_changes_per_day=9,
+        startup_script="#!/bin/bash\necho hi\n",
+        startup_script_mode="every_boot",
     )
 
 
@@ -74,6 +73,8 @@ class InstanceReplaceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(old_setting.root_password_enc, "old-encrypted-password")
         self.assertEqual(new_setting.root_password_enc, "new-encrypted-password")
         self.assertNotEqual(new_setting.root_password_enc, old_setting.root_password_enc)
+        self.assertEqual(new_setting.startup_script, old_setting.startup_script)
+        self.assertEqual(new_setting.startup_script_mode, old_setting.startup_script_mode)
 
     async def test_full_success_moves_node_copies_settings_stops_without_delete(self):
         credential = SimpleNamespace(id=2, account_label="test")
@@ -100,7 +101,6 @@ class InstanceReplaceTest(unittest.IsolatedAsyncioTestCase):
                 "get_instance",
                 side_effect=[_old_raw(), _new_raw()],
             ),
-            patch.object(instances.ls, "build_instance_user_data"),
             patch.object(
                 instances.ls,
                 "create_instance",
@@ -114,16 +114,6 @@ class InstanceReplaceTest(unittest.IsolatedAsyncioTestCase):
             patch.object(instances.ls, "stop_instance") as stop_old,
             patch.object(instances.ls, "start_instance") as start_old,
             patch.object(instances.ls, "delete_instance_and_static_ips") as delete_aws,
-            patch.object(
-                instances.xiaov2board,
-                "get_auto_deploy_node_profile",
-                return_value={"profile": "xhttp-auto", "host": "198.51.100.4"},
-            ),
-            patch.object(
-                instances.xiaov2board,
-                "agent_install_config",
-                return_value=("https://panel.example.com", "server-token"),
-            ),
             patch.object(instances.xiaov2board, "sync_node_ip") as sync_node_ip,
             patch.object(
                 instances.node_endpoint.xiaov2board,
@@ -142,8 +132,9 @@ class InstanceReplaceTest(unittest.IsolatedAsyncioTestCase):
                 db=db,
             )
 
-        deploy_config = create_aws.call_args.args[-2]
-        self.assertEqual(deploy_config.node_id, 4)
+        # startup_script/mode are copied verbatim from the old instance's settings.
+        self.assertEqual(create_aws.call_args.args[-2], old_setting.startup_script)
+        self.assertEqual(create_aws.call_args.args[-1], old_setting.startup_script_mode)
         sync_node_ip.assert_called_once_with("v2node", 4, "203.0.113.4")
         stop_old.assert_called_once_with("ak", "sk", "ap-northeast-1", "old-node")
         start_old.assert_not_called()
@@ -158,6 +149,8 @@ class InstanceReplaceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(new_setting.monitor_port, 8443)
         self.assertEqual(new_setting.note, "migrate me")
         self.assertEqual(new_setting.xiaov2board_node_id, 4)
+        self.assertEqual(new_setting.startup_script, old_setting.startup_script)
+        self.assertEqual(new_setting.startup_script_mode, old_setting.startup_script_mode)
         self.assertEqual(new_setting.root_password_enc, "new-encrypted-password")
         self.assertNotEqual(new_setting.root_password_enc, old_setting.root_password_enc)
         self.assertIsNone(old_setting.xiaov2board_node_id)
@@ -232,7 +225,6 @@ class InstanceReplaceTest(unittest.IsolatedAsyncioTestCase):
                 "get_instance",
                 side_effect=[_old_raw(), _new_raw()],
             ),
-            patch.object(instances.ls, "build_instance_user_data"),
             patch.object(
                 instances.ls,
                 "create_instance",
@@ -246,16 +238,6 @@ class InstanceReplaceTest(unittest.IsolatedAsyncioTestCase):
             patch.object(instances.ls, "stop_instance") as stop_old,
             patch.object(instances.ls, "start_instance") as start_old,
             patch.object(instances.ls, "delete_instance_and_static_ips") as delete_aws,
-            patch.object(
-                instances.xiaov2board,
-                "get_auto_deploy_node_profile",
-                return_value={"profile": "xhttp-auto", "host": "198.51.100.4"},
-            ),
-            patch.object(
-                instances.xiaov2board,
-                "agent_install_config",
-                return_value=("https://panel.example.com", "server-token"),
-            ),
             patch.object(instances.xiaov2board, "sync_node_ip") as sync_node_ip,
             patch.object(
                 instances.node_endpoint.xiaov2board,
@@ -304,18 +286,7 @@ class ReplaceDomainHostTest(unittest.IsolatedAsyncioTestCase):
             patch.object(instances, "encrypt_secret", return_value="new-encrypted-password"),
             patch.object(instances.ls, "list_instances_in_region", return_value=[]),
             patch.object(instances.ls, "get_instance", return_value=_old_raw()),
-            patch.object(instances.ls, "build_instance_user_data"),
             patch.object(instances.ls, "create_instance") as create_aws,
-            patch.object(
-                instances.xiaov2board,
-                "get_auto_deploy_node_profile",
-                return_value={"profile": "xhttp-auto", "host": "hk1.example.com"},
-            ),
-            patch.object(
-                instances.xiaov2board,
-                "agent_install_config",
-                return_value=("https://panel.example.com", "server-token"),
-            ),
             patch.object(
                 instances.node_endpoint.xiaov2board,
                 "list_nodes",

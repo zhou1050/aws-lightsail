@@ -317,6 +317,8 @@ def migrate_schema() -> None:
         )
         _add_column_if_missing("instance_settings", "entry_last_failover_at DATETIME")
         _add_column_if_missing("instance_settings", "external_host VARCHAR(255)")
+        _add_column_if_missing("instance_settings", "startup_script TEXT")
+        _add_column_if_missing("instance_settings", "startup_script_mode VARCHAR(16)")
         _make_instance_setting_credential_nullable()
 
     if "traffic_usage" in tables:

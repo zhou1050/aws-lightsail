@@ -14,14 +14,12 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
-from sqlalchemy.orm import Session
-
 import httpx
 
 from app.config import get_settings
 from app.database import SessionLocal
-from app.models import OperationLog, SniEntry
-from app.services import notifications, xiaov2board
+from app.models import SniEntry
+from app.services import notifications
 
 logger = logging.getLogger(__name__)
 
@@ -30,10 +28,6 @@ _RECHECK_MIN_AGE = timedelta(hours=20)
 
 
 class SniLibraryError(RuntimeError):
-    pass
-
-
-class SniBindingConflict(SniLibraryError):
     pass
 
 
@@ -415,182 +409,6 @@ async def check_entries_in_background(user_id: int, entry_ids: list[int]) -> Non
             await asyncio.to_thread(_check_entry_in_new_session, user_id, entry_id)
 
     await asyncio.gather(*(check_one(entry_id) for entry_id in entry_ids))
-
-
-def bind_entry_to_node(
-    db: Session,
-    entry: SniEntry,
-    node_type: str,
-    node_id: int,
-    *,
-    takeover: bool = False,
-) -> dict[str, Any]:
-    if not is_qualified(entry):
-        raise SniLibraryError("只有自动检测通过且已人工标记大陆可访问的 SNI 才能绑定")
-    current_binding = (
-        (entry.bound_node_type, entry.bound_node_id)
-        if entry.bound_node_type and entry.bound_node_id
-        else None
-    )
-    target = (node_type, int(node_id))
-    if current_binding and current_binding != target and not takeover:
-        raise SniBindingConflict(
-            f"SNI 已绑定 {current_binding[0]}#{current_binding[1]}；勾选接管后才能改绑"
-        )
-
-    nodes = xiaov2board.list_nodes()
-    node = next(
-        (
-            item
-            for item in nodes
-            if item.get("type") == node_type and int(item.get("id") or 0) == int(node_id)
-        ),
-        None,
-    )
-    if node is None:
-        raise SniLibraryError(f"找不到 Xiaov2board 节点 {node_type}#{node_id}")
-    if node_type != "v2node" or node.get("protocol") != "vless" or node.get("tls") not in {2, "2"}:
-        raise SniLibraryError("SNI 库只能联动 vless + REALITY（tls=2）的 v2node 节点")
-    tls_settings = node.get("tls_settings")
-    if not isinstance(tls_settings, dict):
-        raise SniLibraryError("目标 REALITY 节点缺少 tls_settings")
-
-    old_for_target = (
-        db.query(SniEntry)
-        .filter(
-            SniEntry.bound_node_type == node_type,
-            SniEntry.bound_node_id == int(node_id),
-            SniEntry.id != entry.id,
-        )
-        .first()
-    )
-    updated_tls_settings = {
-        **tls_settings,
-        "dest": entry.domain,
-        "server_name": entry.domain,
-    }
-    try:
-        xiaov2board.update_node(
-            int(node_id), tls_settings=updated_tls_settings
-        )
-    except Exception as exc:  # noqa: BLE001
-        raise SniLibraryError(f"更新面板节点 SNI 失败: {exc}") from exc
-
-    if old_for_target is not None:
-        old_for_target.bound_node_id = None
-        old_for_target.bound_node_type = None
-        db.add(old_for_target)
-        # Release the unique node binding before assigning it to another row.
-        # Keep both updates in the caller's transaction so rollback remains possible.
-        db.flush()
-    entry.bound_node_type = node_type
-    entry.bound_node_id = int(node_id)
-    db.add(entry)
-    return {
-        "bound": True,
-        "node_type": node_type,
-        "node_id": int(node_id),
-        "taken_over_from": current_binding if current_binding != target else None,
-        "released_sni_id": old_for_target.id if old_for_target is not None else None,
-        "takeover": bool(current_binding and current_binding != target),
-    }
-
-
-def _release_entry(db: Session, entry: SniEntry, reason: str) -> dict[str, Any]:
-    released = {
-        "sni_id": entry.id,
-        "domain": entry.domain,
-        "node_type": entry.bound_node_type,
-        "node_id": entry.bound_node_id,
-        "reason": reason,
-    }
-    entry.bound_node_type = None
-    entry.bound_node_id = None
-    db.add(entry)
-    db.add(
-        OperationLog(
-            user_id=entry.user_id,
-            action="release_sni_binding",
-            target=entry.domain,
-            status="success",
-            message=reason,
-        )
-    )
-    return released
-
-
-def release_bindings_for_node(
-    db: Session, node_type: str, node_id: int, reason: str
-) -> list[dict[str, Any]]:
-    """Release local SNI bindings of one node. Never writes to the panel; caller commits."""
-    entries = (
-        db.query(SniEntry)
-        .filter(
-            SniEntry.bound_node_type == node_type,
-            SniEntry.bound_node_id == int(node_id),
-        )
-        .all()
-    )
-    return [
-        _release_entry(db, entry, f"自动释放：{node_type}#{node_id} {reason}")
-        for entry in entries
-    ]
-
-
-def _stale_binding_reason(
-    node_key: tuple[str, int], node: dict[str, Any] | None
-) -> str | None:
-    label = f"{node_key[0]}#{node_key[1]}"
-    if node is None:
-        return f"自动释放：{label} 已不存在"
-    protocol = str(node.get("protocol") or "").strip().lower()
-    try:
-        tls = int(node.get("tls") or 0)
-    except (TypeError, ValueError):
-        tls = None
-    if node_key[0] != "v2node" or protocol != "vless" or tls != 2:
-        return (
-            f"自动释放：{label} 当前为 {protocol or '未知协议'}/tls={node.get('tls')}，"
-            "不再是 VLESS+REALITY"
-        )
-    return None
-
-
-def release_stale_bindings(
-    db: Session,
-    panel_nodes: list[dict[str, Any]],
-    *,
-    only_node: tuple[str, int] | None = None,
-) -> list[dict[str, Any]]:
-    """Release bindings whose node is gone or no longer VLESS+REALITY.
-
-    ``panel_nodes`` must be one complete, successfully fetched panel list. An
-    empty list is treated as untrustworthy and releases nothing. A server_name
-    drift is left to the consistency audit and never releases a binding.
-    """
-    if not panel_nodes:
-        return []
-    by_key: dict[tuple[str, int], dict[str, Any]] = {}
-    for node in panel_nodes:
-        try:
-            by_key[(str(node.get("type")), int(node.get("id")))] = node
-        except (TypeError, ValueError):
-            continue
-    query = db.query(SniEntry).filter(
-        SniEntry.bound_node_type.isnot(None), SniEntry.bound_node_id.isnot(None)
-    )
-    if only_node is not None:
-        query = query.filter(
-            SniEntry.bound_node_type == only_node[0],
-            SniEntry.bound_node_id == int(only_node[1]),
-        )
-    released: list[dict[str, Any]] = []
-    for entry in query.all():
-        node_key = (str(entry.bound_node_type), int(entry.bound_node_id))
-        reason = _stale_binding_reason(node_key, by_key.get(node_key))
-        if reason is not None:
-            released.append(_release_entry(db, entry, reason))
-    return released
 
 
 def recheck_all_sni_entries(now: datetime | None = None) -> int:

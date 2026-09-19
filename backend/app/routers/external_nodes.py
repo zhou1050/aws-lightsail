@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.deps import get_current_admin
-from app.models import EntryPoint, InstanceSetting, OperationLog, User
+from app.models import InstanceSetting, OperationLog, User
 from app.schemas import ExternalNodeCreate, ExternalNodeOut, ExternalNodeUpdate
 from app.services import xiaov2board
 
@@ -98,18 +98,6 @@ def _validate_panel_binding(
     return bound
 
 
-def _validate_entry(db: Session, user_id: int, entry_id: int | None) -> None:
-    if entry_id is None:
-        return
-    exists = (
-        db.query(EntryPoint)
-        .filter(EntryPoint.id == entry_id, EntryPoint.user_id == user_id)
-        .first()
-    )
-    if exists is None:
-        raise HTTPException(status_code=404, detail="入口不存在")
-
-
 def _confirm_panel_node(node_type: str | None, node_id: int | None) -> None:
     if not node_type or not node_id:
         return
@@ -140,7 +128,6 @@ def _to_out(setting: InstanceSetting) -> ExternalNodeOut:
         monitor_message=setting.monitor_message,
         xiaov2board_node_id=setting.xiaov2board_node_id,
         xiaov2board_node_type=setting.xiaov2board_node_type,
-        active_entry_id=setting.active_entry_id,
         auto_change_ip=False,
         traffic_applicable=False,
         created_at=setting.created_at,
@@ -173,7 +160,6 @@ def create_external_node(
         raise HTTPException(status_code=400, detail="外部节点不支持 AWS 自动换 IP")
     if _duplicate_name(db, user.id, body.region, body.name) is not None:
         raise HTTPException(status_code=409, detail="该归属标签下已存在同名外部节点")
-    _validate_entry(db, user.id, body.active_entry_id)
     bound = _validate_panel_binding(
         db,
         user.id,
@@ -197,7 +183,6 @@ def create_external_node(
         monitor_status="unknown" if body.monitor_enabled else "disabled",
         xiaov2board_node_id=body.xiaov2board_node_id,
         xiaov2board_node_type=body.xiaov2board_node_type,
-        active_entry_id=body.active_entry_id,
     )
     if bound is not None:
         bound.xiaov2board_node_id = None
@@ -255,8 +240,6 @@ def update_external_node(
     )
     if {"xiaov2board_node_id", "xiaov2board_node_type"}.intersection(fields):
         _confirm_panel_node(requested_type, requested_id)
-    requested_entry = body.active_entry_id if "active_entry_id" in fields else setting.active_entry_id
-    _validate_entry(db, user.id, requested_entry)
     if bound is not None:
         bound.xiaov2board_node_id = None
         bound.xiaov2board_node_type = None
@@ -273,8 +256,6 @@ def update_external_node(
     if "xiaov2board_node_id" in fields or "xiaov2board_node_type" in fields:
         setting.xiaov2board_node_id = requested_id
         setting.xiaov2board_node_type = requested_type
-    if "active_entry_id" in fields:
-        setting.active_entry_id = requested_entry
     setting.auto_change_ip = False
     if not setting.monitor_enabled:
         setting.monitor_status = "disabled"

@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, patch
 
 from fastapi import HTTPException
 
-from app.models import EntryPoint, InstanceSetting, User
+from app.models import InstanceSetting, User
 from app.routers import external_nodes, instances
 from app.schemas import ExternalNodeCreate, ExternalNodeUpdate, InstanceReplaceRequest
 from app.services import ip_monitor
@@ -30,10 +30,6 @@ def _external_setting(**overrides):
         "xiaov2board_node_type": "v2node",
         "monitor_last_change_at": None,
         "monitor_cooldown_minutes": 360,
-        "active_entry_id": None,
-        "entry_last_failover_at": None,
-        "entry_failover_cooldown_minutes": 10,
-        "entry_failover_max_changes_per_day": 12,
     }
     values.update(overrides)
     return SimpleNamespace(**values)
@@ -89,70 +85,29 @@ class ExternalMonitorTests(unittest.TestCase):
 
     @patch("app.services.ip_monitor.notifications.send_notification")
     @patch("app.services.ip_monitor._rotate_with_rollback")
-    @patch("app.services.ip_monitor._daily_entry_failover_count", return_value=0)
-    @patch("app.services.ip_monitor.xiaov2board.sync_node_ip")
     @patch("app.services.ip_monitor.ls.get_instance")
     @patch("app.services.ip_monitor.get_credential_keys")
     @patch("app.services.ip_monitor.probe_tcp")
-    def test_external_failure_keeps_entry_failover_but_never_rotates_ip(
-        self, probe, keys, get_instance, sync_node, _daily_count, rotate, _notify
+    def test_external_signal_mismatch_only_alerts_and_never_rotates_ip(
+        self, probe, keys, get_instance, rotate, _notify
     ):
-        active = SimpleNamespace(
-            id=5,
-            name="current",
-            host="198.51.100.31",
-            service_port=443,
-            probe_port=None,
-            management_mode="direct",
-            last_probe_at=None,
-            status="healthy",
-        )
-        candidate = SimpleNamespace(
-            id=6,
-            name="backup",
-            host="198.51.100.32",
-            service_port=8443,
-            probe_port=None,
-            last_probe_at=None,
-            status="healthy",
-        )
-        setting = _external_setting(
-            active_entry_id=5,
-            monitor_failures=2,
-        )
+        setting = _external_setting(monitor_failures=2)
         user_query = MagicMock()
         user_query.filter.return_value.first.return_value = SimpleNamespace(
             id=1, username="admin"
         )
-        active_query = MagicMock()
-        active_query.filter.return_value.first.return_value = active
-        candidate_query = MagicMock()
-        candidate_query.filter.return_value.order_by.return_value.all.return_value = [candidate]
         db = MagicMock()
-        entry_queries = iter((active_query, candidate_query))
-
-        def query(model):
-            if model is User:
-                return user_query
-            if model is EntryPoint:
-                return next(entry_queries)
-            return MagicMock()
-
-        db.query.side_effect = query
-        probe.side_effect = [
-            {"reachable": False, "message": "TCP 不可达"},
-            {"reachable": True, "message": "TCP 可达"},
-        ]
+        db.query.side_effect = lambda model: (
+            user_query if model is User else MagicMock()
+        )
+        probe.return_value = {"reachable": False, "message": "TCP 不可达"}
 
         ip_monitor._check_one(db, setting, [_panel_node(online=True)])
 
         keys.assert_not_called()
         get_instance.assert_not_called()
         rotate.assert_not_called()
-        sync_node.assert_called_once_with("v2node", 7, "198.51.100.32", 8443)
-        self.assertEqual(setting.active_entry_id, 6)
-        self.assertEqual(setting.monitor_status, "healthy")
-        self.assertIn("入口秒切成功", setting.monitor_message)
+        self.assertEqual(setting.monitor_status, "external_alert")
 
 
 class ExternalApiGuardTests(unittest.IsolatedAsyncioTestCase):

@@ -9,9 +9,7 @@ from app.database import Base
 from app.models import (
     AwsCredential,
     ConsistencyIssue,
-    EntryPoint,
     InstanceSetting,
-    SniEntry,
     User,
     Xiaov2boardConfig,
 )
@@ -230,95 +228,6 @@ class ConsistencyTest(unittest.TestCase):
             self.assertFalse(issue.is_expected)
             self.assertIsNone(issue.expected_note)
 
-    def test_port_dns_and_sni_drift_are_reported(self):
-        entry = EntryPoint(
-            id=5,
-            user_id=1,
-            name="jp-entry",
-            host="jp.example.com",
-            service_port=8443,
-            management_mode="dns",
-            dnsmgr_domain_id=11,
-            dnsmgr_record_id="22",
-        )
-        self.db.add(entry)
-        self.db.commit()
-        self._aws_setting(active_entry_id=5)
-        self.db.add(
-            SniEntry(
-                user_id=1,
-                domain="sni.example.com",
-                bound_node_type="v2node",
-                bound_node_id=7,
-            )
-        )
-        self.db.commit()
-        resolver = MagicMock(return_value={"record_value": "192.0.2.1"})
-
-        with (
-            patch.object(consistency, "get_credential_keys", return_value=("ak", "sk")),
-            patch.object(
-                consistency.ls,
-                "get_instance",
-                return_value={"public_ip": "198.51.100.8"},
-            ),
-            patch.object(consistency.notifications, "send_notification"),
-        ):
-            result = consistency.run_consistency_check(
-                db=self.db,
-                panel_nodes=[
-                    _panel_node(
-                        host="198.51.100.8",
-                        port=443,
-                        protocol="vless",
-                        tls=2,
-                        tls_settings={"server_name": "other.example.com"},
-                    )
-                ],
-                dns_resolver=resolver,
-            )
-
-        self.assertEqual(
-            result["by_type"],
-            {
-                "panel_port_mismatch": 1,
-                "dns_target_mismatch": 1,
-                "sni_server_name_mismatch": 1,
-            },
-        )
-        resolver.assert_called_once_with(11, "22")
-
-    def test_panel_port_range_matches_entry_port_inside_range(self):
-        entry = EntryPoint(
-            id=6,
-            user_id=1,
-            name="hy2-entry",
-            host="198.51.100.8",
-            service_port=52000,
-            management_mode="direct",
-        )
-        self.db.add(entry)
-        self.db.commit()
-        self._aws_setting(active_entry_id=6)
-
-        with (
-            patch.object(consistency, "get_credential_keys", return_value=("ak", "sk")),
-            patch.object(
-                consistency.ls,
-                "get_instance",
-                return_value={"public_ip": "198.51.100.8"},
-            ),
-            patch.object(consistency.notifications, "send_notification"),
-        ):
-            result = consistency.run_consistency_check(
-                db=self.db,
-                panel_nodes=[_panel_node(
-                    host="198.51.100.8", port="50000-53000", protocol="hysteria2"
-                )],
-            )
-
-        self.assertNotIn("panel_port_mismatch", result["by_type"])
-
     def test_missing_bound_panel_node_is_reported(self):
         self._aws_setting()
 
@@ -345,20 +254,14 @@ class ConsistencyTest(unittest.TestCase):
         )
 
         with (
-            patch.object(consistency.xiaov2board, "update_node") as update_node,
             patch.object(consistency.xiaov2board, "sync_node_ip") as sync_node_ip,
-            patch.object(consistency.dnsmgr, "update_record") as update_record,
-            patch.object(consistency.dnsmgr, "ensure_record_points_to_ip") as ensure_record,
             patch.object(consistency.notifications, "send_notification"),
         ):
             consistency.run_consistency_check(
                 db=self.db, panel_nodes=[_panel_node(host="203.0.113.30")]
             )
 
-        update_node.assert_not_called()
         sync_node_ip.assert_not_called()
-        update_record.assert_not_called()
-        ensure_record.assert_not_called()
         self.db.refresh(setting)
         self.assertEqual(
             (

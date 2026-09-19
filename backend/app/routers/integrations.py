@@ -1,5 +1,4 @@
 import ipaddress
-import logging
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -23,20 +22,15 @@ from app.schemas import (
     DnsmgrConfigUpdate,
     NotificationConfigOut,
     NotificationConfigUpdate,
-    V2NodeBatchDelete,
-    V2NodeCreate,
-    V2NodeUpdate,
     Xiaov2boardConfigOut,
     Xiaov2boardConfigUpdate,
-    v2node_create_submit_contract,
 )
 from app.security import encrypt_secret
-from app.services import dnsmgr, notifications, sni_library, xiaov2board
+from app.services import dnsmgr, notifications, xiaov2board
 from app.services import lightsail as ls
 from app.services.traffic import get_credential_keys
 
 router = APIRouter(prefix="/integrations", tags=["integrations"])
-logger = logging.getLogger(__name__)
 
 
 def _public_config(db: Session) -> Xiaov2boardConfigOut:
@@ -375,194 +369,6 @@ def manage_xiaov2board_node(
     return {"message": f"节点已{ {'enable': '启用', 'disable': '停用', 'delete': '删除'}[action] }", **result}
 
 
-@router.post("/xiaov2board/v2nodes")
-def create_xiaov2board_v2node(
-    body: V2NodeCreate,
-    user: User = Depends(get_current_admin),
-    db: Session = Depends(get_db),
-) -> dict:
-    try:
-        result = xiaov2board.create_node(**body.model_dump(exclude_none=True))
-    except xiaov2board.Xiaov2boardError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    db.add(
-        OperationLog(
-            user_id=user.id,
-            action="panel_v2node_create",
-            target=body.name,
-            status="success",
-        )
-    )
-    db.commit()
-    return {"message": "v2node 已创建", **result}
-
-
-@router.post("/xiaov2board/v2node-templates")
-def create_xiaov2board_v2node_template(
-    body: V2NodeCreate,
-    user: User = Depends(get_current_admin),
-    db: Session = Depends(get_db),
-) -> dict:
-    try:
-        result = xiaov2board.create_template(**body.model_dump(exclude_none=True))
-    except xiaov2board.Xiaov2boardError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    db.add(
-        OperationLog(
-            user_id=user.id,
-            action="panel_v2node_create",
-            target=body.name,
-            status="success",
-            message="已保存为 v2node 模板",
-        )
-    )
-    db.commit()
-    return {"message": "v2node 模板已创建", **result}
-
-
-@router.put("/xiaov2board/v2node-templates/{template_id}")
-def update_xiaov2board_v2node_template(
-    template_id: int,
-    body: V2NodeCreate,
-    user: User = Depends(get_current_admin),
-    db: Session = Depends(get_db),
-) -> dict:
-    try:
-        result = xiaov2board.update_template(
-            template_id, **body.model_dump(exclude_none=True)
-        )
-    except xiaov2board.Xiaov2boardError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    db.add(
-        OperationLog(
-            user_id=user.id,
-            action="panel_v2node_update",
-            target=f"v2node-template#{template_id}",
-            status="success",
-            message="已更新 v2node 模板",
-        )
-    )
-    db.commit()
-    return {"message": "v2node 模板已更新", **result}
-
-
-@router.patch("/xiaov2board/v2nodes/{node_id}")
-def update_xiaov2board_v2node(
-    node_id: int,
-    body: V2NodeUpdate,
-    user: User = Depends(get_current_admin),
-    db: Session = Depends(get_db),
-) -> dict:
-    try:
-        result = xiaov2board.update_node(
-            node_id, **body.model_dump(exclude_unset=True)
-        )
-    except xiaov2board.Xiaov2boardError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    db.add(
-        OperationLog(
-            user_id=user.id,
-            action="panel_v2node_update",
-            target=f"v2node#{node_id}",
-            status="success",
-        )
-    )
-    try:
-        sni_library.release_stale_bindings(
-            db, xiaov2board.list_nodes(), only_node=("v2node", node_id)
-        )
-    except Exception as exc:  # noqa: BLE001 - the update itself already succeeded
-        logger.warning("更新 v2node#%s 后检查 SNI 绑定失败，留给定时巡检: %s", node_id, exc)
-    db.commit()
-    return {"message": "v2node 已更新", **result}
-
-
-@router.post("/xiaov2board/v2nodes/batch-delete")
-def batch_delete_xiaov2board_v2nodes(
-    body: V2NodeBatchDelete,
-    user: User = Depends(get_current_admin),
-    db: Session = Depends(get_db),
-) -> dict:
-    succeeded: list[int] = []
-    failed: list[dict[str, str | int]] = []
-    for node_id in body.ids:
-        try:
-            xiaov2board.delete_node("v2node", node_id)
-        except Exception as exc:  # noqa: BLE001 - one failed item must not abort the batch
-            failed.append({"id": node_id, "error": str(exc)})
-            db.add(
-                OperationLog(
-                    user_id=user.id,
-                    action="panel_v2node_delete",
-                    target=f"v2node#{node_id}",
-                    status="error",
-                    message=str(exc),
-                )
-            )
-        else:
-            succeeded.append(node_id)
-            sni_library.release_bindings_for_node(db, "v2node", node_id, "节点已删除")
-            db.add(
-                OperationLog(
-                    user_id=user.id,
-                    action="panel_v2node_delete",
-                    target=f"v2node#{node_id}",
-                    status="success",
-                )
-            )
-    db.commit()
-    return {
-        "message": f"批量删除完成：成功 {len(succeeded)}，失败 {len(failed)}",
-        "succeeded": succeeded,
-        "failed": failed,
-    }
-
-
-@router.post("/xiaov2board/v2nodes/{node_id}/copy")
-def copy_xiaov2board_v2node(
-    node_id: int,
-    user: User = Depends(get_current_admin),
-    db: Session = Depends(get_db),
-) -> dict:
-    try:
-        result = xiaov2board.copy_node(node_id)
-    except xiaov2board.Xiaov2boardError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    db.add(
-        OperationLog(
-            user_id=user.id,
-            action="panel_v2node_copy",
-            target=f"v2node#{node_id}",
-            status="success",
-        )
-    )
-    db.commit()
-    return {"message": "v2node 已复制（默认停用）", **result}
-
-
-@router.delete("/xiaov2board/v2nodes/{node_id}")
-def delete_xiaov2board_v2node(
-    node_id: int,
-    user: User = Depends(get_current_admin),
-    db: Session = Depends(get_db),
-) -> dict:
-    try:
-        result = xiaov2board.delete_node("v2node", node_id)
-    except xiaov2board.Xiaov2boardError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    sni_library.release_bindings_for_node(db, "v2node", node_id, "节点已删除")
-    db.add(
-        OperationLog(
-            user_id=user.id,
-            action="panel_v2node_delete",
-            target=f"v2node#{node_id}",
-            status="success",
-        )
-    )
-    db.commit()
-    return {"message": "v2node 已删除", **result}
-
-
 def _public_notification_config(db: Session) -> NotificationConfigOut:
     row = db.query(NotificationConfig).filter(NotificationConfig.id == 1).first()
     if row is None:
@@ -656,35 +462,11 @@ def xiaov2board_nodes(
         )
         .all()
     }
-    enriched_nodes = []
-    for node in nodes:
-        is_template = node.get("type") == "v2node" and xiaov2board.is_template_node(node)
-        enriched_nodes.append(
-            {
-                **node,
-                "is_template": is_template,
-                "bound_instance": bindings.get((node.get("type"), node.get("id"))),
-                "config_health": (
-                    xiaov2board.inspect_v2node_config(
-                        node, template_mode=is_template
-                    )
-                    if node.get("type") == "v2node"
-                    else None
-                ),
-                "template_requirements": (
-                    xiaov2board.template_requirements(node) if is_template else None
-                ),
-            }
-        )
-    nodes = enriched_nodes
-    return {"configured": True, "nodes": nodes}
-
-
-@router.get("/xiaov2board/v2node-form-capabilities")
-def xiaov2board_v2node_form_capabilities(
-    _: User = Depends(get_current_admin),
-) -> dict:
-    return {
-        **xiaov2board.v2node_form_capability_catalog(),
-        "submit_contract": v2node_create_submit_contract(),
-    }
+    enriched_nodes = [
+        {
+            **node,
+            "bound_instance": bindings.get((node.get("type"), node.get("id"))),
+        }
+        for node in nodes
+    ]
+    return {"configured": True, "nodes": enriched_nodes}

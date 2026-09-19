@@ -47,9 +47,6 @@ class User(Base):
     consistency_issues: Mapped[list["ConsistencyIssue"]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )
-    entry_points: Mapped[list["EntryPoint"]] = relationship(
-        back_populates="user", cascade="all, delete-orphan"
-    )
     sni_entries: Mapped[list["SniEntry"]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )
@@ -137,98 +134,18 @@ class InstanceSetting(Base):
     monitor_message: Mapped[str | None] = mapped_column(String(512), nullable=True)
     xiaov2board_node_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     xiaov2board_node_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
-    active_entry_id: Mapped[int | None] = mapped_column(
-        Integer,
-        ForeignKey("entry_points.id", ondelete="SET NULL"),
-        nullable=True,
-        index=True,
-    )
-    entry_failover_cooldown_minutes: Mapped[int] = mapped_column(
-        Integer, default=10, nullable=False
-    )
-    entry_failover_max_changes_per_day: Mapped[int] = mapped_column(
-        Integer, default=12, nullable=False
-    )
-    entry_last_failover_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
+    # 独立开机脚本：换机时原样复制给新实例；只在创建/换机注入 userData 时使用，
+    # 编辑后不会自动重新推送到已运行的实例上。
+    startup_script: Mapped[str | None] = mapped_column(Text, nullable=True)
+    startup_script_mode: Mapped[str | None] = mapped_column(String(16), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     user: Mapped[User] = relationship(back_populates="instance_settings")
     credential: Mapped[AwsCredential | None] = relationship(back_populates="instance_settings")
-    active_entry: Mapped["EntryPoint | None"] = relationship(
-        back_populates="instance_settings", foreign_keys=[active_entry_id]
-    )
-
-
-class EntryPoint(Base):
-    __tablename__ = "entry_points"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    user_id: Mapped[int] = mapped_column(
-        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
-    )
-    name: Mapped[str] = mapped_column(String(128), nullable=False)
-    host: Mapped[str] = mapped_column(String(255), nullable=False)
-    service_port: Mapped[int] = mapped_column(Integer, nullable=False)
-    probe_port: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    management_mode: Mapped[str] = mapped_column(
-        String(16), default="direct", nullable=False
-    )
-    dnsmgr_domain_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    dnsmgr_record_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    # "udp" entries front hysteria2/tuic: a TCP reset still proves the IP is reachable.
-    transport: Mapped[str] = mapped_column(String(8), default="tcp", nullable=False)
-    note: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    status: Mapped[str] = mapped_column(String(32), default="unknown", nullable=False, index=True)
-    last_probe_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-
-    user: Mapped[User] = relationship(back_populates="entry_points")
-    instance_settings: Mapped[list[InstanceSetting]] = relationship(
-        back_populates="active_entry", foreign_keys="InstanceSetting.active_entry_id"
-    )
-    probe_logs: Mapped[list["EntryProbeLog"]] = relationship(back_populates="entry")
-
-
-class EntryProbeLog(Base):
-    __tablename__ = "entry_probe_logs"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    entry_id: Mapped[int | None] = mapped_column(
-        Integer,
-        ForeignKey("entry_points.id", ondelete="SET NULL"),
-        nullable=True,
-        index=True,
-    )
-    event: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
-    level: Mapped[str] = mapped_column(String(16), nullable=False, default="info", index=True)
-    summary: Mapped[str] = mapped_column(Text, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, index=True
-    )
-
-    entry: Mapped[EntryPoint | None] = relationship(back_populates="probe_logs")
-
-
-class EntryPoolConfig(Base):
-    __tablename__ = "entry_pool_config"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
-    log_retention_hours: Mapped[int] = mapped_column(Integer, default=72, nullable=False)
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow
-    )
 
 
 class SniEntry(Base):
     __tablename__ = "sni_entries"
-    __table_args__ = (
-        UniqueConstraint(
-            "bound_node_type", "bound_node_id", name="uq_sni_bound_node"
-        ),
-    )
-
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     user_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
@@ -252,8 +169,6 @@ class SniEntry(Base):
     check_error: Mapped[str | None] = mapped_column(String(512), nullable=True)
     cn_reachable: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=None)
     cn_marked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    bound_node_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    bound_node_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     user: Mapped[User] = relationship(back_populates="sni_entries")

@@ -13,7 +13,6 @@ from app.routers import (
     catalog,
     consistency,
     credentials,
-    entries,
     external_nodes,
     instances,
     integrations,
@@ -80,7 +79,6 @@ app.include_router(users.router, prefix="/api")
 app.include_router(credentials.router, prefix="/api")
 app.include_router(catalog.router, prefix="/api")
 app.include_router(instances.router, prefix="/api")
-app.include_router(entries.router, prefix="/api")
 app.include_router(external_nodes.router, prefix="/api")
 app.include_router(integrations.router, prefix="/api")
 app.include_router(metrics.router, prefix="/api")

@@ -3,29 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from app.routers import integrations
-from app.schemas import DnsmgrConfigUpdate, V2NodeBatchDelete, Xiaov2boardConfigUpdate
-
-
-class V2NodeBatchDeleteTest(unittest.TestCase):
-    @patch("app.routers.integrations.xiaov2board.delete_node")
-    def test_batch_delete_reports_each_success_and_failure(self, delete_node):
-        delete_node.side_effect = [
-            {"deleted": True},
-            RuntimeError("panel rejected node"),
-            {"deleted": True},
-        ]
-        db = MagicMock()
-
-        result = integrations.batch_delete_xiaov2board_v2nodes(
-            V2NodeBatchDelete(ids=[11, 12, 13]),
-            user=SimpleNamespace(id=1),
-            db=db,
-        )
-
-        self.assertEqual(result["succeeded"], [11, 13])
-        self.assertEqual(result["failed"], [{"id": 12, "error": "panel rejected node"}])
-        self.assertEqual(delete_node.call_count, 3)
-        db.commit.assert_called_once()
+from app.schemas import DnsmgrConfigUpdate, Xiaov2boardConfigUpdate
 
 
 class Xiaov2boardConfigTest(unittest.TestCase):

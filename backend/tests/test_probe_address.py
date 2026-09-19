@@ -2,7 +2,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from app.services import entry_points, ip_monitor, probe_address, sni_library
+from app.services import ip_monitor, probe_address, sni_library
 
 
 class ResolveProbeIpTest(unittest.TestCase):
@@ -48,15 +48,6 @@ class ProbeTcpUsesIpTest(unittest.TestCase):
         self.assertTrue(result["inconclusive"])
         self.assertIn("本轮不计入探测失败", result["message"])
 
-    @patch("app.services.entry_points.socket.create_connection")
-    @patch.object(probe_address.sni_library, "resolve_public_addresses", return_value=["203.0.113.9"])
-    def test_entry_probe_target_connects_to_resolved_ip(self, _resolve, connect):
-        connect.return_value.__enter__.return_value = MagicMock()
-        result = entry_points.probe_target("entry.example.com", 8443, timeout=1)
-        connect.assert_called_once_with(("203.0.113.9", 8443), timeout=1)
-        self.assertTrue(result["dns_ok"])
-        self.assertIn("公共 DNS entry.example.com -> 203.0.113.9", result["dns_summary"])
-
 
 def _setting(**overrides):
     values = dict(
@@ -64,9 +55,7 @@ def _setting(**overrides):
         monitor_enabled=True, monitor_status="healthy", monitor_last_checked_at=None,
         monitor_port=443, monitor_failures=2, monitor_failure_threshold=3, monitor_message=None,
         auto_change_ip=True, xiaov2board_node_id=7, xiaov2board_node_type="v2node",
-        monitor_last_change_at=None, monitor_cooldown_minutes=360, active_entry_id=5,
-        entry_last_failover_at=None, entry_failover_cooldown_minutes=10,
-        entry_failover_max_changes_per_day=12,
+        monitor_last_change_at=None, monitor_cooldown_minutes=360,
     )
     values.update(overrides)
     return SimpleNamespace(**values)
@@ -74,23 +63,19 @@ def _setting(**overrides):
 
 class InconclusiveMonitorTest(unittest.TestCase):
     @patch("app.services.ip_monitor._rotate_with_rollback")
-    @patch("app.services.ip_monitor._try_entry_failover")
-    @patch("app.services.ip_monitor.add_entry_log")
     @patch("app.services.ip_monitor.probe_tcp")
     @patch("app.services.ip_monitor.ls.get_instance")
     @patch("app.services.ip_monitor.get_credential_keys", return_value=("ak", "sk"))
     def test_dns_failure_keeps_failure_count_and_never_rotates(
-        self, _keys, get_instance, probe, add_log, failover, rotate
+        self, _keys, get_instance, probe, rotate
     ):
         get_instance.return_value = {"state": "running", "public_ip": "198.51.100.8",
                                      "is_static_ip": True, "static_ip_name": "sip"}
         probe.return_value = {"reachable": False, "inconclusive": True, "message": "公共 DNS 解析失败，本轮不计入探测失败"}
-        entry = SimpleNamespace(id=5, host="hk1.example.com", probe_port=None, service_port=443,
-                                management_mode="dns", status="healthy", last_probe_at=None)
         db = MagicMock()
         user = SimpleNamespace(id=1, username="admin")
         credential = SimpleNamespace(id=2, user_id=1)
-        db.query.return_value.filter.return_value.first.side_effect = [user, credential, entry]
+        db.query.return_value.filter.return_value.first.side_effect = [user, credential]
         setting = _setting()
         nodes = [{"id": 7, "type": "v2node", "protocol": "vless", "available_status": 1}]
 
@@ -98,10 +83,7 @@ class InconclusiveMonitorTest(unittest.TestCase):
 
         self.assertEqual(setting.monitor_status, "probe_unknown")
         self.assertEqual(setting.monitor_failures, 2)
-        self.assertEqual(entry.status, "healthy")
-        failover.assert_not_called()
         rotate.assert_not_called()
-        add_log.assert_called_once()
 
 
 if __name__ == "__main__":

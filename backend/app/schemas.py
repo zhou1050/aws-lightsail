@@ -111,26 +111,16 @@ class InstanceCreate(BaseModel):
     platform: str | None = None
     # 创建后开放全部防火墙端口（0-65535 / all / 任意 IPv4+IPv6）
     open_all_ports: bool = True
-    # AWS Lightsail userData；只在创建请求中使用，不写入数据库
+    # AWS Lightsail userData；持久化到 InstanceSetting，换机时原样复制给新实例
     startup_script: str | None = Field(default=None, max_length=14000)
     startup_script_mode: str = Field(default="once", pattern="^(once|every_boot)$")
-    enable_network_tuning: bool = False
-    # 可选：创建完成后同时绑定一个现有面板节点
+    # 可选：创建完成后同时绑定一个现有面板节点（节点参数本身在面板上维护）
     xiaov2board_node_id: int | None = Field(default=None, ge=1)
     xiaov2board_node_type: str | None = Field(
         default=None,
         pattern="^(shadowsocks|vmess|vless|trojan|tuic|hysteria|anytls|v2node)$",
     )
-    # 可选：从一个 tags 含 template、show=0 的 v2node 创建新节点并绑定。
-    xiaov2board_template_id: int | None = Field(default=None, ge=1)
-    xiaov2board_sni_id: int | None = Field(default=None, ge=1)
-    # 可选：覆盖模板里保存的 group_id，不传则沿用模板原值（向后兼容）。
-    group_id: list[int] | None = None
-    auto_deploy_v2node: bool = False
     takeover_bound_node: bool = False
-    # Nginx 掩护档专用；服务端还会校验它属于 dnsmgr 已管理域名。
-    target_hostname: str | None = Field(default=None, min_length=3, max_length=253)
-    confirm_dns_overwrite: bool = False
     monitor_enabled: bool = False
     monitor_port: int = Field(default=443, ge=1, le=65535)
     monitor_failure_threshold: int = Field(default=3, ge=2, le=10)
@@ -146,7 +136,6 @@ class InstanceReplaceRequest(BaseModel):
     )
     bundle_id: str | None = Field(default=None, max_length=128)
     target_region: str | None = Field(default=None, max_length=32)
-    enable_network_tuning: bool = True
 
     @field_validator("bundle_id", "target_region")
     @classmethod
@@ -163,14 +152,14 @@ class InstanceSettingsUpdate(BaseModel):
     monitor_port: int | None = Field(default=None, ge=1, le=65535)
     monitor_failure_threshold: int | None = Field(default=None, ge=2, le=10)
     monitor_cooldown_minutes: int | None = Field(default=None, ge=30, le=10080)
-    entry_failover_cooldown_minutes: int | None = Field(default=None, ge=1, le=1440)
-    entry_failover_max_changes_per_day: int | None = Field(default=None, ge=1, le=144)
     auto_change_ip: bool | None = None
     xiaov2board_node_id: int | None = Field(default=None, ge=1)
     xiaov2board_node_type: str | None = Field(
         default=None,
         pattern="^(shadowsocks|vmess|vless|trojan|tuic|hysteria|anytls|v2node)$",
     )
+    startup_script: str | None = Field(default=None, max_length=14000)
+    startup_script_mode: str | None = Field(default=None, pattern="^(once|every_boot)$")
 
 
 class ExternalNodeCreate(BaseModel):
@@ -183,7 +172,6 @@ class ExternalNodeCreate(BaseModel):
     monitor_failure_threshold: int = Field(default=3, ge=2, le=10)
     xiaov2board_node_id: int | None = Field(default=None, ge=1)
     xiaov2board_node_type: Literal["v2node"] | None = None
-    active_entry_id: int | None = Field(default=None, ge=1)
     takeover_bound_node: bool = False
     auto_change_ip: bool = False
 
@@ -206,7 +194,6 @@ class ExternalNodeUpdate(BaseModel):
     monitor_failure_threshold: int | None = Field(default=None, ge=2, le=10)
     xiaov2board_node_id: int | None = Field(default=None, ge=1)
     xiaov2board_node_type: Literal["v2node"] | None = None
-    active_entry_id: int | None = Field(default=None, ge=1)
     takeover_bound_node: bool = False
     auto_change_ip: bool | None = None
 
@@ -236,7 +223,6 @@ class ExternalNodeOut(BaseModel):
     monitor_message: str | None = None
     xiaov2board_node_id: int | None = None
     xiaov2board_node_type: str | None = None
-    active_entry_id: int | None = None
     auto_change_ip: bool = False
     traffic_applicable: bool = False
     created_at: datetime
@@ -277,9 +263,6 @@ class InstanceOut(BaseModel):
     monitor_port: int = 443
     monitor_failure_threshold: int = 3
     monitor_cooldown_minutes: int = 360
-    entry_failover_cooldown_minutes: int = 10
-    entry_failover_max_changes_per_day: int = 12
-    entry_last_failover_at: datetime | None = None
     auto_change_ip: bool = False
     monitor_status: str = "disabled"
     monitor_failures: int = 0
@@ -288,8 +271,8 @@ class InstanceOut(BaseModel):
     monitor_message: str | None = None
     xiaov2board_node_id: int | None = None
     xiaov2board_node_type: str | None = None
-    active_entry_id: int | None = None
-    active_entry: "EntryPointOut | None" = None
+    startup_script: str | None = None
+    startup_script_mode: str | None = None
 
 
 class InstanceCredentialsOut(BaseModel):
@@ -326,7 +309,6 @@ class ConsistencyIssueOut(BaseModel):
     instance_name: str | None = None
     node_type: str | None = None
     node_id: int | None = None
-    entry_id: int | None = None
     object_label: str
     expected_value: str
     actual_value: str
@@ -354,83 +336,6 @@ class ConsistencyExpectedUpdate(BaseModel):
         if not normalized:
             raise ValueError("备注不能为空")
         return normalized
-
-
-class EntryPointBase(BaseModel):
-    name: str = Field(min_length=1, max_length=128)
-    host: str = Field(min_length=1, max_length=255)
-    service_port: int = Field(ge=1, le=65535)
-    probe_port: int | None = Field(default=None, ge=1, le=65535)
-    management_mode: Literal["direct", "dns"] = "direct"
-    dnsmgr_domain_id: int | None = Field(default=None, ge=1)
-    dnsmgr_record_id: str | None = Field(default=None, min_length=1, max_length=255)
-    transport: Literal["tcp", "udp"] = "tcp"
-    note: str | None = Field(default=None, max_length=255)
-
-    @field_validator("name", "host")
-    @classmethod
-    def strip_required(cls, value: str) -> str:
-        normalized = value.strip()
-        if not normalized:
-            raise ValueError("不能为空")
-        return normalized
-
-
-class EntryPointCreate(EntryPointBase):
-    pass
-
-
-class EntryPointUpdate(BaseModel):
-    name: str | None = Field(default=None, min_length=1, max_length=128)
-    host: str | None = Field(default=None, min_length=1, max_length=255)
-    service_port: int | None = Field(default=None, ge=1, le=65535)
-    probe_port: int | None = Field(default=None, ge=1, le=65535)
-    management_mode: Literal["direct", "dns"] | None = None
-    dnsmgr_domain_id: int | None = Field(default=None, ge=1)
-    dnsmgr_record_id: str | None = Field(default=None, min_length=1, max_length=255)
-    transport: Literal["tcp", "udp"] | None = None
-    note: str | None = Field(default=None, max_length=255)
-
-
-class EntryPointOut(EntryPointBase):
-    model_config = ConfigDict(from_attributes=True)
-
-    id: int
-    status: str
-    last_probe_at: datetime | None = None
-    created_at: datetime
-
-
-class EntryProbeLogOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
-    id: int
-    entry_id: int | None = None
-    entry_name: str | None = None
-    event: str
-    level: str
-    summary: str
-    created_at: datetime
-
-
-class EntryPoolConfigUpdate(BaseModel):
-    log_retention_hours: int = Field(default=72, ge=1, le=8760)
-
-
-class EntryPoolConfigOut(BaseModel):
-    log_retention_hours: int = 72
-    updated_at: datetime | None = None
-
-
-class InstanceEntryUpdate(BaseModel):
-    entry_id: int | None = Field(default=None, ge=1)
-    manual_host: str | None = Field(default=None, min_length=1, max_length=255)
-    manual_port: int | None = Field(default=None, ge=1, le=65535)
-
-    @field_validator("manual_host")
-    @classmethod
-    def strip_manual_host(cls, value: str | None) -> str | None:
-        return value.strip() if value is not None else None
 
 
 class CreateInstanceResponse(BaseModel):
@@ -606,148 +511,6 @@ class DnsmgrConfigOut(BaseModel):
     updated_at: datetime | None = None
 
 
-V2NodeProtocol = Literal[
-    "shadowsocks", "vmess", "vless", "trojan", "tuic", "hysteria2", "anytls"
-]
-V2NodeNetwork = Literal["tcp", "ws", "grpc", "http", "httpupgrade", "xhttp"]
-V2NodePort = int | str
-
-
-def _normalize_v2node_port(value: Any) -> int | str | None:
-    if value is None:
-        return None
-    if isinstance(value, bool):
-        raise ValueError("port 必须是 1-65535 的单端口或起-止范围")
-    if isinstance(value, int):
-        if 1 <= value <= 65535:
-            return value
-        raise ValueError("port 必须是 1-65535 的单端口或起-止范围")
-    if not isinstance(value, str):
-        raise ValueError("port 必须是 1-65535 的单端口或起-止范围")
-    text = value.strip()
-    parts = text.split("-")
-    if len(parts) not in {1, 2} or not all(part.isdigit() for part in parts):
-        raise ValueError("port 必须是 1-65535 的单端口或起-止范围")
-    ports = [int(part) for part in parts]
-    if any(port < 1 or port > 65535 for port in ports) or (
-        len(ports) == 2 and ports[0] > ports[1]
-    ):
-        raise ValueError("port 必须是 1-65535 的单端口或起-止范围")
-    return ports[0] if len(ports) == 1 else f"{ports[0]}-{ports[1]}"
-
-
-class V2NodeFields(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    group_id: list[int] | None = None
-    name: str | None = Field(default=None, min_length=1, max_length=255)
-    host: str | None = Field(default=None, min_length=1, max_length=255)
-    port: V2NodePort | None = None
-    server_port: int | None = Field(default=None, ge=1, le=65535)
-    protocol: V2NodeProtocol | None = None
-    tls: Literal[0, 1, 2] | None = None
-    network: V2NodeNetwork | None = None
-    disable_sni: Literal[0, 1] | None = None
-    zero_rtt_handshake: Literal[0, 1] | None = None
-    rate: float | None = None
-    route_id: int | None = None
-    parent_id: int | None = None
-    listen_ip: str | None = Field(default=None, max_length=255)
-    tls_settings: dict[str, Any] | None = None
-    flow: str | None = None
-    network_settings: dict[str, Any] | None = None
-    trusted_x_forwarded_for: list[str] | None = None
-    encryption: str | None = None
-    encryption_settings: dict[str, Any] | None = None
-    udp_relay_mode: str | None = None
-    congestion_control: str | None = None
-    cipher: str | None = None
-    up_mbps: int | None = Field(default=None, ge=0)
-    down_mbps: int | None = Field(default=None, ge=0)
-    obfs: str | None = None
-    obfs_password: str | None = None
-    padding_scheme: Any | None = None
-    tags: list[str] | None = None
-    show: Literal[0, 1] | None = None
-    sort: int | None = None
-
-    @field_validator("group_id")
-    @classmethod
-    def validate_group_ids(cls, value: list[int] | None) -> list[int] | None:
-        if value is not None and (not value or any(item < 1 for item in value)):
-            raise ValueError("group_id 必须是非空的正整数数组")
-        return value
-
-    @field_validator("port", mode="before")
-    @classmethod
-    def validate_client_port(cls, value: Any) -> int | str | None:
-        return _normalize_v2node_port(value)
-
-    @model_validator(mode="after")
-    def validate_port_range_protocol(self) -> "V2NodeFields":
-        if (
-            isinstance(self.port, str)
-            and "-" in self.port
-            and self.protocol is not None
-            and self.protocol not in {"hysteria2", "tuic"}
-        ):
-            raise ValueError("客户端端口范围只允许用于 hysteria2 或 tuic")
-        return self
-
-
-class V2NodeCreate(V2NodeFields):
-    group_id: list[int]
-    name: str = Field(min_length=1, max_length=255)
-    host: str = Field(min_length=1, max_length=255)
-    port: V2NodePort
-    server_port: int = Field(ge=1, le=65535)
-    protocol: V2NodeProtocol
-    tls: Literal[0, 1, 2]
-    network: V2NodeNetwork | None = None
-    disable_sni: Literal[0, 1]
-    zero_rtt_handshake: Literal[0, 1]
-    rate: float
-
-
-class V2NodeUpdate(V2NodeFields):
-    pass
-
-
-def v2node_create_submit_contract() -> dict[str, list[str]]:
-    """Expose the accepted and 0/1 fields from the actual request schema."""
-    schema = V2NodeCreate.model_json_schema()
-
-    def enum_values(fragment: Any) -> set[Any]:
-        if not isinstance(fragment, dict):
-            return set()
-        values = set(fragment.get("enum") or [])
-        for key in ("anyOf", "oneOf", "allOf"):
-            for item in fragment.get(key) or []:
-                values.update(enum_values(item))
-        return values
-
-    properties = schema.get("properties") or {}
-    return {
-        "fields": list(V2NodeCreate.model_fields),
-        "binary_fields": [
-            name
-            for name, definition in properties.items()
-            if enum_values(definition) == {0, 1}
-        ],
-    }
-
-
-class V2NodeBatchDelete(BaseModel):
-    ids: list[int] = Field(min_length=1, max_length=100)
-
-    @field_validator("ids")
-    @classmethod
-    def validate_ids(cls, value: list[int]) -> list[int]:
-        if any(item < 1 for item in value):
-            raise ValueError("节点 ID 必须是正整数")
-        return list(dict.fromkeys(value))
-
-
 class SniEntryCreate(BaseModel):
     domain: str = Field(min_length=1, max_length=253)
     note: str | None = Field(default=None, max_length=255)
@@ -784,12 +547,6 @@ class SniCnReachabilityUpdate(BaseModel):
     cn_reachable: bool | None = None
 
 
-class SniBindingUpdate(BaseModel):
-    node_id: int = Field(ge=1)
-    node_type: Literal["v2node"] = "v2node"
-    takeover: bool = False
-
-
 class SniEntryOut(BaseModel):
     id: int
     user_id: int
@@ -808,8 +565,6 @@ class SniEntryOut(BaseModel):
     check_error: str | None = None
     cn_reachable: bool | None = None
     cn_marked_at: datetime | None = None
-    bound_node_id: int | None = None
-    bound_node_type: str | None = None
     automatic_ok: bool | None = None
     qualified: bool = False
     qualification_status: Literal["unverified", "cn_unverified", "qualified", "unqualified"]
