@@ -237,10 +237,17 @@ Hysteria2/TUIC 的 `network` 只是保存接口兼容占位，面板 UI 不展�
   返回 `firewall_ok=False`，创建流程跳过节点绑定、换机流程不切换也不停老机。
 - **换机必须确认新机监控端口可连之后才停老机。** 顺序固定：创建新机 → 切节点地址（或 DNS）→
   等新机端口可连（默认最长 10 分钟）→ 才停老机。任一步失败都走回滚，老机保持运行；老机只停不删。
-- **开机脚本加密保存**（`services/startup_script.py`，Fernet），日志、`OperationLog`、异常信息里不得出现明文。
-  AWS 只在创建时读取 userData，编辑后不会推到运行中的机器；用 `startup_script_applied_hash` 与当前内容比对，
-  界面提示「已修改，尚未应用」。长度限制以真实的 `build_instance_user_data` 预演为准（按字节、含 base64 膨胀），
-  不要改回「字符数上限」。
+- **开机脚本是「全局默认模板 + 变量 + 单实例覆盖」，而且不能写死。**（`services/startup_script.py`）
+  模板和自定义变量存在 `StartupScriptDefault`（Fernet 加密），实例自己的脚本/变量存在 `InstanceSetting`；
+  `boot_template.sh` 只是「推荐起点」，不是运行时依赖。用户会升级 r7 等脚本，所以**脚本地址和哈希必须是变量**
+  （`R7_URL`、`R7_SHA256`），不要写进模板或代码；档位/域名由模板在开机时向面板查询节点配置后判断，
+  **不要把这套判断搬进 Python**。`{{NAME}}` 在创建/换机时渲染，值一律 `shlex.quote`；未定义变量报错并点名，
+  `{{NAME|默认值}}` 可选；内置变量只有 PANEL_URL / SERVER_TOKEN / NODE_ID / INSTANCE_NAME / REGION，自定义变量名不得重名。
+  实例没有脚本时跟随默认模板，**有效脚本为空时换机默认拒绝**（`allow_empty_startup_script` 才放行）。
+  日志、`OperationLog`、异常信息里不得出现渲染后的明文（含 Server Token）。
+- AWS 只在创建时读取 userData，编辑后不会推到运行中的机器；`startup_script_applied_hash` 是「模板+运行方式+自定义变量」
+  的哈希，与当前有效内容比对后界面提示「尚未应用」。长度限制用真实 `build_instance_user_data` 以最坏情况的内置变量值预演
+  （按字节、含 base64 膨胀），不要改回「字符数上限」。
 - **域名节点的 dnsmgr 盲区。** dnsmgr 对部分托管商（已见 Spaceship）读记录为空而公网 DNS 有解析。
   `plan_ip_change` 在 dnsmgr 无记录但公网已有 A 记录时直接拒绝，避免「记录不存在就新建」造成重复；
   写入后用 dnsmgr 自己的记录读回，**不要用公网 DNS 读回**（解析器缓存会让正确的修改被误回滚）。
@@ -308,7 +315,7 @@ Hysteria2/TUIC 的 `network` 只是保存接口兼容占位，面板 UI 不展�
 | 面板 API 适配器（登录、读取节点、`sync_node_ip`、启停/删除） | `backend/app/services/xiaov2board.py` |
 | 换 IP 的落点（面板 host 或 dnsmgr A 记录）：预检 / 应用 / 回滚 | `backend/app/services/node_endpoint.py` |
 | AWS Lightsail 封装 + 开机脚本 userData 生成 + 防火墙放行与校验 | `backend/app/services/lightsail.py` |
-| 开机脚本加密存取、长度预演校验、漂移哈希 | `backend/app/services/startup_script.py` |
+| 开机脚本模板/变量：加密存取、渲染、长度预演、漂移哈希；推荐模板 `boot_template.sh` | `backend/app/services/startup_script.py`、`routers/startup_script.py` |
 | dnsmgr 签名 API 客户端（仅作执行器） | `backend/app/services/dnsmgr.py` |
 | 实例路由：创建 / 删除 / 换 IP / 迁移 / 换机 / 设置 | `backend/app/routers/instances.py` |
 | 面板与 dnsmgr 配置、节点列表 | `backend/app/routers/integrations.py` |
