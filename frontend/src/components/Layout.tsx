@@ -7,13 +7,10 @@ import {
   TeamOutlined,
   LineChartOutlined,
   ApiOutlined,
-  GlobalOutlined,
   FileSearchOutlined,
-  DeploymentUnitOutlined,
   SafetyCertificateOutlined,
   LinkOutlined,
   AuditOutlined,
-  HistoryOutlined,
   MenuOutlined,
 } from '@ant-design/icons'
 import { Button, Drawer, Grid, Layout, Menu, Typography, theme } from 'antd'
@@ -55,17 +52,14 @@ export default function AppLayout() {
       link('/traffic', <LineChartOutlined />, '流量监控'),
     ]),
     ...group('节点与伪装', admin ? [
-      link('/nodes', <DeploymentUnitOutlined />, '节点管理'),
       link('/external', <LinkOutlined />, '外部节点'),
       link('/sni', <SafetyCertificateOutlined />, 'SNI 库'),
     ] : []),
-    ...group('入口与自愈', [
-      link('/entries', <GlobalOutlined />, '入口池'),
+    ...group('自愈', [
       link('/consistency', <AuditOutlined />, '配置一致性'),
     ]),
     ...group('日志', [
       link('/logs', <FileSearchOutlined />, '操作日志'),
-      link('/entry-logs', <HistoryOutlined />, '探活日志'),
     ]),
     ...group('设置', [
       link('/credentials', <KeyOutlined />, 'AWS 凭证'),

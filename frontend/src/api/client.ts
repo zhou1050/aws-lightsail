@@ -117,9 +117,6 @@ export interface Instance {
   monitor_port?: number
   monitor_failure_threshold?: number
   monitor_cooldown_minutes?: number
-  entry_failover_cooldown_minutes?: number
-  entry_failover_max_changes_per_day?: number
-  entry_last_failover_at?: string | null
   auto_change_ip?: boolean
   monitor_status?: string
   monitor_failures?: number
@@ -128,34 +125,8 @@ export interface Instance {
   monitor_message?: string | null
   xiaov2board_node_id?: number | null
   xiaov2board_node_type?: string | null
-  active_entry_id?: number | null
-  active_entry?: EntryPoint | null
-}
-
-export interface EntryPoint {
-  id: number
-  name: string
-  host: string
-  service_port: number
-  probe_port?: number | null
-  management_mode: 'direct' | 'dns'
-  dnsmgr_domain_id?: number | null
-  dnsmgr_record_id?: string | null
-  transport: 'tcp' | 'udp'
-  note?: string | null
-  status: 'unknown' | 'healthy' | 'unhealthy' | string
-  last_probe_at?: string | null
-  created_at: string
-}
-
-export interface EntryProbeLog {
-  id: number
-  entry_id?: number | null
-  entry_name?: string | null
-  event: string
-  level: string
-  summary: string
-  created_at: string
+  startup_script?: string | null
+  startup_script_mode?: string | null
 }
 
 export interface OperationLog {
@@ -184,7 +155,6 @@ export interface ConsistencyIssue {
   instance_name?: string | null
   node_type?: string | null
   node_id?: number | null
-  entry_id?: number | null
   object_label: string
   expected_value: string
   actual_value: string
@@ -213,68 +183,7 @@ export type V2NodeProtocol =
 
 export type V2NodeNetwork = 'tcp' | 'ws' | 'grpc' | 'http' | 'httpupgrade' | 'xhttp'
 
-export type NodeFormMode = 'node' | 'template'
-export type NodeFormSection = 'basic' | 'security' | 'transport' | 'protocol' | 'advanced'
-export type NodeFieldState = 'required' | 'optional' | 'fixed'
-
-export interface NodeFormFieldDefinition {
-  section: NodeFormSection
-  state: NodeFieldState
-  template_state?: NodeFieldState
-  default?: unknown
-  value?: unknown
-  options?: Array<string | number>
-  requires?: string
-  when?: Record<string, unknown>
-  json_field?: 'tls_settings' | 'network_settings'
-  json_path?: string[]
-  must_include?: string
-}
-
-export interface NodeProtocolCapability {
-  tls_modes: number[]
-  networks: V2NodeNetwork[]
-  required: string[]
-  special: string[]
-  protocol_fields: Record<string, NodeFormFieldDefinition>
-  fixed_listen_ip?: string | null
-  json_fields: Array<'tls_settings' | 'network_settings' | 'encryption_settings' | 'padding_scheme'>
-  reality_sni_library: boolean
-  allows_port_range: boolean
-  submit_defaults: Record<string, unknown>
-}
-
-export interface NodeFormCapabilityCatalog {
-  version: number
-  default_protocol: V2NodeProtocol
-  sections: Array<{ key: NodeFormSection; label: string }>
-  common_fields: Record<string, NodeFormFieldDefinition>
-  security_rules: Record<string, {
-    fields: Record<string, NodeFormFieldDefinition>
-    variants?: Record<string, Record<string, NodeFormFieldDefinition>>
-  }>
-  transport_rules: Record<string, Record<string, NodeFormFieldDefinition>>
-  compatibility_defaults: Record<string, unknown>
-  submit_contract: { fields: string[]; binary_fields: string[] }
-  nested_validation_sections: Record<string, NodeFormSection>
-  protocols: Record<V2NodeProtocol, NodeProtocolCapability>
-}
-
-export interface V2NodeConfigIssue {
-  code: string
-  field: string
-  severity: 'error' | 'warning'
-  message: string
-  fix: string
-}
-
-export interface V2NodeConfigHealth {
-  ok: boolean
-  has_errors: boolean
-  status: 'healthy' | 'warning' | 'error'
-  issues: V2NodeConfigIssue[]
-}
-
+/** 只读：节点参数本身在 Xiaov2board 面板上维护，这里只用于展示和绑定。 */
 export interface V2Node {
   id: number
   type: 'v2node'
@@ -312,20 +221,7 @@ export interface V2Node {
   available_status?: number | null
   last_check_at?: number | string | null
   enabled?: boolean
-  config_health?: V2NodeConfigHealth | null
-  is_template?: boolean
-  template_requirements?: {
-    cert_mode?: string | null
-    needs_domain: boolean
-    needs_reality_sni: boolean
-    has_fixed_reality_sni: boolean
-  } | null
-}
-
-export interface V2NodeBatchDeleteResult {
-  message: string
-  succeeded: number[]
-  failed: { id: number; error: string }[]
+  bound_instance?: { region: string; name: string } | null
 }
 
 export interface DnsmgrDomain {
@@ -360,8 +256,6 @@ export interface SniEntry {
   check_error?: string | null
   cn_reachable: boolean | null
   cn_marked_at?: string | null
-  bound_node_id?: number | null
-  bound_node_type?: string | null
   automatic_ok: boolean | null
   qualified: boolean
   qualification_status: 'unverified' | 'cn_unverified' | 'qualified' | 'unqualified'
@@ -389,7 +283,6 @@ export interface ExternalNode {
   monitor_message?: string | null
   xiaov2board_node_id?: number | null
   xiaov2board_node_type?: string | null
-  active_entry_id?: number | null
   auto_change_ip: false
   traffic_applicable: false
   created_at: string

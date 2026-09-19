@@ -13,10 +13,7 @@ const CredentialsPage = lazy(() => import('./pages/Credentials'))
 const TrafficPage = lazy(() => import('./pages/Traffic'))
 const UsersPage = lazy(() => import('./pages/Users'))
 const IntegrationsPage = lazy(() => import('./pages/Integrations'))
-const EntriesPage = lazy(() => import('./pages/Entries'))
-const EntryLogsPage = lazy(() => import('./pages/EntryLogs'))
 const LogsPage = lazy(() => import('./pages/Logs'))
-const NodesPage = lazy(() => import('./pages/Nodes'))
 const SniPage = lazy(() => import('./pages/Sni'))
 const ExternalNodesPage = lazy(() => import('./pages/ExternalNodes'))
 const ConsistencyPage = lazy(() => import('./pages/Consistency'))
@@ -61,8 +58,6 @@ export default function App() {
           <Route path="create" element={<CreateInstancePage />} />
           <Route path="traffic" element={<TrafficPage />} />
           <Route path="credentials" element={<CredentialsPage />} />
-          <Route path="entries" element={<EntriesPage />} />
-          <Route path="entry-logs" element={<EntryLogsPage />} />
           <Route path="logs" element={<LogsPage />} />
           <Route path="consistency" element={<ConsistencyPage />} />
           <Route
@@ -78,14 +73,6 @@ export default function App() {
             element={
               <PrivateRoute adminOnly>
                 <SniPage />
-              </PrivateRoute>
-            }
-          />
-          <Route
-            path="nodes"
-            element={
-              <PrivateRoute adminOnly>
-                <NodesPage />
               </PrivateRoute>
             }
           />

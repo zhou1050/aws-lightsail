@@ -3,86 +3,49 @@ import {
   Button,
   Card,
   Col,
-  Empty,
   List,
   Row,
   Space,
   Statistic,
   Tag,
-  Timeline,
   Typography,
 } from 'antd'
 import PageHeader, { PageContainer } from '../components/PageHeader'
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import api, {
-  EntryPoint,
-  EntryProbeLog,
   Instance,
   ConsistencyIssueList,
-  SniEntry,
   TrafficSummary,
-  V2Node,
   getErrorMessage,
 } from '../api/client'
 import { useAuth } from '../auth/AuthContext'
 import { formatRegion } from '../utils/regions'
 import { buildAttentionItems, type AttentionItem } from '../utils/attention'
-import { entryStatusMeta } from '../utils/status'
 import StatusDot from '../components/StatusDot'
-
-function relativeTime(value: string): string {
-  const timestamp = new Date(value).getTime()
-  if (!Number.isFinite(timestamp)) return value
-  const seconds = Math.max(0, Math.floor((Date.now() - timestamp) / 1000))
-  if (seconds < 60) return '刚刚'
-  const minutes = Math.floor(seconds / 60)
-  if (minutes < 60) return `${minutes} 分钟前`
-  const hours = Math.floor(minutes / 60)
-  if (hours < 24) return `${hours} 小时前`
-  const days = Math.floor(hours / 24)
-  return days < 30 ? `${days} 天前` : new Date(timestamp).toLocaleString()
-}
 
 export default function DashboardPage() {
   const { user } = useAuth()
   const [instances, setInstances] = useState<Instance[]>([])
   const [traffic, setTraffic] = useState<TrafficSummary | null>(null)
-  const [entries, setEntries] = useState<EntryPoint[]>([])
-  const [events, setEvents] = useState<EntryProbeLog[]>([])
   const [consistency, setConsistency] = useState<ConsistencyIssueList | null>(null)
-  const [nodes, setNodes] = useState<V2Node[]>([])
-  const [sniEntries, setSniEntries] = useState<SniEntry[]>([])
   const [attentionOpen, setAttentionOpen] = useState(false)
   const [loadingInstances, setLoadingInstances] = useState(true)
   const [loadingTraffic, setLoadingTraffic] = useState(true)
-  const [loadingEntries, setLoadingEntries] = useState(true)
-  const [loadingEvents, setLoadingEvents] = useState(true)
   const [loadingConsistency, setLoadingConsistency] = useState(true)
-  const [loadingAttentionExtras, setLoadingAttentionExtras] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
   const load = async (refresh = false) => {
     setLoadingInstances(true)
     setLoadingTraffic(true)
-    setLoadingEntries(true)
-    setLoadingEvents(true)
     setLoadingConsistency(true)
-    setLoadingAttentionExtras(true)
     setError(null)
     if (!user?.has_credentials) {
       setInstances([])
       setTraffic(null)
-      setEntries([])
-      setEvents([])
-      setNodes([])
-      setSniEntries([])
       setLoadingInstances(false)
       setLoadingTraffic(false)
-      setLoadingEntries(false)
-      setLoadingEvents(false)
       setLoadingConsistency(false)
-      setLoadingAttentionExtras(false)
       return
     }
 
@@ -100,30 +63,10 @@ export default function DashboardPage() {
         .catch(reportError)
         .finally(() => setLoadingTraffic(false)),
       api
-        .get<EntryPoint[]>('/entries')
-        .then((res) => setEntries(res.data))
-        .catch(reportError)
-        .finally(() => setLoadingEntries(false)),
-      api
-        .get<EntryProbeLog[]>('/entries/logs', { params: { limit: 10 } })
-        .then((res) => setEvents(res.data))
-        .catch(reportError)
-        .finally(() => setLoadingEvents(false)),
-      api
         .get<ConsistencyIssueList>('/consistency')
         .then((res) => setConsistency(res.data))
         .catch(reportError)
         .finally(() => setLoadingConsistency(false)),
-      Promise.all([
-        api.get<{ nodes: V2Node[] }>('/integrations/xiaov2board/nodes'),
-        api.get<SniEntry[]>('/sni'),
-      ])
-        .then(([nodeRes, sniRes]) => {
-          setNodes((nodeRes.data.nodes || []).filter((node) => node.type === 'v2node'))
-          setSniEntries(sniRes.data)
-        })
-        .catch(reportError)
-        .finally(() => setLoadingAttentionExtras(false)),
     ]
     await Promise.allSettled(requests)
   }
@@ -137,11 +80,9 @@ export default function DashboardPage() {
     () => buildAttentionItems({
       instances,
       trafficRows: traffic?.instances,
-      nodes,
-      sniEntries,
       unresolvedConsistency: consistency?.unresolved_count,
     }),
-    [instances, traffic, nodes, sniEntries, consistency],
+    [instances, traffic, consistency],
   )
   const criticalCount = attentionItems.filter((item) => item.severity === 'error').length
   const attentionColor = criticalCount
@@ -149,9 +90,6 @@ export default function DashboardPage() {
     : attentionItems.length
       ? '#d46b08'
       : '#3f8600'
-  const healthyEntries = entries.filter((item) => item.status === 'healthy').length
-  const unhealthyEntries = entries.filter((item) => item.status === 'unhealthy').length
-  const unknownEntries = entries.length - healthyEntries - unhealthyEntries
 
   if (!user?.has_credentials) {
     return (
@@ -173,10 +111,10 @@ export default function DashboardPage() {
     <PageContainer>
       <PageHeader
         title="总览"
-        subtitle="实例、节点自愈、入口池、配置一致性与流量的整体状态。"
+        subtitle="实例、节点自愈、配置一致性与流量的整体状态。"
         extra={<Button
           onClick={() => void load(true)}
-          loading={loadingInstances || loadingTraffic || loadingEntries || loadingEvents || loadingConsistency || loadingAttentionExtras}
+          loading={loadingInstances || loadingTraffic || loadingConsistency}
         >
           刷新
         </Button>}
@@ -212,10 +150,10 @@ export default function DashboardPage() {
             </Card>
           </Link>
         </Col>
-        <Col xs={24} lg={16}>
+        <Col xs={24} lg={24}>
           <Card
             title="需要关注"
-            loading={loadingInstances || loadingTraffic || loadingConsistency || loadingAttentionExtras}
+            loading={loadingInstances || loadingTraffic || loadingConsistency}
             style={{ height: '100%' }}
             extra={
               attentionItems.length > 0 ? (
@@ -258,62 +196,7 @@ export default function DashboardPage() {
             )}
           </Card>
         </Col>
-        <Col xs={24} lg={8}>
-          <Link to="/entries" style={{ color: 'inherit' }}>
-            <Card hoverable loading={loadingEntries} style={{ height: '100%' }} title="入口池">
-              <Statistic
-                title="入口总数"
-                value={entries.length}
-                valueStyle={{ color: unhealthyEntries ? '#cf1322' : '#3f8600' }}
-              />
-              <Space wrap style={{ marginTop: 12 }}>
-                <StatusDot
-                  color={entryStatusMeta.healthy.color}
-                  label={`${entryStatusMeta.healthy.label} ${healthyEntries}`}
-                />
-                <StatusDot
-                  color={entryStatusMeta.unhealthy.color}
-                  label={`${entryStatusMeta.unhealthy.label} ${unhealthyEntries}`}
-                />
-                <StatusDot
-                  color={entryStatusMeta.unknown.color}
-                  label={`${entryStatusMeta.unknown.label} ${unknownEntries}`}
-                />
-              </Space>
-            </Card>
-          </Link>
-        </Col>
       </Row>
-
-      <Card
-        title="最近事件"
-        loading={loadingEvents}
-        extra={<Link to="/entry-logs">查看全部</Link>}
-      >
-        {events.length === 0 ? (
-          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无入口池事件" />
-        ) : (
-          <Timeline
-            items={events.map((event) => ({
-              color: event.level === 'error' ? 'red' : event.level === 'warn' ? 'orange' : 'gray',
-              children: (
-                <Space direction="vertical" size={2}>
-                  <Space wrap>
-                    <Tag>{event.entry_name || '已删除入口'}</Tag>
-                    <Typography.Text>{event.summary}</Typography.Text>
-                  </Space>
-                  <Typography.Text
-                    type="secondary"
-                    title={new Date(event.created_at).toLocaleString()}
-                  >
-                    {relativeTime(event.created_at)}
-                  </Typography.Text>
-                </Space>
-              ),
-            }))}
-          />
-        )}
-      </Card>
 
       <Card title={`地区总流量（${traffic?.year_month || '-'}）`} loading={loadingTraffic}>
         <Typography.Paragraph type="secondary" style={{ marginTop: 0 }}>

@@ -18,7 +18,6 @@ import {
 import PageHeader, { PageContainer } from '../components/PageHeader'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import api, {
-  type EntryPoint,
   type ExternalNode,
   getErrorMessage,
   type V2Node,
@@ -26,9 +25,7 @@ import api, {
 import StatusDot from '../components/StatusDot'
 import { monitorStatusMeta } from '../utils/status'
 
-type PanelNode = V2Node & {
-  bound_instance?: { region: string; name: string } | null
-}
+type PanelNode = V2Node
 
 type ExternalForm = {
   name: string
@@ -39,7 +36,6 @@ type ExternalForm = {
   monitor_port: number
   monitor_failure_threshold: number
   xiaov2board_node_id?: number
-  active_entry_id?: number
   takeover_bound_node?: boolean
 }
 
@@ -50,7 +46,6 @@ function formatTime(value?: string | null) {
 export default function ExternalNodesPage() {
   const [rows, setRows] = useState<ExternalNode[]>([])
   const [nodes, setNodes] = useState<PanelNode[]>([])
-  const [entries, setEntries] = useState<EntryPoint[]>([])
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
   const [modalOpen, setModalOpen] = useState(false)
@@ -61,14 +56,12 @@ export default function ExternalNodesPage() {
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const [externalRes, nodeRes, entryRes] = await Promise.all([
+      const [externalRes, nodeRes] = await Promise.all([
         api.get<ExternalNode[]>('/external-nodes'),
         api.get<{ nodes: PanelNode[] }>('/integrations/xiaov2board/nodes'),
-        api.get<EntryPoint[]>('/entries'),
       ])
       setRows(externalRes.data)
       setNodes((nodeRes.data.nodes || []).filter((node) => node.type === 'v2node'))
-      setEntries(entryRes.data)
     } catch (err) {
       message.error(getErrorMessage(err, '读取外部节点失败'))
     } finally {
@@ -107,7 +100,6 @@ export default function ExternalNodesPage() {
       monitor_port: row.monitor_port,
       monitor_failure_threshold: row.monitor_failure_threshold,
       xiaov2board_node_id: row.xiaov2board_node_id || undefined,
-      active_entry_id: row.active_entry_id || undefined,
       takeover_bound_node: false,
     })
     setModalOpen(true)
@@ -119,7 +111,6 @@ export default function ExternalNodesPage() {
       ...values,
       xiaov2board_node_type: values.xiaov2board_node_id ? 'v2node' : null,
       xiaov2board_node_id: values.xiaov2board_node_id || null,
-      active_entry_id: values.active_entry_id || null,
       auto_change_ip: false,
     }
     try {
@@ -215,13 +206,13 @@ export default function ExternalNodesPage() {
     <PageContainer>
       <PageHeader
         title="外部节点"
-        subtitle="非 AWS 或不由本平台开通的节点，纳入探测、告警与入口池切换。"
+        subtitle="非 AWS 或不由本平台开通的节点，独立于 AWS 生命周期之外，只做探测和告警。"
         extra={<Button type="primary" onClick={openCreate}>添加外部节点</Button>}
       />
       <Alert
         type="info"
         showIcon
-        message="外部节点只做监控、告警和入口池切换，不支持换 IP、换机、开关机或 AWS 流量统计。"
+        message="外部节点只做监控和告警，不支持换 IP、换机、开关机或 AWS 流量统计。"
       />
       <Card title="只监控节点">
         <Table rowKey="id" dataSource={rows} columns={columns} loading={loading} scroll={{ x: 1250 }} />
@@ -272,16 +263,6 @@ export default function ExternalNodesPage() {
           </Form.Item>
           <Form.Item name="takeover_bound_node" valuePropName="checked">
             <Checkbox>允许从原实例或外部节点接管已占用的面板节点</Checkbox>
-          </Form.Item>
-          <Form.Item name="active_entry_id" label="当前入口池入口">
-            <Select
-              allowClear
-              placeholder="可选；设置后探测失败可秒切到其它健康入口"
-              options={entries.map((entry) => ({
-                value: entry.id,
-                label: `${entry.name}（${entry.host}:${entry.service_port}）`,
-              }))}
-            />
           </Form.Item>
           <Space align="start" size="large">
             <Form.Item name="monitor_enabled" label="定时探测" valuePropName="checked">

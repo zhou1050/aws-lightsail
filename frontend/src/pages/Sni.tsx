@@ -2,7 +2,6 @@ import {
   Alert,
   Button,
   Card,
-  Checkbox,
   Form,
   Input,
   Modal,
@@ -15,8 +14,8 @@ import {
   message,
 } from 'antd'
 import PageHeader, { FilterBar, PageContainer } from '../components/PageHeader'
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import api, { getErrorMessage, type SniBatchResult, type SniEntry, type V2Node } from '../api/client'
+import { useCallback, useEffect, useState } from 'react'
+import api, { getErrorMessage, type SniBatchResult, type SniEntry } from '../api/client'
 import StatusDot from '../components/StatusDot'
 import { sniGuidance } from '../utils/sniGuidance'
 

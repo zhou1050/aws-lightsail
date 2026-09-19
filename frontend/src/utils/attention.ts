@@ -22,7 +22,7 @@ export interface AttentionItem {
 const MONITOR_ERROR_STATUSES = new Set(['blocked', 'service_down', 'panel_down', 'error'])
 /** 这些说明有疑点但还没坐实，提醒即可。panel_only 是 UDP 协议的正常状态，不算问题。 */
 const MONITOR_WARNING_STATUSES = new Set([
-  'suspect', 'signal_mismatch', 'panel_unknown', 'needs_confirmation', 'entry_cooldown',
+  'suspect', 'signal_mismatch', 'panel_unknown', 'needs_confirmation',
 ])
 
 /** 流量到这个比例就提醒，留出换机或调限额的时间，而不是等自动关机。 */
@@ -45,20 +45,6 @@ interface TrafficRowLike {
   over_limit: boolean
 }
 
-interface NodeLike {
-  id: number
-  name: string
-  is_template?: boolean
-  config_health?: { has_errors: boolean; issues: { severity: string; message: string }[] } | null
-}
-
-interface SniLike {
-  id: number
-  domain: string
-  bound_node_id?: number | null
-  qualification_status: string
-}
-
 export function instanceHref(instance: Pick<InstanceLike, 'region' | 'name' | 'credential_id'>): string {
   const credential = instance.credential_id ?? ''
   return `/instances/${encodeURIComponent(instance.region)}/${encodeURIComponent(instance.name)}?credential_id=${credential}`
@@ -67,8 +53,6 @@ export function instanceHref(instance: Pick<InstanceLike, 'region' | 'name' | 'c
 export function buildAttentionItems(input: {
   instances?: InstanceLike[]
   trafficRows?: TrafficRowLike[]
-  nodes?: NodeLike[]
-  sniEntries?: SniLike[]
   unresolvedConsistency?: number
 }): AttentionItem[] {
   const items: AttentionItem[] = []
@@ -99,20 +83,6 @@ export function buildAttentionItems(input: {
     })
   }
 
-  for (const node of input.nodes || []) {
-    const health = node.config_health
-    if (!health?.has_errors) continue
-    const errors = health.issues.filter((issue) => issue.severity === 'error')
-    items.push({
-      key: `node-health:${node.id}`,
-      severity: 'error',
-      title: `${node.is_template ? '模板' : '节点'} ${node.name}（#${node.id}）配置有 ${errors.length} 项错误`,
-      // 坏模板会批量开出坏节点，所以模板的错误同样按 error 处理。
-      detail: errors[0]?.message || '打开节点管理查看配置体检',
-      to: '/nodes',
-    })
-  }
-
   const unresolved = input.unresolvedConsistency || 0
   if (unresolved > 0) {
     items.push({
@@ -121,17 +91,6 @@ export function buildAttentionItems(input: {
       title: `配置一致性有 ${unresolved} 项未处理`,
       detail: '面板地址、实例 IP、DNS 记录或绑定关系对不上；确认无误可标记为符合预期',
       to: '/consistency',
-    })
-  }
-
-  for (const entry of input.sniEntries || []) {
-    if (!entry.bound_node_id || entry.qualification_status === 'qualified') continue
-    items.push({
-      key: `sni:${entry.id}`,
-      severity: 'warning',
-      title: `SNI ${entry.domain} 已绑定节点但当前不合格`,
-      detail: '复检未通过或大陆可达性未验证，伪装目标可能已经失效',
-      to: '/sni',
     })
   }
 

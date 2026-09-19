@@ -31,11 +31,9 @@ import {
   YAxis,
 } from 'recharts'
 import api, {
-  EntryPoint,
   Instance,
   OperationLog,
   OperationLogList,
-  V2NodeConfigHealth,
   getErrorMessage,
 } from '../api/client'
 import dayjs from 'dayjs'
@@ -57,7 +55,6 @@ interface Xiaov2boardNode {
   download_bytes?: number
   traffic_bytes?: number
   enabled?: boolean
-  config_health?: V2NodeConfigHealth
 }
 
 export default function InstanceDetailPage() {
@@ -71,12 +68,10 @@ export default function InstanceDetailPage() {
   const [points, setPoints] = useState<{ time: string; in_mb: number; out_mb: number }[]>([])
   const [monitorForm] = Form.useForm()
   const [savingMonitor, setSavingMonitor] = useState(false)
+  const [scriptForm] = Form.useForm()
+  const [savingScript, setSavingScript] = useState(false)
   const [probing, setProbing] = useState(false)
   const [panelNodes, setPanelNodes] = useState<Xiaov2boardNode[]>([])
-  const [entries, setEntries] = useState<EntryPoint[]>([])
-  const [entryForm] = Form.useForm()
-  const [entryMode, setEntryMode] = useState<string>('instance')
-  const [savingEntry, setSavingEntry] = useState(false)
   const [rootPassword, setRootPassword] = useState<string | null | undefined>(undefined)
   const [loadingPassword, setLoadingPassword] = useState(false)
   const [recentOperations, setRecentOperations] = useState<OperationLog[]>([])
@@ -112,17 +107,16 @@ export default function InstanceDetailPage() {
         monitor_port: res.data.monitor_port || 443,
         monitor_failure_threshold: res.data.monitor_failure_threshold || 3,
         monitor_cooldown_minutes: res.data.monitor_cooldown_minutes || 360,
-        entry_failover_cooldown_minutes: res.data.entry_failover_cooldown_minutes || 10,
-        entry_failover_max_changes_per_day: res.data.entry_failover_max_changes_per_day || 12,
         auto_change_ip: Boolean(res.data.auto_change_ip),
         node_binding:
           res.data.xiaov2board_node_type && res.data.xiaov2board_node_id
             ? `${res.data.xiaov2board_node_type}:${res.data.xiaov2board_node_id}`
             : undefined,
       })
-      const mode = res.data.active_entry_id ? String(res.data.active_entry_id) : 'instance'
-      setEntryMode(mode)
-      entryForm.setFieldsValue({ entry_mode: mode })
+      scriptForm.setFieldsValue({
+        startup_script: res.data.startup_script || '',
+        startup_script_mode: res.data.startup_script_mode || 'once',
+      })
       void loadRecentOperations()
     } catch (err) {
       message.error(getErrorMessage(err))
@@ -173,12 +167,6 @@ export default function InstanceDetailPage() {
     void loadPanelNodes(false)
   }, [user?.is_admin])
 
-  useEffect(() => {
-    void api.get<EntryPoint[]>('/entries')
-      .then((res) => setEntries(res.data))
-      .catch(() => setEntries([]))
-  }, [])
-
   const saveMonitor = async (values: Record<string, unknown>) => {
     setSavingMonitor(true)
     try {
@@ -189,8 +177,6 @@ export default function InstanceDetailPage() {
         monitor_port: Number(values.monitor_port || 443),
         monitor_failure_threshold: Number(values.monitor_failure_threshold || 3),
         monitor_cooldown_minutes: Number(values.monitor_cooldown_minutes || 360),
-        entry_failover_cooldown_minutes: Number(values.entry_failover_cooldown_minutes || 10),
-        entry_failover_max_changes_per_day: Number(values.entry_failover_max_changes_per_day || 12),
         auto_change_ip: Boolean(values.auto_change_ip),
       }
       if (user?.is_admin) {
@@ -209,25 +195,22 @@ export default function InstanceDetailPage() {
     }
   }
 
-  const saveEntry = async (values: Record<string, unknown>) => {
-    setSavingEntry(true)
+  const saveScript = async (values: Record<string, unknown>) => {
+    setSavingScript(true)
     try {
-      const mode = String(values.entry_mode || 'instance')
-      const payload = mode === 'manual'
-        ? { manual_host: String(values.manual_host || ''), manual_port: Number(values.manual_port) }
-        : { entry_id: mode === 'instance' ? null : Number(mode) }
-      const res = await api.patch<Instance>(`/instances/${region}/${name}/entry`, payload, { params })
+      const payload = {
+        startup_script: String(values.startup_script || ''),
+        startup_script_mode: String(values.startup_script_mode || 'once'),
+      }
+      const res = await api.patch<Instance>(`/instances/${region}/${name}/settings`, payload, {
+        params,
+      })
       setInst(res.data)
-      const selected = res.data.active_entry_id ? String(res.data.active_entry_id) : 'instance'
-      setEntryMode(selected)
-      entryForm.setFieldValue('entry_mode', selected)
-      const entryRes = await api.get<EntryPoint[]>('/entries')
-      setEntries(entryRes.data)
-      message.success('当前入口已探测并同步到面板节点')
+      message.success('开机脚本已保存（只对下一次换机生效，不会推送到当前运行的实例）')
     } catch (err) {
-      message.error(getErrorMessage(err, '切换入口失败'))
+      message.error(getErrorMessage(err))
     } finally {
-      setSavingEntry(false)
+      setSavingScript(false)
     }
   }
 
@@ -405,35 +388,6 @@ export default function InstanceDetailPage() {
             description="两者统计口径和重置时间可能不同；持续偏差可能表示面板漏计、非代理流量或异常占用。"
           />
         ) : null}
-        {boundNode?.config_health ? (
-          boundNode.config_health.ok ? (
-            <Alert
-              type="success"
-              showIcon
-              style={{ marginTop: 16 }}
-              message="节点配置体检通过"
-              description="未发现与 v2node 协议定义冲突的字段。"
-            />
-          ) : (
-            <Alert
-              type="warning"
-              showIcon
-              style={{ marginTop: 16 }}
-              message={`节点配置体检发现 ${boundNode.config_health.issues.length} 项问题`}
-              description={
-                <Space direction="vertical" size={8}>
-                  {boundNode.config_health.issues.map((issue) => (
-                    <div key={`${issue.code}:${issue.field}`}>
-                      <Typography.Text strong>{issue.message}</Typography.Text>
-                      <br />
-                      <Typography.Text type="secondary">处理建议：{issue.fix}</Typography.Text>
-                    </div>
-                  ))}
-                </Space>
-              }
-            />
-          )
-        ) : null}
       </Card>
 
       <Row gutter={[16, 16]}>
@@ -524,43 +478,6 @@ export default function InstanceDetailPage() {
         </Col>
       </Row>
 
-      <Card title="当前入口">
-        <Alert
-          type="info"
-          showIcon
-          style={{ marginBottom: 16 }}
-          message="入口与 Lightsail 落地实例分离"
-          description="切换前会先探测目标；可达后才一次性同步面板节点的 host 和 port。选择实例公网 IP 可退出入口池模式。"
-        />
-        <Form form={entryForm} layout="vertical" onFinish={(values) => void saveEntry(values)}>
-          <Row gutter={16}>
-            <Col xs={24} md={12}>
-              <Form.Item name="entry_mode" label="当前入口" rules={[{ required: true }]}>
-                <Select
-                  onChange={(value) => setEntryMode(value)}
-                  options={[
-                    { value: 'instance', label: `实例公网 IP（${inst.public_ip || '-'}:${inst.monitor_port || 443}）` },
-                    ...entries.map((entry) => ({
-                      value: String(entry.id),
-                      label: `${entry.status === 'healthy' ? '健康' : entry.status === 'unhealthy' ? '不可达' : '未知'} · ${entry.name} · ${entry.host}:${entry.service_port}`,
-                    })),
-                    { value: 'manual', label: '手动填写 host / port' },
-                  ]}
-                />
-              </Form.Item>
-            </Col>
-            {entryMode === 'manual' ? (
-              <>
-                <Col xs={24} md={8}><Form.Item name="manual_host" label="手动 Host" rules={[{ required: true }]}><Input /></Form.Item></Col>
-                <Col xs={24} md={4}><Form.Item name="manual_port" label="端口" rules={[{ required: true }]}><InputNumber min={1} max={65535} style={{ width: '100%' }} /></Form.Item></Col>
-              </>
-            ) : null}
-          </Row>
-          <Button type="primary" htmlType="submit" loading={savingEntry} disabled={!inst.xiaov2board_node_id}>探测并切换入口</Button>
-          {!inst.xiaov2board_node_id ? <Typography.Text type="secondary" style={{ marginLeft: 12 }}>请先在下方绑定面板节点</Typography.Text> : null}
-        </Form>
-      </Card>
-
       <Card
         title="连通性监控与自动换 IP"
         extra={
@@ -572,13 +489,8 @@ export default function InstanceDetailPage() {
           showIcon
           style={{ marginBottom: 16 }}
           message="检测含义"
-          description="管理机探测当前入口；未绑定入口时继续探测实例公网 IP。TCP 连续失败但面板心跳在线才判断为单向封锁并触发切换；两路都失败表示服务故障，只告警。"
+          description="管理机探测实例公网 IP。TCP 连续失败但面板心跳在线才判断为单向封锁并触发自动换 IP；两路都失败表示服务故障，只告警。"
         />
-        <Typography.Paragraph type="secondary">
-          开机自动部署的详细日志保存在机器本地{' '}
-          <Typography.Text code>/var/log/lightsail-v2node-deploy.log</Typography.Text>
-          ，平台侧不收集。
-        </Typography.Paragraph>
         {inst.monitor_message ? (
           <Typography.Paragraph type="secondary">
             最近结果：{inst.monitor_message}
@@ -609,16 +521,6 @@ export default function InstanceDetailPage() {
                 <InputNumber min={30} max={10080} style={{ width: '100%' }} />
               </Form.Item>
             </Col>
-            <Col xs={24} md={6}>
-              <Form.Item name="entry_failover_cooldown_minutes" label="入口切换冷却（分钟）">
-                <InputNumber min={1} max={1440} style={{ width: '100%' }} />
-              </Form.Item>
-            </Col>
-            <Col xs={24} md={6}>
-              <Form.Item name="entry_failover_max_changes_per_day" label="入口切换上限（24 小时）">
-                <InputNumber min={1} max={144} style={{ width: '100%' }} />
-              </Form.Item>
-            </Col>
           </Row>
           <Form.Item
             name="auto_change_ip"
@@ -626,8 +528,8 @@ export default function InstanceDetailPage() {
             valuePropName="checked"
             extra={
               udpMonitorNode
-                ? 'Hysteria2/TUIC 是 UDP 协议：TCP 探测只判断 IP 是否被封，连上或被拒绝都算 IP 可达，超时算被封；连续超时但面板心跳在线时先切入口，再尝试 AWS 换 IP。需要防火墙放行探测端口的 TCP，否则会被误判为超时。'
-                : '默认关闭。TCP 连续失败但面板心跳仍在线时，先秒切健康入口；入口池耗尽才尝试 AWS 换 IP。两路都失败只告警。'
+                ? 'Hysteria2/TUIC 是 UDP 协议：TCP 探测只判断 IP 是否被封，连上或被拒绝都算 IP 可达，超时算被封；连续超时但面板心跳在线时换 AWS 静态 IP（节点 host 是域名则改联动的 DNS 记录）。需要防火墙放行探测端口的 TCP，否则会被误判为超时。'
+                : '默认关闭。TCP 连续失败但面板心跳仍在线时，换 AWS 静态 IP（节点 host 是域名则改联动的 DNS 记录）。两路都失败只告警。'
             }
             dependencies={["monitor_enabled", "node_binding"]}
             rules={[
@@ -676,6 +578,40 @@ export default function InstanceDetailPage() {
               保存设置
             </Button>
           </Space>
+        </Form>
+      </Card>
+
+      <Card title="开机脚本">
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 16 }}
+          message="只影响换机"
+          description="保存后不会推送到当前正在运行的实例；下次「一键换机」时会把这里保存的脚本原样注入新实例。"
+        />
+        <Form form={scriptForm} layout="vertical" onFinish={(v) => void saveScript(v)}>
+          <Form.Item
+            name="startup_script_mode"
+            label="运行方式"
+            extra="Windows 仅支持首次启动；Linux 可安装为 systemd 服务，在每次开机时执行。"
+          >
+            <Select
+              options={[
+                { value: 'once', label: '仅首次启动执行' },
+                { value: 'every_boot', label: 'Linux 每次开机执行' },
+              ]}
+            />
+          </Form.Item>
+          <Form.Item
+            name="startup_script"
+            label="脚本内容"
+            extra="最大 14KB，请勿在脚本中填写长期密钥。"
+          >
+            <Input.TextArea rows={10} maxLength={14000} showCount />
+          </Form.Item>
+          <Button type="primary" htmlType="submit" loading={savingScript}>
+            保存开机脚本
+          </Button>
         </Form>
       </Card>
 
