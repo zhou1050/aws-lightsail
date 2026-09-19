@@ -46,7 +46,13 @@ class DualSignalTest(unittest.TestCase):
             xiaov2board_node_type="v2node",
             monitor_last_change_at=None,
             monitor_cooldown_minutes=360,
+            rotation_verify_failures=0,
         )
+
+    def setUp(self):
+        patcher = patch("app.services.ip_monitor.ls.instance_port_open", return_value=True)
+        self.port_open = patcher.start()
+        self.addCleanup(patcher.stop)
 
     def test_panel_host_rotation_syncs_new_ip_to_the_node(self):
         lock = MagicMock()
@@ -121,6 +127,10 @@ class DualSignalTest(unittest.TestCase):
                 "app.services.ip_monitor.node_endpoint.dnsmgr.update_record",
                 side_effect=update,
             ) as dns_update,
+            patch(
+                "app.services.ip_monitor.node_endpoint.dnsmgr.existing_a_records",
+                return_value=[{"RecordId": "record-7", "Name": "edge", "Type": "A", "Value": "203.0.113.20"}],
+            ),
             patch("app.services.ip_monitor.ls.release_static_ip"),
             patch("app.services.ip_monitor.xiaov2board.sync_node_ip") as sync,
             patch("app.services.ip_monitor.instance_cache.invalidate"),
@@ -273,6 +283,176 @@ class DualSignalTest(unittest.TestCase):
 
         self.assertEqual(setting.monitor_status, "panel_down")
         notify.assert_called_once()
+
+    @patch("app.services.ip_monitor.notifications.send_notification")
+    @patch("app.services.ip_monitor.node_endpoint.plan_ip_change", return_value=_PANEL_PLAN)
+    @patch("app.services.ip_monitor._daily_change_count", return_value=0)
+    @patch("app.services.ip_monitor._rotate_with_rollback")
+    @patch(
+        "app.services.ip_monitor.xiaov2board.get_node_status_from_nodes",
+        return_value={"online": True},
+    )
+    @patch("app.services.ip_monitor.probe_tcp", return_value={"reachable": False, "message": "fail"})
+    @patch("app.services.ip_monitor.ls.get_instance")
+    @patch("app.services.ip_monitor.get_credential_keys", return_value=("ak", "sk"))
+    def test_closed_firewall_port_pauses_rotation_instead_of_burning_ips(
+        self, _keys, get_instance, _probe, _node, rotate, _count, plan, notify
+    ):
+        get_instance.return_value = {
+            "state": "running",
+            "public_ip": "198.51.100.8",
+            "is_static_ip": True,
+            "static_ip_name": "sip",
+        }
+        self.port_open.return_value = False
+        db = MagicMock()
+        db.query.return_value.filter.return_value.first.side_effect = [
+            SimpleNamespace(id=1, username="admin"),
+            SimpleNamespace(id=2, user_id=1),
+        ]
+        setting = self.make_setting()
+
+        ip_monitor._check_one(db, setting, [])
+
+        rotate.assert_not_called()
+        plan.assert_not_called()
+        self.port_open.assert_called_once_with("ak", "sk", "ap-northeast-1", "node-1", 443)
+        self.assertEqual(setting.monitor_status, "needs_confirmation")
+        self.assertIn("没有在 Lightsail 防火墙放行", setting.monitor_message)
+        notify.assert_called_once()
+
+    @patch("app.services.ip_monitor.notifications.send_notification")
+    @patch("app.services.ip_monitor._daily_change_count", return_value=0)
+    @patch("app.services.ip_monitor._rotate_with_rollback")
+    @patch(
+        "app.services.ip_monitor.xiaov2board.get_node_status_from_nodes",
+        return_value={"online": True},
+    )
+    @patch("app.services.ip_monitor.probe_tcp", return_value={"reachable": False, "message": "fail"})
+    @patch("app.services.ip_monitor.ls.get_instance")
+    @patch("app.services.ip_monitor.get_credential_keys", return_value=("ak", "sk"))
+    def test_two_failed_verifications_trip_the_breaker(
+        self, _keys, get_instance, _probe, _node, rotate, _count, notify
+    ):
+        get_instance.return_value = {
+            "state": "running",
+            "public_ip": "198.51.100.8",
+            "is_static_ip": True,
+            "static_ip_name": "sip",
+        }
+        db = MagicMock()
+        db.query.return_value.filter.return_value.first.side_effect = [
+            SimpleNamespace(id=1, username="admin"),
+            SimpleNamespace(id=2, user_id=1),
+        ]
+        setting = self.make_setting()
+        setting.rotation_verify_failures = 2
+
+        ip_monitor._check_one(db, setting, [])
+
+        rotate.assert_not_called()
+        self.assertEqual(setting.monitor_status, "needs_confirmation")
+        self.assertIn("而非 IP 被封", setting.monitor_message)
+        notify.assert_called_once()
+
+    def test_failed_new_ip_verification_is_counted_and_success_resets_it(self):
+        lock = MagicMock()
+        lock.acquire.return_value = True
+        setting = self.make_setting()
+
+        def rotate(probe_result):
+            with (
+                patch("app.services.ip_monitor.instance_operation_lock", return_value=lock),
+                patch(
+                    "app.services.ip_monitor.ls.change_static_ip",
+                    return_value={
+                        "new_ip": "203.0.113.20",
+                        "old_static_ip_name": "old-sip",
+                        "static_ip_name": "new-sip",
+                    },
+                ),
+                patch("app.services.ip_monitor.probe_tcp", return_value=probe_result),
+                patch("app.services.ip_monitor.time.sleep"),
+                patch("app.services.ip_monitor.ls.restore_static_ip_change"),
+                patch("app.services.ip_monitor.ls.release_static_ip"),
+                patch("app.services.ip_monitor.xiaov2board.sync_node_ip"),
+                patch("app.services.ip_monitor.instance_cache.invalidate"),
+                patch("app.services.ip_monitor.notifications.send_notification"),
+            ):
+                return ip_monitor._rotate_with_rollback(
+                    MagicMock(),
+                    setting,
+                    SimpleNamespace(id=1, username="admin"),
+                    SimpleNamespace(id=2),
+                    "ak",
+                    "sk",
+                    "198.51.100.8",
+                    endpoint_plan=_PANEL_PLAN,
+                )
+
+        bad = {"reachable": False, "message": "timed out"}
+        self.assertFalse(rotate(bad))
+        self.assertFalse(rotate(bad))
+        self.assertEqual(setting.rotation_verify_failures, 2)
+        self.assertTrue(rotate({"reachable": True, "message": "ok"}))
+        self.assertEqual(setting.rotation_verify_failures, 0)
+
+    def test_dns_failure_does_not_count_as_a_verification_failure(self):
+        lock = MagicMock()
+        lock.acquire.return_value = True
+        setting = self.make_setting()
+        with (
+            patch("app.services.ip_monitor.instance_operation_lock", return_value=lock),
+            patch(
+                "app.services.ip_monitor.ls.change_static_ip",
+                return_value={
+                    "new_ip": "203.0.113.20",
+                    "old_static_ip_name": "old-sip",
+                    "static_ip_name": "new-sip",
+                },
+            ),
+            patch("app.services.ip_monitor.probe_tcp", return_value={"reachable": True, "message": "ok"}),
+            patch("app.services.ip_monitor.node_endpoint.dnsmgr.update_record", side_effect=RuntimeError("签名错误")),
+            patch("app.services.ip_monitor.ls.restore_static_ip_change"),
+            patch("app.services.ip_monitor.notifications.send_notification"),
+        ):
+            ip_monitor._rotate_with_rollback(
+                MagicMock(),
+                setting,
+                SimpleNamespace(id=1, username="admin"),
+                SimpleNamespace(id=2),
+                "ak",
+                "sk",
+                "198.51.100.8",
+                endpoint_plan=_DNS_PLAN,
+            )
+
+        self.assertEqual(setting.rotation_verify_failures, 0)
+
+    @patch("app.services.ip_monitor.time.sleep")
+    @patch("app.services.ip_monitor.probe_tcp")
+    def test_wait_until_reachable_retries_until_the_port_answers(self, probe, sleep):
+        probe.side_effect = [
+            {"reachable": False, "message": "timeout"},
+            {"reachable": False, "message": "timeout"},
+            {"reachable": True, "message": "ok"},
+        ]
+
+        result = ip_monitor.wait_until_reachable(
+            "203.0.113.4", 443, timeout_seconds=600, interval_seconds=10
+        )
+
+        self.assertTrue(result["reachable"])
+        self.assertEqual(probe.call_count, 3)
+        self.assertEqual(sleep.call_count, 2)
+
+    @patch("app.services.ip_monitor.time.sleep")
+    @patch("app.services.ip_monitor.time.monotonic", side_effect=[0, 5, 700])
+    @patch("app.services.ip_monitor.probe_tcp", return_value={"reachable": False, "message": "timeout"})
+    def test_wait_until_reachable_gives_up_at_the_deadline(self, probe, _clock, _sleep):
+        result = ip_monitor.wait_until_reachable("203.0.113.4", 443, timeout_seconds=600)
+
+        self.assertFalse(result["reachable"])
 
 
 class MonitorRoundSnapshotTest(unittest.TestCase):

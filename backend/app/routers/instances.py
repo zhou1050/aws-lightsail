@@ -28,8 +28,8 @@ from app.schemas import (
 from app.security import decrypt_secret, encrypt_secret
 from app.services import lightsail as ls
 from app.services import instance_cache
-from app.services import node_endpoint, notifications, xiaov2board
-from app.services.ip_monitor import probe_tcp
+from app.services import node_endpoint, notifications, startup_script as startup_scripts, xiaov2board
+from app.services.ip_monitor import probe_tcp, wait_until_reachable
 from app.services.operation_locks import instance_operation_lock
 from app.services.traffic import (
     NoCredentialsError,
@@ -88,7 +88,7 @@ def _reject_external_aws_operation(
     if _external_setting_for_aws_route(db, user_id, region, name, credential_id):
         raise HTTPException(
             status_code=400,
-            detail=f"外部节点只支持监控、告警和入口池切换，不能执行 AWS {action}",
+            detail=f"外部节点只支持监控和告警，不能执行 AWS {action}",
         )
 
 
@@ -106,6 +106,9 @@ def _generate_instance_password(length: int = 20) -> str:
     chars.extend(secrets.choice(alphabet) for _ in range(length - len(chars)))
     secrets.SystemRandom().shuffle(chars)
     return "".join(chars)
+
+
+REPLACE_READY_TIMEOUT_SECONDS = 600
 
 
 async def _create_instance_resource(
@@ -190,6 +193,9 @@ def _build_replacement_setting(
         xiaov2board_node_type="v2node",
         startup_script=old_setting.startup_script,
         startup_script_mode=old_setting.startup_script_mode,
+        startup_script_applied_hash=startup_scripts.script_hash(
+            startup_scripts.read_script(old_setting), old_setting.startup_script_mode
+        ),
     )
 
 
@@ -301,8 +307,9 @@ def _to_out(
         monitor_message=setting.monitor_message if setting else None,
         xiaov2board_node_id=setting.xiaov2board_node_id if setting else None,
         xiaov2board_node_type=setting.xiaov2board_node_type if setting else None,
-        startup_script=setting.startup_script if setting else None,
+        startup_script=startup_scripts.read_script(setting) if setting else None,
         startup_script_mode=setting.startup_script_mode if setting else None,
+        startup_script_pending=startup_scripts.is_pending(setting) if setting else False,
     )
 
 
@@ -538,6 +545,15 @@ async def create_instance(
         body.xiaov2board_node_id,
         takeover_bound_node=body.takeover_bound_node,
     )
+    try:
+        startup_scripts.validate(
+            body.startup_script,
+            body.startup_script_mode,
+            platform=body.platform,
+            blueprint_id=body.blueprint_id,
+        )
+    except ls.LightsailError as exc:
+        raise HTTPException(status_code=422, detail=exc.message) from exc
     root_password = body.password or _generate_instance_password()
     root_password_enc = encrypt_secret(root_password)
     lock = instance_operation_lock(user.id, cred.id, body.region, body.instance_name)
@@ -578,11 +594,21 @@ async def create_instance(
         setting.auto_change_ip = bool(body.auto_change_ip)
         setting.xiaov2board_node_id = body.xiaov2board_node_id
         setting.xiaov2board_node_type = body.xiaov2board_node_type
-        setting.startup_script = body.startup_script
+        startup_scripts.store_script(setting, body.startup_script)
         setting.startup_script_mode = body.startup_script_mode
+        startup_scripts.mark_applied(setting)
         panel_message = ""
         takeover_message = ""
-        if body.xiaov2board_node_id and body.xiaov2board_node_type:
+        firewall_ok = bool(result.get("firewall_ok", True))
+        if not firewall_ok:
+            # Pointing the node at a box whose ports are closed would cut clients off.
+            setting.monitor_status = "error"
+            setting.monitor_message = (
+                f"实例已创建，但防火墙未放行: {result.get('firewall_error')}"
+            )
+            if body.xiaov2board_node_id and body.xiaov2board_node_type:
+                panel_message = "，已跳过面板节点绑定（防火墙未放行），请放行端口后到监控设置重试"
+        elif body.xiaov2board_node_id and body.xiaov2board_node_type:
             try:
                 await _bind_node_to_new_instance(
                     ak,
@@ -624,7 +650,7 @@ async def create_instance(
             "create_instance",
             body.region,
             body.instance_name,
-            "success",
+            "success" if firewall_ok else "error",
             f"{result.get('message')} (credential=#{cred.id})",
         )
         db.commit()
@@ -741,10 +767,14 @@ async def replace_instance(
                 root_password=root_password,
                 platform=None,
                 open_all_ports=True,
-                startup_script=old_setting.startup_script,
+                startup_script=startup_scripts.read_script(old_setting),
                 startup_script_mode=old_setting.startup_script_mode or "once",
             )
             new_created = True
+            if not result.get("firewall_ok", True):
+                raise RuntimeError(
+                    f"新实例防火墙未放行，未切换节点也未停老机: {result.get('firewall_error')}"
+                )
             new_raw = await asyncio.to_thread(
                 ls.get_instance, ak, sk, target_region, body.new_instance_name
             )
@@ -753,6 +783,21 @@ async def replace_instance(
                 raise RuntimeError("新实例没有公网 IP")
             panel_change_attempted = True
             await asyncio.to_thread(node_endpoint.apply_ip_change, endpoint_plan, new_ip)
+
+            # 开机脚本要跑几分钟服务才会监听：确认新机真的能连，才允许停老机。
+            # 失败会抛错，走下面的回滚（节点地址改回老机，老机不停）。
+            ready = await asyncio.to_thread(
+                wait_until_reachable,
+                new_ip,
+                int(old_setting.monitor_port or 443),
+                refused_is_reachable=await _node_uses_udp("v2node", node_id),
+                timeout_seconds=REPLACE_READY_TIMEOUT_SECONDS,
+            )
+            if not ready.get("reachable"):
+                raise RuntimeError(
+                    f"新实例在 {REPLACE_READY_TIMEOUT_SECONDS} 秒内没有就绪，"
+                    f"已把节点地址改回并保留老实例: {ready.get('message')}"
+                )
 
             new_setting = _build_replacement_setting(
                 old_setting,
@@ -1153,6 +1198,18 @@ async def update_settings(
         else setting.xiaov2board_node_id
     )
     _validate_unique_node_binding(db, user.id, requested_type, requested_id, setting.id)
+    if {"startup_script", "startup_script_mode"}.intersection(body.model_fields_set):
+        try:
+            startup_scripts.validate(
+                body.startup_script
+                if "startup_script" in body.model_fields_set
+                else startup_scripts.read_script(setting),
+                body.startup_script_mode
+                if "startup_script_mode" in body.model_fields_set
+                else setting.startup_script_mode,
+            )
+        except ls.LightsailError as exc:
+            raise HTTPException(status_code=422, detail=exc.message) from exc
     if body.auto_change_ip is True and not (
         body.monitor_enabled if body.monitor_enabled is not None else setting.monitor_enabled
     ):
@@ -1168,9 +1225,11 @@ async def update_settings(
             public_ip = raw_for_binding.get("public_ip")
             if not public_ip:
                 raise RuntimeError("实例没有公网 IP")
-            await asyncio.to_thread(
-                xiaov2board.sync_node_ip, requested_type, requested_id, public_ip
+            # A domain host must keep its domain; only its DNS record follows the instance.
+            binding_plan = await asyncio.to_thread(
+                node_endpoint.plan_ip_change, requested_type, requested_id, None
             )
+            await asyncio.to_thread(node_endpoint.apply_ip_change, binding_plan, public_ip)
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=400, detail=f"绑定节点失败: {exc}") from exc
     if "monthly_limit_gb" in body.model_fields_set:
@@ -1187,11 +1246,12 @@ async def update_settings(
         "auto_change_ip",
         "xiaov2board_node_id",
         "xiaov2board_node_type",
-        "startup_script",
         "startup_script_mode",
     ):
         if field in body.model_fields_set:
             setattr(setting, field, getattr(body, field))
+    if "startup_script" in body.model_fields_set:
+        startup_scripts.store_script(setting, body.startup_script)
     if not setting.monitor_enabled:
         setting.monitor_status = "disabled"
         setting.monitor_failures = 0
@@ -1226,8 +1286,9 @@ async def update_settings(
             monitor_message=setting.monitor_message,
             xiaov2board_node_id=setting.xiaov2board_node_id,
             xiaov2board_node_type=setting.xiaov2board_node_type,
-            startup_script=setting.startup_script,
+            startup_script=startup_scripts.read_script(setting),
             startup_script_mode=setting.startup_script_mode,
+            startup_script_pending=startup_scripts.is_pending(setting),
         )
 
 

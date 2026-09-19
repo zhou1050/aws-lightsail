@@ -31,6 +31,7 @@ def _setting() -> SimpleNamespace:
         xiaov2board_node_type="v2node",
         monitor_last_change_at=None,
         monitor_cooldown_minutes=360,
+        rotation_verify_failures=0,
     )
 
 
@@ -52,6 +53,11 @@ def _monitor_db() -> MagicMock:
 
 
 class UdpIpProbeMonitorTest(unittest.TestCase):
+    def setUp(self):
+        patcher = patch("app.services.ip_monitor.ls.instance_port_open", return_value=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     RUNNING = {
         "state": "running",
         "public_ip": "198.51.100.8",

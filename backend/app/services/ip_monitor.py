@@ -101,6 +101,34 @@ def probe_tcp(
         }
 
 
+class NewIpVerificationError(RuntimeError):
+    """The new address never answered on the monitored port after a rotation."""
+
+
+ROTATION_BREAKER_LIMIT = 2
+
+
+def wait_until_reachable(
+    host: str,
+    port: int,
+    *,
+    refused_is_reachable: bool = False,
+    timeout_seconds: float = 600,
+    interval_seconds: float = 10,
+) -> dict:
+    """Probe until the port answers or the deadline passes; return the last result.
+
+    A fresh instance runs its boot script for minutes before the service listens, so a
+    single probe right after creation proves nothing.
+    """
+    deadline = time.monotonic() + timeout_seconds
+    while True:
+        result = probe_tcp(host, port, refused_is_reachable=refused_is_reachable)
+        if result.get("reachable") or time.monotonic() >= deadline:
+            return result
+        time.sleep(interval_seconds)
+
+
 def _aware(value: datetime | None) -> datetime | None:
     if value is None:
         return None
@@ -193,7 +221,7 @@ def _rotate_with_rollback(
                 new_ip, verification_port, refused_is_reachable=refused_is_reachable
             )
         if not check["reachable"]:
-            raise RuntimeError(f"新 IP 连通性验证失败: {check['message']}")
+            raise NewIpVerificationError(f"新 IP 连通性验证失败: {check['message']}")
 
         if endpoint_plan is not None:
             # Domain hosts move only their A record; IP hosts are rewritten on the panel.
@@ -224,6 +252,7 @@ def _rotate_with_rollback(
         endpoint_dns = endpoint_plan is not None and endpoint_plan.mode == "dns"
         setting.monitor_status = "dns_propagating" if endpoint_dns else "healthy"
         setting.monitor_failures = 0
+        setting.rotation_verify_failures = 0
         setting.monitor_last_change_at = now
         if endpoint_dns:
             setting.monitor_message = (
@@ -286,6 +315,8 @@ def _rotate_with_rollback(
                 )
             except Exception:  # noqa: BLE001
                 logger.exception("回滚 Xiaov2board 节点 IP 失败")
+        if isinstance(exc, NewIpVerificationError):
+            setting.rotation_verify_failures = int(setting.rotation_verify_failures or 0) + 1
         setting.monitor_status = "error"
         setting.monitor_message = f"自动换 IP 失败，已尝试回滚: {exc}"
         _log_result(db, setting, "error", setting.monitor_message)
@@ -305,6 +336,23 @@ def _rotate_with_rollback(
         return False
     finally:
         lock.release()
+
+
+def _pause_rotation(setting: InstanceSetting, previous_status: str, message: str) -> None:
+    setting.monitor_status = "needs_confirmation"
+    setting.monitor_message = message
+    if previous_status != "needs_confirmation":
+        notifications.send_notification(
+            "auto_change_ip_blocked",
+            "自动换 IP 已暂停，需要人工处理",
+            f"{setting.region}/{setting.instance_name}: {message}",
+            {
+                "region": setting.region,
+                "name": setting.instance_name,
+                "node_type": setting.xiaov2board_node_type,
+                "node_id": setting.xiaov2board_node_id,
+            },
+        )
 
 
 def _check_one_impl(
@@ -415,6 +463,7 @@ def _check_one_impl(
                 return
         setting.monitor_status = "healthy"
         setting.monitor_failures = 0
+        setting.rotation_verify_failures = 0
         setting.monitor_message = result["message"]
         return
 
@@ -502,6 +551,29 @@ def _check_one_impl(
     if _daily_change_count(db, setting, now) >= max_per_day:
         setting.monitor_status = "cooldown"
         setting.monitor_message = f"24 小时自动换 IP 已达到 {max_per_day} 次上限"
+        return
+    # 换 IP 只能治「IP 被封」。防火墙没放行监控端口、或换 IP 后新 IP 同样验证失败，
+    # 都说明问题不在 IP 上，继续换只会烧掉额度和静态 IP。
+    if int(setting.rotation_verify_failures or 0) >= ROTATION_BREAKER_LIMIT:
+        _pause_rotation(
+            setting,
+            previous_status,
+            f"自动换 IP 已连续 {setting.rotation_verify_failures} 次因新 IP 验证失败而回滚，"
+            "疑似防火墙/服务未起而非 IP 被封；已暂停自动换 IP，请人工排查",
+        )
+        return
+    try:
+        port_open = ls.instance_port_open(ak, sk, setting.region, setting.instance_name, probe_port)
+    except Exception:  # noqa: BLE001
+        logger.warning("读取防火墙规则失败，跳过换 IP 前的端口诊断", exc_info=True)
+        port_open = True
+    if not port_open:
+        _pause_rotation(
+            setting,
+            previous_status,
+            f"监控端口 TCP {probe_port} 没有在 Lightsail 防火墙放行，换 IP 治不了；"
+            "未换 IP，请先放行该端口",
+        )
         return
     # Plan before touching AWS: a domain host that dnsmgr cannot move safely must
     # stop the rotation instead of being overwritten with a raw IP.

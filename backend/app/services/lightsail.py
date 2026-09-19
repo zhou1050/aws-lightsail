@@ -670,19 +670,16 @@ def create_instance(
 
         client.create_instances(**create_kwargs)
 
-        # 等待实例离开 pending，再配置防火墙 / 静态 IP
-        _wait_instance_not_pending(client, instance_name, timeout=120)
+        # 必须等到 running 再改防火墙：pending/unknown 期间 AWS 会拒绝
+        _wait_instance_running(client, instance_name)
 
         firewall_opened = False
         firewall_error: str | None = None
         if open_all_ports:
-            try:
-                open_all_instance_ports(client, instance_name)
-                firewall_opened = True
-            except Exception as exc:  # noqa: BLE001
-                # 实例已创建成功，防火墙失败不整体失败
-                firewall_error = str(exc)
-                logger.exception("开放全部端口失败: %s", instance_name)
+            firewall_error = _open_ports_with_retry(client, instance_name)
+            firewall_opened = firewall_error is None
+            if firewall_error:
+                logger.error("开放全部端口失败: %s: %s", instance_name, firewall_error)
 
         static_ip_name = None
         static_ip_error = False
@@ -704,7 +701,7 @@ def create_instance(
         if firewall_opened:
             parts.append("已开放全部防火墙端口(0-65535)")
         elif open_all_ports and firewall_error:
-            parts.append("开放全部端口失败，可稍后在控制台手动放行")
+            parts.append(f"防火墙放行失败（{firewall_error}），端口未开放，请在控制台放行")
         if static_ip_name:
             parts.append("并已分配静态 IP")
         elif allocate_static_ip and static_ip_error:
@@ -719,6 +716,8 @@ def create_instance(
             "name": instance_name,
             "region": region,
             "static_ip_name": static_ip_name,
+            "firewall_ok": not (open_all_ports and firewall_error),
+            "firewall_error": firewall_error,
             "message": "，".join(parts) if len(parts) == 1 else parts[0] + "，" + "，".join(parts[1:]),
         }
     except LightsailError:
@@ -728,17 +727,95 @@ def create_instance(
         return {}
 
 
-def _wait_instance_not_pending(client, name: str, timeout: int = 120) -> None:
+def _wait_instance_running(client, name: str, timeout: int = 240) -> bool:
+    """Wait until AWS reports ``running``; return False on timeout instead of raising.
+
+    Lightsail reports transient states such as ``pending`` and ``unknown`` right after
+    creation, and rejects firewall changes while the instance is in them.
+    """
     deadline = time.time() + timeout
     while time.time() < deadline:
         try:
             inst = client.get_instance(instanceName=name).get("instance") or {}
             state = (inst.get("state") or {}).get("name") or ""
-            if state and state.lower() not in {"pending", ""}:
-                return
+            if state.lower() == "running":
+                return True
         except ClientError:
             pass
         time.sleep(3)
+    return False
+
+
+FIREWALL_RETRY_ATTEMPTS = 8
+FIREWALL_RETRY_DELAY_SECONDS = 15
+
+
+def port_states_cover(port_states: Any, port: int, protocol: str = "tcp") -> bool:
+    """True when an open rule covers ``port``.
+
+    A protocol-"all" rule is read back by Lightsail as ``-1`` (verified against real
+    instances), so ``tcp``, ``all`` and ``-1`` all count.
+    """
+    for item in port_states or []:
+        if str(item.get("state") or "").lower() != "open":
+            continue
+        if str(item.get("protocol") or "").lower() not in {protocol, "all", "-1"}:
+            continue
+        try:
+            low, high = int(item.get("fromPort")), int(item.get("toPort"))
+        except (TypeError, ValueError):
+            continue
+        if low <= int(port) <= high:
+            return True
+    return False
+
+
+def instance_port_open(
+    access_key_id: str,
+    secret_access_key: str,
+    region: str,
+    name: str,
+    port: int,
+    protocol: str = "tcp",
+) -> bool:
+    try:
+        client = make_client(access_key_id, secret_access_key, region)
+        states = client.get_instance_port_states(instanceName=name).get("portStates")
+        return port_states_cover(states, port, protocol)
+    except Exception as exc:  # noqa: BLE001
+        _raise_from_aws(exc)
+        return False
+
+
+def _open_ports_with_retry(
+    client, instance_name: str, verify_port: int = 443
+) -> str | None:
+    """Open the firewall, retrying transient AWS errors, then read it back.
+
+    Returns None on success or a message describing the last failure.
+    """
+    last_error = "未知错误"
+    for attempt in range(FIREWALL_RETRY_ATTEMPTS):
+        if attempt:
+            time.sleep(FIREWALL_RETRY_DELAY_SECONDS)
+        try:
+            open_all_instance_ports(client, instance_name)
+            states = client.get_instance_port_states(
+                instanceName=instance_name
+            ).get("portStates")
+            if port_states_cover(states, verify_port):
+                return None
+            last_error = f"放行后读回的防火墙规则不包含 TCP {verify_port}"
+        except Exception as exc:  # noqa: BLE001
+            last_error = str(exc)
+        logger.warning(
+            "开放防火墙第 %s/%s 次未成功 %s: %s",
+            attempt + 1,
+            FIREWALL_RETRY_ATTEMPTS,
+            instance_name,
+            last_error,
+        )
+    return last_error
 
 
 def start_instance(access_key_id: str, secret_access_key: str, region: str, name: str) -> None:

@@ -134,10 +134,14 @@ class InstanceSetting(Base):
     monitor_message: Mapped[str | None] = mapped_column(String(512), nullable=True)
     xiaov2board_node_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     xiaov2board_node_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
-    # 独立开机脚本：换机时原样复制给新实例；只在创建/换机注入 userData 时使用，
+    # 自动换 IP 后「新 IP 验证失败」的连续次数；≥2 时熔断，避免把防火墙/服务故障当成被封反复换 IP
+    rotation_verify_failures: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    # 独立开机脚本（Fernet 加密存储）：换机时复制给新实例；只在创建/换机注入 userData 时使用，
     # 编辑后不会自动重新推送到已运行的实例上。
     startup_script: Mapped[str | None] = mapped_column(Text, nullable=True)
     startup_script_mode: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # 上次注入实例 userData 的脚本哈希；与当前脚本不同说明编辑尚未应用到运行中的实例
+    startup_script_applied_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     user: Mapped[User] = relationship(back_populates="instance_settings")

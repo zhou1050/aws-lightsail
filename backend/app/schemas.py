@@ -273,6 +273,7 @@ class InstanceOut(BaseModel):
     xiaov2board_node_type: str | None = None
     startup_script: str | None = None
     startup_script_mode: str | None = None
+    startup_script_pending: bool = False
 
 
 class InstanceCredentialsOut(BaseModel):

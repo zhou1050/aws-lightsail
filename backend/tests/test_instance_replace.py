@@ -7,6 +7,10 @@ from fastapi import HTTPException
 from app.models import InstanceSetting
 from app.routers import instances
 from app.schemas import InstanceReplaceRequest
+from app.security import encrypt_secret as real_encrypt_secret
+from app.services import startup_script as startup_scripts
+
+SCRIPT_TEXT = "#!/bin/bash\necho hi\n"
 
 
 def _user():
@@ -32,7 +36,7 @@ def _old_setting():
         auto_change_ip=True,
         xiaov2board_node_id=4,
         xiaov2board_node_type="v2node",
-        startup_script="#!/bin/bash\necho hi\n",
+        startup_script=real_encrypt_secret(SCRIPT_TEXT),
         startup_script_mode="every_boot",
     )
 
@@ -75,6 +79,10 @@ class InstanceReplaceTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(new_setting.root_password_enc, old_setting.root_password_enc)
         self.assertEqual(new_setting.startup_script, old_setting.startup_script)
         self.assertEqual(new_setting.startup_script_mode, old_setting.startup_script_mode)
+        self.assertEqual(
+            new_setting.startup_script_applied_hash,
+            startup_scripts.script_hash(SCRIPT_TEXT, "every_boot"),
+        )
 
     async def test_full_success_moves_node_copies_settings_stops_without_delete(self):
         credential = SimpleNamespace(id=2, account_label="test")
@@ -120,6 +128,7 @@ class InstanceReplaceTest(unittest.IsolatedAsyncioTestCase):
                 "list_nodes",
                 return_value=[{"id": 4, "type": "v2node", "host": "198.51.100.4"}],
             ),
+            patch.object(instances, "wait_until_reachable", return_value={"reachable": True, "message": "ok"}) as wait_ready,
             patch.object(instances.notifications, "send_notification") as notify,
             patch.object(instances.instance_cache, "drop"),
         ):
@@ -132,10 +141,12 @@ class InstanceReplaceTest(unittest.IsolatedAsyncioTestCase):
                 db=db,
             )
 
-        # startup_script/mode are copied verbatim from the old instance's settings.
-        self.assertEqual(create_aws.call_args.args[-2], old_setting.startup_script)
+        # AWS receives the decrypted script; the stored copy stays encrypted.
+        self.assertEqual(create_aws.call_args.args[-2], SCRIPT_TEXT)
         self.assertEqual(create_aws.call_args.args[-1], old_setting.startup_script_mode)
         sync_node_ip.assert_called_once_with("v2node", 4, "203.0.113.4")
+        wait_ready.assert_called_once()
+        self.assertEqual(wait_ready.call_args.args[:2], ("203.0.113.4", 8443))
         stop_old.assert_called_once_with("ak", "sk", "ap-northeast-1", "old-node")
         start_old.assert_not_called()
         delete_aws.assert_not_called()
@@ -244,6 +255,7 @@ class InstanceReplaceTest(unittest.IsolatedAsyncioTestCase):
                 "list_nodes",
                 return_value=[{"id": 4, "type": "v2node", "host": "198.51.100.4"}],
             ),
+            patch.object(instances, "wait_until_reachable", return_value={"reachable": True, "message": "ok"}),
             patch.object(instances.instance_cache, "drop"),
         ):
             with self.assertRaises(HTTPException) as raised:
@@ -305,6 +317,77 @@ class ReplaceDomainHostTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("为避免把域名改成 IP", raised.exception.detail)
         create_aws.assert_not_called()
         sync_node_ip.assert_not_called()
+
+
+class ReplaceSafetyTest(unittest.IsolatedAsyncioTestCase):
+    async def _replace(self, *, created, ready):
+        credential = SimpleNamespace(id=2, account_label="test")
+        db = MagicMock()
+        old_lock = MagicMock()
+        new_lock = MagicMock()
+        old_lock.acquire.return_value = True
+        new_lock.acquire.return_value = True
+        patches = {}
+        with (
+            patch.object(instances, "_keys", return_value=("ak", "sk", credential)),
+            patch.object(instances, "instance_operation_lock", side_effect=[old_lock, new_lock]),
+            patch.object(instances, "get_setting", side_effect=[_old_setting(), None]),
+            patch.object(instances, "_generate_instance_password", return_value="NewPass9:@abcdefghij"),
+            patch.object(instances, "encrypt_secret", return_value="new-encrypted-password"),
+            patch.object(instances.ls, "list_instances_in_region", return_value=[]),
+            patch.object(instances.ls, "get_instance", side_effect=[_old_raw(), _new_raw()]),
+            patch.object(instances.ls, "create_instance", return_value=created),
+            patch.object(instances.ls, "stop_instance") as stop_old,
+            patch.object(instances.ls, "start_instance") as start_old,
+            patch.object(instances.xiaov2board, "sync_node_ip") as sync_node_ip,
+            patch.object(
+                instances.node_endpoint.xiaov2board,
+                "list_nodes",
+                return_value=[{"id": 4, "type": "v2node", "host": "198.51.100.4"}],
+            ),
+            patch.object(instances, "wait_until_reachable", return_value=ready) as wait_ready,
+            patch.object(instances.instance_cache, "drop"),
+        ):
+            with self.assertRaises(HTTPException) as raised:
+                await instances.replace_instance(
+                    "ap-northeast-1", "old-node", _request(), credential_id=2, user=_user(), db=db
+                )
+        return raised.exception, stop_old, start_old, sync_node_ip, wait_ready
+
+    async def test_closed_firewall_stops_before_cutover_and_keeps_old_machine(self):
+        created = {
+            "name": "new-node",
+            "region": "ap-northeast-1",
+            "static_ip_name": "new-node-sip",
+            "message": "created",
+            "firewall_ok": False,
+            "firewall_error": "Cannot change ports on Instance new-node because it is in an unknown state",
+        }
+        error, stop_old, start_old, sync_node_ip, wait_ready = await self._replace(
+            created=created, ready={"reachable": True}
+        )
+
+        self.assertIn("新实例 new-node 已创建但部署未完成", error.detail)
+        self.assertIn("防火墙未放行", error.detail)
+        sync_node_ip.assert_not_called()
+        wait_ready.assert_not_called()
+        stop_old.assert_not_called()
+        start_old.assert_not_called()
+
+    async def test_new_machine_that_never_answers_rolls_node_back_and_keeps_old_running(self):
+        created = {"name": "new-node", "region": "ap-northeast-1", "static_ip_name": "x", "message": "created"}
+        error, stop_old, start_old, sync_node_ip, _ = await self._replace(
+            created=created,
+            ready={"reachable": False, "message": "TCP 203.0.113.4:8443 不可达: timed out"},
+        )
+
+        self.assertIn("没有就绪", error.detail)
+        self.assertEqual(
+            sync_node_ip.call_args_list,
+            [call("v2node", 4, "203.0.113.4"), call("v2node", 4, "198.51.100.4")],
+        )
+        stop_old.assert_not_called()
+        start_old.assert_not_called()
 
 
 if __name__ == "__main__":
