@@ -16,7 +16,6 @@ class Settings(BaseSettings):
     ip_monitor_interval_minutes: int = 2
     ip_probe_timeout_seconds: int = 5
     ip_monitor_max_changes_per_day: int = 1
-    entry_log_retention_hours: int = 72
     operation_log_retention_days: int = 90
     sni_dns_resolver_url: str = "https://cloudflare-dns.com/dns-query"
     xiaov2board_node_cache_ttl_seconds: int = 60

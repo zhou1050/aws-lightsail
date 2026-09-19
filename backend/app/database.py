@@ -74,8 +74,7 @@ def _make_instance_setting_credential_nullable() -> None:
         "monitor_port, monitor_failure_threshold, monitor_cooldown_minutes, "
         "auto_change_ip, monitor_status, monitor_failures, monitor_last_checked_at, "
         "monitor_last_change_at, monitor_message, xiaov2board_node_id, "
-        "xiaov2board_node_type, active_entry_id, entry_failover_cooldown_minutes, "
-        "entry_failover_max_changes_per_day, entry_last_failover_at, created_at"
+        "xiaov2board_node_type, created_at"
     )
     with engine.begin() as conn:
         conn.execute(text("DROP TABLE IF EXISTS instance_settings_external_new"))
@@ -107,14 +106,9 @@ def _make_instance_setting_credential_nullable() -> None:
                     monitor_message VARCHAR(512),
                     xiaov2board_node_id INTEGER,
                     xiaov2board_node_type VARCHAR(32),
-                    active_entry_id INTEGER,
-                    entry_failover_cooldown_minutes INTEGER DEFAULT 10 NOT NULL,
-                    entry_failover_max_changes_per_day INTEGER DEFAULT 12 NOT NULL,
-                    entry_last_failover_at DATETIME,
                     created_at DATETIME NOT NULL,
                     FOREIGN KEY(user_id) REFERENCES users (id) ON DELETE CASCADE,
                     FOREIGN KEY(credential_id) REFERENCES aws_credentials (id) ON DELETE CASCADE,
-                    FOREIGN KEY(active_entry_id) REFERENCES entry_points (id) ON DELETE SET NULL,
                     UNIQUE (user_id, credential_id, region, instance_name)
                 )
                 """
@@ -305,21 +299,17 @@ def migrate_schema() -> None:
         _add_column_if_missing("instance_settings", "monitor_message VARCHAR(512)")
         _add_column_if_missing("instance_settings", "xiaov2board_node_id INTEGER")
         _add_column_if_missing("instance_settings", "xiaov2board_node_type VARCHAR(32)")
-        _add_column_if_missing(
-            "instance_settings",
-            "active_entry_id INTEGER REFERENCES entry_points(id) ON DELETE SET NULL",
-        )
-        _add_column_if_missing(
-            "instance_settings", "entry_failover_cooldown_minutes INTEGER DEFAULT 10 NOT NULL"
-        )
-        _add_column_if_missing(
-            "instance_settings", "entry_failover_max_changes_per_day INTEGER DEFAULT 12 NOT NULL"
-        )
-        _add_column_if_missing("instance_settings", "entry_last_failover_at DATETIME")
         _add_column_if_missing("instance_settings", "external_host VARCHAR(255)")
+        # 重建表只搬运上面这些老列，所以新列必须在重建之后再补，否则旧库会丢列。
+        _make_instance_setting_credential_nullable()
+        _add_column_if_missing(
+            "instance_settings", "rotation_verify_failures INTEGER DEFAULT 0 NOT NULL"
+        )
         _add_column_if_missing("instance_settings", "startup_script TEXT")
         _add_column_if_missing("instance_settings", "startup_script_mode VARCHAR(16)")
-        _make_instance_setting_credential_nullable()
+        _add_column_if_missing(
+            "instance_settings", "startup_script_applied_hash VARCHAR(64)"
+        )
 
     if "traffic_usage" in tables:
         cols = _sqlite_columns("traffic_usage")
@@ -377,14 +367,6 @@ def migrate_schema() -> None:
         _add_column_if_missing("sni_entries", "check_error VARCHAR(512)")
         _add_column_if_missing("sni_entries", "chain_valid BOOLEAN")
         _add_column_if_missing("sni_entries", "chain_issue VARCHAR(255)")
-
-    if "entry_points" in tables:
-        _add_column_if_missing(
-            "entry_points", "management_mode VARCHAR(16) DEFAULT 'direct' NOT NULL"
-        )
-        _add_column_if_missing("entry_points", "dnsmgr_domain_id INTEGER")
-        _add_column_if_missing("entry_points", "dnsmgr_record_id VARCHAR(255)")
-        _add_column_if_missing("entry_points", "transport VARCHAR(8) DEFAULT 'tcp' NOT NULL")
 
 
 def init_db() -> None:
