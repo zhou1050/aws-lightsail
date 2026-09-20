@@ -60,6 +60,15 @@ interface Xiaov2boardNode {
   enabled?: boolean
 }
 
+type ExecResult = {
+  exit_status: number | null
+  stdout: string
+  stderr: string
+  truncated: boolean
+  timed_out: boolean
+  duration_ms: number
+}
+
 export default function InstanceDetailPage() {
   const { user } = useAuth()
   const { region = '', name = '' } = useParams()
@@ -79,9 +88,33 @@ export default function InstanceDetailPage() {
   const [rootPassword, setRootPassword] = useState<string | null | undefined>(undefined)
   const [loadingPassword, setLoadingPassword] = useState(false)
   const [recentOperations, setRecentOperations] = useState<OperationLog[]>([])
+  const [execCommand, setExecCommand] = useState('')
+  const [execTimeout, setExecTimeout] = useState(30)
+  const [execRunning, setExecRunning] = useState(false)
+  const [execResult, setExecResult] = useState<ExecResult | null>(null)
+  const [execError, setExecError] = useState<string | null>(null)
   const selectedMonitorBinding = Form.useWatch('node_binding', monitorForm)
 
   const params = credentialId ? { credential_id: credentialId } : {}
+
+  const runExec = async () => {
+    if (!execCommand.trim()) return
+    setExecRunning(true)
+    setExecError(null)
+    setExecResult(null)
+    try {
+      const res = await api.post<ExecResult>(
+        `/instances/${region}/${name}/exec`,
+        { command: execCommand, timeout_seconds: execTimeout },
+        { params, timeout: (execTimeout + 30) * 1000 },
+      )
+      setExecResult(res.data)
+    } catch (err) {
+      setExecError(getErrorMessage(err))
+    } finally {
+      setExecRunning(false)
+    }
+  }
   const selectedMonitorNode = panelNodes.find(
     (node) => `${node.type}:${node.id}` === selectedMonitorBinding,
   )
@@ -713,6 +746,83 @@ export default function InstanceDetailPage() {
           </Space>
         </Form>
       </Card>
+
+      {user?.is_admin && (
+        <Card title="远程命令">
+          <Alert
+            type="warning"
+            showIcon
+            style={{ marginBottom: 16 }}
+            message="以 root 身份通过 SSH 在这台机器上执行，等同于登录机器敲命令"
+            description="使用创建时记录的登录密码，需要实例运行中且 22 端口放行；仅支持 Linux。每次执行的命令都会记入操作日志（不记录输出）。"
+          />
+          <Space direction="vertical" style={{ width: '100%' }} size={12}>
+            <Input.TextArea
+              rows={4}
+              value={execCommand}
+              onChange={(e) => setExecCommand(e.target.value)}
+              onKeyDown={(e) => {
+                if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') void runExec()
+              }}
+              placeholder="例如：systemctl status v2node --no-pager    （Ctrl+Enter 执行）"
+              style={{ fontFamily: 'monospace' }}
+              maxLength={8000}
+              showCount
+            />
+            <Space wrap>
+              <Button
+                type="primary"
+                loading={execRunning}
+                disabled={!execCommand.trim()}
+                onClick={() => void runExec()}
+              >
+                执行
+              </Button>
+              <span>超时</span>
+              <InputNumber
+                min={1}
+                max={300}
+                value={execTimeout}
+                onChange={(v) => setExecTimeout(Number(v) || 30)}
+                addonAfter="秒"
+              />
+            </Space>
+            {execError && <Alert type="error" showIcon message={execError} />}
+            {execResult && (
+              <Space direction="vertical" style={{ width: '100%' }} size={8}>
+                <Space wrap>
+                  {execResult.timed_out ? (
+                    <Tag color="orange">超时，已尝试终止</Tag>
+                  ) : (
+                    <Tag color={execResult.exit_status === 0 ? 'green' : 'red'}>
+                      退出码 {execResult.exit_status ?? '-'}
+                    </Tag>
+                  )}
+                  <Typography.Text type="secondary">耗时 {execResult.duration_ms} ms</Typography.Text>
+                  {execResult.truncated && (
+                    <Tag color="gold">输出过长，仅显示前 64KB</Tag>
+                  )}
+                </Space>
+                {execResult.stdout && (
+                  <div>
+                    <Typography.Text type="secondary">标准输出</Typography.Text>
+                    <pre style={{ margin: 0, padding: 12, maxHeight: 360, overflow: 'auto', whiteSpace: 'pre-wrap', wordBreak: 'break-all', background: 'rgba(128,128,128,0.12)', borderRadius: 6 }}>{execResult.stdout}</pre>
+                  </div>
+                )}
+                {execResult.stderr && (
+                  <div>
+                    <Typography.Text type="danger">标准错误</Typography.Text>
+                    <pre style={{ margin: 0, padding: 12, maxHeight: 360, overflow: 'auto', whiteSpace: 'pre-wrap', wordBreak: 'break-all', background: 'rgba(255,77,79,0.10)', borderRadius: 6 }}>{execResult.stderr}</pre>
+                  </div>
+                )}
+                {!execResult.stdout && !execResult.stderr && !execResult.timed_out && (
+                  <Typography.Text type="secondary">（没有输出）</Typography.Text>
+                )}
+              </Space>
+            )}
+          </Space>
+        </Card>
+      )}
 
       <Card title="最近操作">
         <Table<OperationLog>

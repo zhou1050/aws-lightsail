@@ -11,6 +11,7 @@ export const operationActionMeta: Record<string, OperationMeta> = {
   auto_stop: { label: '超限自动关机', color: 'red' },
   entry_failover: { label: '入口秒切', color: 'gold' },
   monitor_status_change: { label: '监控状态变化', color: 'cyan' },
+  exec_command: { label: '远程命令', color: 'magenta' },
   view_instance_password: { label: '查看登录密码', color: 'geekblue' },
   add_credentials: { label: '新增 AWS 凭证', color: 'blue' },
   delete_credentials: { label: '删除 AWS 凭证', color: 'red' },
