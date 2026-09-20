@@ -291,6 +291,29 @@ class InstanceCredentialsOut(BaseModel):
     root_password: str | None = None
 
 
+class InstanceExecRequest(BaseModel):
+    command: str = Field(min_length=1, max_length=8000)
+    timeout_seconds: int = Field(default=30, ge=1, le=300)
+
+    @field_validator("command")
+    @classmethod
+    def _no_nul(cls, value: str) -> str:
+        if "\x00" in value:
+            raise ValueError("命令不能包含空字符")
+        if not value.strip():
+            raise ValueError("命令不能为空")
+        return value
+
+
+class InstanceExecOut(BaseModel):
+    exit_status: int | None = None
+    stdout: str = ""
+    stderr: str = ""
+    truncated: bool = False
+    timed_out: bool = False
+    duration_ms: int = 0
+
+
 class OperationLogOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

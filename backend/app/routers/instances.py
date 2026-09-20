@@ -11,13 +11,15 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.config import get_settings
-from app.deps import get_current_user
+from app.deps import get_current_admin, get_current_user
 from app.models import InstanceSetting, OperationLog, User
 from app.schemas import (
     ChangeIpResponse,
     CreateInstanceResponse,
     InstanceCreate,
     InstanceCredentialsOut,
+    InstanceExecOut,
+    InstanceExecRequest,
     InstanceOut,
     InstanceReplaceRequest,
     InstanceSettingsUpdate,
@@ -29,7 +31,7 @@ from app.schemas import (
 from app.security import decrypt_secret, encrypt_secret
 from app.services import lightsail as ls
 from app.services import instance_cache
-from app.services import node_endpoint, notifications, startup_script as startup_scripts, xiaov2board
+from app.services import node_endpoint, notifications, remote_exec, startup_script as startup_scripts, xiaov2board
 from app.services.ip_monitor import probe_tcp, wait_until_reachable
 from app.services.operation_locks import instance_operation_lock
 from app.services.traffic import (
@@ -531,6 +533,81 @@ def get_instance_credentials(
     )
     db.commit()
     return InstanceCredentialsOut(root_password=root_password)
+
+
+_exec_running: set[tuple[int, int, str, str]] = set()
+_EXEC_LOG_COMMAND_CHARS = 500
+
+
+@router.post("/{region}/{name}/exec", response_model=InstanceExecOut)
+async def exec_command(
+    region: str,
+    name: str,
+    body: InstanceExecRequest,
+    credential_id: int | None = Query(None),
+    user: User = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> InstanceExecOut:
+    _reject_external_aws_operation(db, user.id, region, name, credential_id, "远程命令")
+    setting = get_setting(db, user.id, region, name, credential_id)
+    if setting is None:
+        raise HTTPException(status_code=404, detail="实例不存在或无权操作")
+    if not setting.root_password_enc:
+        raise HTTPException(status_code=400, detail="该实例没有记录登录密码，无法通过 SSH 执行命令")
+    try:
+        password = decrypt_secret(setting.root_password_enc)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=500, detail="实例登录密码解密失败") from exc
+
+    ak, sk, cred = _keys(user, credential_id)
+    try:
+        raw = await asyncio.to_thread(ls.get_instance, ak, sk, region, name)
+    except ls.LightsailError as exc:
+        raise HTTPException(status_code=400, detail=exc.message)
+    if ls._is_windows_platform(None, raw.get("blueprint_id")):
+        raise HTTPException(status_code=400, detail="远程命令只支持 Linux 实例")
+    if raw.get("state") != "running":
+        raise HTTPException(status_code=400, detail="实例未在运行，无法执行命令")
+    host = raw.get("public_ip")
+    if not host:
+        raise HTTPException(status_code=400, detail="实例没有公网 IP，无法执行命令")
+
+    key = (user.id, cred.id, region, name)
+    if key in _exec_running:
+        raise HTTPException(status_code=409, detail="该实例上已有命令在执行，请等它结束")
+    _exec_running.add(key)
+    shown = body.command.strip()
+    if len(shown) > _EXEC_LOG_COMMAND_CHARS:
+        shown = shown[:_EXEC_LOG_COMMAND_CHARS] + "…"
+    try:
+        result = await remote_exec.run_command(
+            host, password, body.command, timeout=body.timeout_seconds
+        )
+    except remote_exec.RemoteExecError as exc:
+        _log(db, user.id, "exec_command", region, name, "error", f"$ {shown}\n{exc.message}")
+        db.commit()
+        raise HTTPException(status_code=400, detail=exc.message)
+    finally:
+        _exec_running.discard(key)
+
+    if result.timed_out:
+        outcome = f"执行超过 {body.timeout_seconds} 秒，已尝试终止"
+    else:
+        outcome = f"退出码 {result.exit_status}"
+    _log(
+        db, user.id, "exec_command", region, name,
+        "success" if not result.timed_out and result.exit_status == 0 else "error",
+        f"$ {shown}\n{outcome}",
+    )
+    db.commit()
+    return InstanceExecOut(
+        exit_status=result.exit_status,
+        stdout=result.stdout,
+        stderr=result.stderr,
+        truncated=result.truncated,
+        timed_out=result.timed_out,
+        duration_ms=result.duration_ms,
+    )
 
 
 @router.post("", response_model=CreateInstanceResponse)
