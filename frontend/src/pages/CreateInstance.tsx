@@ -7,6 +7,10 @@ import {
   Form,
   Input,
   InputNumber,
+  Modal,
+  Radio,
+  Table,
+  Tag,
   Select,
   Switch,
   message,
@@ -19,6 +23,27 @@ import { Link, useNavigate } from 'react-router-dom'
 import api, { CredentialItem, CredentialOut, getErrorMessage } from '../api/client'
 import { useAuth } from '../auth/AuthContext'
 import { formatRegionOption } from '../utils/regions'
+
+import { batchNames, MAX_BATCH_SIZE, runBatch } from '../utils/batchCreate'
+
+interface CreateResult {
+  message: string
+  firewall_ok: boolean
+  static_ip_name: string | null
+}
+
+interface BatchRow {
+  name: string
+  status: 'pending' | 'success' | 'warning' | 'error'
+  message?: string
+}
+
+const batchStatus = {
+  pending: { label: '等待结果', color: 'processing' },
+  success: { label: '创建成功', color: 'success' },
+  warning: { label: '已创建，配置需处理', color: 'warning' },
+  error: { label: '请求报错', color: 'error' },
+}
 
 interface Region {
   name: string
@@ -77,6 +102,22 @@ export default function CreateInstancePage() {
   const [selectedPlatform, setSelectedPlatform] = useState<string | undefined>()
   const selectedNodeBinding = Form.useWatch('node_binding', form)
   const navigate = useNavigate()
+  const batch = Form.useWatch('create_mode', form) === 'batch'
+  const prefix = Form.useWatch('instance_name', form)
+  const start = Form.useWatch('batch_start', form)
+  const count = Form.useWatch('batch_count', form)
+  const names = batch ? batchNames(prefix || '', start, count) : []
+  const [batchRows, setBatchRows] = useState<BatchRow[] | null>(null)
+
+  useEffect(() => {
+    if (!submitting || !batch) return
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [batch, submitting])
 
   const selectedBoundNode = panelNodes.find(
     (node) => `${node.type}:${node.id}` === selectedNodeBinding,
@@ -172,7 +213,11 @@ export default function CreateInstancePage() {
         <Form
           form={form}
           layout="vertical"
+          disabled={submitting}
           initialValues={{
+            create_mode: 'single',
+            batch_count: 2,
+            batch_start: 1,
             allocate_static_ip: true,
             open_all_ports: true,
             startup_script_mode: 'once',
@@ -190,11 +235,14 @@ export default function CreateInstancePage() {
                 password_confirm: _confirm,
                 node_binding: nodeBinding,
                 variable_rows: variableRows,
+                create_mode: createMode,
+                batch_count: batchCount,
+                batch_start: batchStart,
                 ...payload
               } = values
               const variables = rowsToVariables(variableRows)
               if (Object.keys(variables).length) payload.startup_variables = variables
-              if (nodeBinding) {
+              if (createMode !== 'batch' && nodeBinding) {
                 const [nodeType, nodeId] = String(nodeBinding).split(':')
                 payload.xiaov2board_node_type = nodeType
                 payload.xiaov2board_node_id = Number(nodeId)
@@ -203,7 +251,35 @@ export default function CreateInstancePage() {
               // 未填写时不要传 password 字段，让后端走默认行为
               if (!payload.password) delete payload.password
               if (!payload.startup_script) delete payload.startup_script
-              const res = await api.post('/instances', payload, { timeout: 300000 })
+              if (createMode === 'batch') {
+                const requestedNames = batchNames(payload.instance_name, batchStart, batchCount)
+                if (!requestedNames.length) throw new Error('请检查批量名称和编号')
+                setBatchRows(requestedNames.map((name) => ({ name, status: 'pending' })))
+                await runBatch(
+                  requestedNames,
+                  async (name) => {
+                    const response = await api.post<CreateResult>('/instances', {
+                      ...payload,
+                      instance_name: name,
+                      takeover_bound_node: false,
+                      auto_change_ip: false,
+                    }, { timeout: 600000 })
+                    return response.data
+                  },
+                  (index, result) => {
+                    const details: Omit<BatchRow, 'name'> = result.status === 'fulfilled'
+                      ? {
+                        status: !result.value.firewall_ok || (payload.allocate_static_ip && !result.value.static_ip_name)
+                          ? 'warning' : 'success',
+                        message: result.value.message,
+                      }
+                      : { status: 'error', message: getErrorMessage(result.reason) }
+                    setBatchRows((rows) => rows?.map((row, i) => i === index ? { ...row, ...details } : row) ?? null)
+                  },
+                )
+                return
+              }
+              const res = await api.post<CreateResult>('/instances', payload, { timeout: 300000 })
               message.success(res.data.message || '创建请求已提交')
               navigate('/instances')
             } catch (err) {
@@ -244,19 +320,52 @@ export default function CreateInstancePage() {
             />
           </Form.Item>
 
+          <Form.Item name="create_mode" label="开通方式">
+            <Radio.Group>
+              <Radio.Button value="single">单台</Radio.Button>
+              <Radio.Button value="batch">批量</Radio.Button>
+            </Radio.Group>
+          </Form.Item>
+
           <Form.Item
             name="instance_name"
-            label="实例名称"
+            label={batch ? "名称前缀" : "实例名称"}
             rules={[
               { required: true, message: '请输入名称' },
+              { min: batch ? 1 : 2, max: 64, message: '请检查名称长度' },
               {
                 pattern: /^[a-zA-Z0-9][a-zA-Z0-9-]*$/,
                 message: '仅字母数字和连字符，且以字母或数字开头',
               },
             ]}
           >
-            <Input placeholder="my-instance" />
+            <Input placeholder={batch ? 'sg' : 'my-instance'} />
           </Form.Item>
+
+          {batch && (
+            <>
+              <Form.Item name="batch_start" label="起始编号" rules={[
+                { required: true, type: 'integer', min: 1, max: 999999, message: '请输入 1–999999 的整数' },
+              ]}>
+                <InputNumber min={1} max={999999} precision={0} />
+              </Form.Item>
+              <Form.Item name="batch_count" label="开通数量" rules={[
+                { required: true, type: 'integer', min: 2, max: MAX_BATCH_SIZE, message: `请输入 2–${MAX_BATCH_SIZE} 的整数` },
+              ]}>
+                <InputNumber min={2} max={MAX_BATCH_SIZE} precision={0} />
+              </Form.Item>
+              {!!names.length && <Alert
+                type="info"
+                style={{ marginBottom: 16 }}
+                message={`将开通 ${names.length} 台 · ${names[0]} 至 ${names[names.length - 1]}`}
+              />}
+              {prefix && !names.length && <Alert
+                type="warning"
+                style={{ marginBottom: 16 }}
+                message="请检查名称前缀、编号和数量，生成的名称最多 64 个字符。"
+              />}
+            </>
+          )}
 
           <Form.Item
             name="blueprint_id"
@@ -304,6 +413,7 @@ export default function CreateInstancePage() {
                 : '可选。将为 root 与常见默认用户设置登录密码，并开启 SSH 密码认证；首次启动后生效。'
             }
             rules={[
+              { required: batch, message: '请输入本批实例共用的密码' },
               {
                 validator: async (_, value) => {
                   if (!value) return
@@ -318,7 +428,7 @@ export default function CreateInstancePage() {
             ]}
           >
             <Input.Password
-              placeholder="留空则自动生成强密码，创建后可在实例详情页查看"
+              placeholder={batch ? '输入本批实例共用的密码' : '留空则自动生成强密码，创建后可在实例详情页查看'}
               autoComplete="new-password"
             />
           </Form.Item>
@@ -358,6 +468,7 @@ export default function CreateInstancePage() {
             <Switch />
           </Form.Item>
 
+          {!batch && <>
           <Divider orientation="left">3. 节点联动</Divider>
           {user?.is_admin ? (
             <Form.Item
@@ -396,7 +507,9 @@ export default function CreateInstancePage() {
             </>
           ) : null}
 
-          <Divider orientation="left">4. 探测与自愈</Divider>
+          </>}
+
+          <Divider orientation="left">{batch ? '3. 探测' : '4. 探测与自愈'}</Divider>
           <Form.Item name="monitor_enabled" label="创建后开启 TCP 定时探测" valuePropName="checked">
             <Switch />
           </Form.Item>
@@ -409,7 +522,7 @@ export default function CreateInstancePage() {
           <Form.Item name="monitor_cooldown_minutes" label="自动换 IP 冷却（分钟）">
             <InputNumber min={30} max={10080} style={{ width: '100%' }} />
           </Form.Item>
-          <Form.Item
+          {!batch && <Form.Item
             name="auto_change_ip"
             label="判定入口被封后自动换 IP"
             valuePropName="checked"
@@ -427,26 +540,28 @@ export default function CreateInstancePage() {
             ]}
           >
             <Switch />
-          </Form.Item>
+          </Form.Item>}
 
-          <Divider orientation="left">5. 开机脚本</Divider>
+          <Divider orientation="left">{batch ? '4. 开机脚本' : '5. 开机脚本'}</Divider>
           <Alert
             type="info"
             showIcon
             style={{ marginBottom: 16 }}
             message="不填就用「面板与集成 → 开机脚本模板」里的全局模板"
-            description="模板里的 {{PANEL_URL}}、{{SERVER_TOKEN}}、{{NODE_ID}} 会在创建时自动代入（节点 ID 来自上面选的面板节点）。只有这台要不一样时才需要填写下面的内容。"
+            description={batch
+              ? '脚本和自定义变量用于本批所有实例，实例名称变量会按每台机器分别代入。'
+              : '模板里的 {{PANEL_URL}}、{{SERVER_TOKEN}}、{{NODE_ID}} 会在创建时自动代入（节点 ID 来自上面选的面板节点）。只有这台要不一样时才需要填写下面的内容。'}
           />
           <StartupScriptHints />
           <Form.Item
-            label="本实例的变量（可选，覆盖全局同名变量）"
+            label={batch ? '本批实例的变量（可选）' : '本实例的变量（可选，覆盖全局同名变量）'}
             extra="例如 FORCE_PROFILE=4、MODE=3。"
           >
             <VariablesEditor />
           </Form.Item>
           <Form.Item
             name="startup_script"
-            label="本实例自己的开机脚本（可选，留空 = 跟随全局模板）"
+            label={batch ? '本批实例的开机脚本（可选，留空 = 跟随全局模板）' : '本实例自己的开机脚本（可选，留空 = 跟随全局模板）'}
             extra="可以只写一行命令，例如 wget -qO x.sh {{URL}} && bash x.sh 模式={{MODE|1}}。通过 AWS Lightsail user data 注入并加密保存；换机时会继承。体积按字节校验：首次启动约 14KB，每次开机约 10KB。"
           >
             <Input.TextArea
@@ -475,11 +590,49 @@ export default function CreateInstancePage() {
             />
           </Form.Item>
 
-          <Button type="primary" htmlType="submit" loading={submitting} block>
-            创建
+          <Button type="primary" htmlType="submit" loading={submitting} disabled={batch && !names.length} block>
+            {batch ? `批量创建 ${names.length || ''} 台` : '创建'}
           </Button>
         </Form>
       </Card>
+      {batchRows && <Modal
+        open
+        title={submitting ? '正在批量开通' : '批量开通结果'}
+        width={780}
+        closable={!submitting}
+        maskClosable={false}
+        keyboard={!submitting}
+        onCancel={() => setBatchRows(null)}
+        footer={submitting ? null : [
+          <Button key="close" onClick={() => setBatchRows(null)}>关闭</Button>,
+          <Button key="list" type="primary" onClick={() => navigate('/instances')}>查看实例列表</Button>,
+        ]}
+      >
+        <Alert
+          showIcon
+          type={batchRows.some((row) => row.status === 'error' || row.status === 'warning') ? 'warning' : 'info'}
+          style={{ marginBottom: 16 }}
+          message={`已处理 ${batchRows.filter((row) => row.status !== 'pending').length} / ${batchRows.length} 台`}
+          description={submitting
+            ? '请保持页面打开，剩余请求会陆续提交。'
+            : batchRows.some((row) => row.status === 'error')
+              ? '如有请求报错，请先到实例列表核对 AWS 是否已创建同名实例，再决定是否补开。'
+              : undefined}
+        />
+        <Table
+          size="small"
+          rowKey="name"
+          dataSource={batchRows}
+          pagination={false}
+          scroll={{ y: 360 }}
+          columns={[
+            { title: '实例名称', dataIndex: 'name' },
+            { title: '结果', dataIndex: 'status', width: 150,
+              render: (status: BatchRow['status']) => <Tag color={batchStatus[status].color}>{batchStatus[status].label}</Tag> },
+            { title: '详情', dataIndex: 'message' },
+          ]}
+        />
+      </Modal>}
     </PageContainer>
   )
 }

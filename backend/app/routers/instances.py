@@ -764,6 +764,7 @@ async def create_instance(
             region=result["region"],
             credential_id=cred.id,
             static_ip_name=result.get("static_ip_name"),
+            firewall_ok=firewall_ok,
             message=(result.get("message") or "已提交") + panel_message + takeover_message,
         )
     except ls.LightsailError as exc:

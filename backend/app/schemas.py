@@ -378,6 +378,7 @@ class CreateInstanceResponse(BaseModel):
     region: str
     credential_id: int | None = None
     static_ip_name: str | None = None
+    firewall_ok: bool = True
     message: str
 
 

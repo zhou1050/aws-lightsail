@@ -33,7 +33,7 @@ export function getErrorMessage(err: unknown, fallback = '请求失败'): string
     const detail = err.response?.data?.detail
     if (typeof detail === 'string') return detail
     if (Array.isArray(detail)) return detail.map((d) => {
-      const path = (d.loc || []).map(String).filter((part) => !['body', 'query'].includes(part)).join('.')
+      const path = (d.loc || []).map(String).filter((part: string) => !['body', 'query'].includes(part)).join('.')
       return path ? `${path}: ${d.msg}` : d.msg
     }).join('; ')
     return err.message || fallback

@@ -201,6 +201,7 @@ class CreateRouteFirewallTest(unittest.IsolatedAsyncioTestCase):
             )
 
         bind.assert_not_called()
+        self.assertFalse(result.firewall_ok)
         self.assertEqual(setting.monitor_status, "error")
         self.assertIn("防火墙未放行", setting.monitor_message)
         self.assertIn("已跳过面板节点绑定", result.message)
