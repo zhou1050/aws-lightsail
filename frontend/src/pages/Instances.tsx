@@ -14,6 +14,9 @@ import {
   Modal,
   Card,
   Select,
+  Segmented,
+  Row,
+  Col,
   Switch,
   Radio,
   Dropdown,
@@ -21,7 +24,7 @@ import {
   List,
 } from 'antd'
 import type { MenuProps } from 'antd'
-import { DownOutlined } from '@ant-design/icons'
+import { DownOutlined, FolderOutlined, ArrowLeftOutlined } from '@ant-design/icons'
 import PageHeader, { FilterBar, PageContainer } from '../components/PageHeader'
 import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
@@ -54,7 +57,9 @@ export default function InstancesPage() {
   const navigate = useNavigate()
   const [data, setData] = useState<Instance[]>([])
   const [creds, setCreds] = useState<CredentialItem[]>([])
+  const [folderView, setFolderView] = useState(false)
   const [filterCred, setFilterCred] = useState<number | 'all'>('all')
+  const [loadedFilter, setLoadedFilter] = useState<number | 'all'>('all')
   const [loading, setLoading] = useState(false)
   const [acting, setActing] = useState<string | null>(null)
   const [limitModal, setLimitModal] = useState<Instance | null>(null)
@@ -86,7 +91,10 @@ export default function InstancesPage() {
         ...(refresh ? { refresh: true } : {}),
       }
       const res = await api.get<Instance[]>('/instances', { params })
-      if (sequence === loadSequence.current) setData(res.data)
+      if (sequence === loadSequence.current) {
+        setData(res.data)
+        setLoadedFilter(filterCred)
+      }
       if (user?.is_admin) {
         void api
           .get<{ nodes: PanelNode[] }>('/integrations/xiaov2board/nodes')
@@ -349,6 +357,10 @@ export default function InstancesPage() {
     )
   }
 
+  const folderRoot = folderView && filterCred === 'all'
+  const activeFolder = creds.find((credential) => credential.id === filterCred)
+  const visibleData = loadedFilter === filterCred ? data : []
+
   return (
     <PageContainer>
       <PageHeader
@@ -364,7 +376,21 @@ export default function InstancesPage() {
         </>}
       />
       <FilterBar>
-        <Select
+        <Segmented
+          value={folderView ? 'folders' : 'list'}
+          options={[
+            { label: '列表视图', value: 'list' },
+            { label: '凭证文件夹', value: 'folders' },
+          ]}
+          onChange={(value) => {
+            setFolderView(value === 'folders')
+            setFilterCred('all')
+          }}
+        />
+        {folderView ? (filterCred !== 'all' && <Space wrap>
+          <Button icon={<ArrowLeftOutlined />} onClick={() => setFilterCred('all')}>全部文件夹</Button>
+          <Typography.Text strong>{activeFolder?.account_label || '凭证'} #{filterCred}</Typography.Text>
+        </Space>) : <Select
           style={{ minWidth: 200 }}
           value={filterCred}
           onChange={setFilterCred}
@@ -375,13 +401,32 @@ export default function InstancesPage() {
               label: `${c.account_label || '凭证'} #${c.id}${c.is_default ? ' (默认)' : ''}`,
             })),
           ]}
-        />
+        />}
       </FilterBar>
 
-      {isMobile ? (
+      {folderRoot ? (
+        <Row gutter={[16, 16]}>
+          {creds.map((credential) => (
+            <Col key={credential.id} xs={24} sm={12} lg={8} xl={6}>
+              <Button
+                block
+                size="large"
+                icon={<FolderOutlined />}
+                onClick={() => setFilterCred(credential.id)}
+                style={{ height: 'auto', minHeight: 62, whiteSpace: 'normal', textAlign: 'left', justifyContent: 'flex-start' }}
+              >
+                <span>
+                  <strong>{credential.account_label || '凭证'} #{credential.id}</strong>
+                  {credential.is_default && <Tag style={{ marginInlineStart: 8 }}>默认</Tag>}
+                </span>
+              </Button>
+            </Col>
+          ))}
+        </Row>
+      ) : isMobile ? (
         <List
           loading={loading}
-          dataSource={data}
+          dataSource={visibleData}
           rowKey={rowKey}
           locale={{ emptyText: '暂无实例' }}
           renderItem={(row) => (
@@ -409,7 +454,7 @@ export default function InstancesPage() {
           <Table
             rowKey={rowKey}
             loading={loading}
-            dataSource={data}
+            dataSource={visibleData}
             scroll={{ x: 'max-content' }}
             columns={[
               {
