@@ -1,8 +1,9 @@
-import { Alert, Button, Form, InputNumber, Modal, Space, Switch, Table, Tag } from 'antd'
+import { Alert, Button, Form, InputNumber, Modal, Radio, Space, Switch, Table, Tag } from 'antd'
 import { useEffect, useState } from 'react'
 import api, { getErrorMessage, type Instance } from '../api/client'
 import { runBatch } from '../utils/batchCreate'
 
+type ExportFormat = 'xlsx' | 'json'
 type Action = 'start' | 'stop' | 'limit' | 'export'
 type Limits = { monthly_limit_gb: number; auto_stop_on_limit: boolean }
 type Result = { status: 'success' | 'warning' | 'error' | 'waiting'; detail: string }
@@ -31,6 +32,7 @@ function deviceInfo(row: Instance, password: string | null, passwordStatus: stri
     region: row.region,
     availability_zone: row.availability_zone,
     public_ip: row.public_ip,
+    ip_type: row.public_ip ? (row.is_static_ip ? '静态' : '动态') : null,
     private_ip: row.private_ip,
     image: row.blueprint_id,
     bundle: row.bundle_id,
@@ -43,14 +45,46 @@ function deviceInfo(row: Instance, password: string | null, passwordStatus: stri
   }
 }
 
-function downloadDevices(devices: ReturnType<typeof deviceInfo>[]) {
-  const url = URL.createObjectURL(new Blob(
-    [JSON.stringify(devices, null, 2) + '\n'],
-    { type: 'application/json;charset=utf-8' },
-  ))
+const exportColumns = [
+  ['name', '实例名称', 18],
+  ['credential_id', '凭证编号', 12],
+  ['aws_account', 'AWS 凭证', 16],
+  ['region', '地区', 20],
+  ['availability_zone', '可用区', 20],
+  ['public_ip', '公网 IP', 20],
+  ['ip_type', '公网 IP 类型', 16],
+  ['private_ip', '内网 IP', 20],
+  ['image', '镜像', 23],
+  ['bundle', '套餐', 19],
+  ['state', '状态', 13],
+  ['monthly_limit_gb', '月流量门限（GB）', 22],
+  ['auto_stop_on_limit', '超限自动关机', 18],
+  ['username', '登录用户名', 18],
+  ['password', '登录密码', 30],
+  ['password_status', '密码读取结果', 32],
+] as const
+
+async function downloadDevices(devices: ReturnType<typeof deviceInfo>[], format: ExportFormat) {
+  let blob: Blob
+  if (format === 'xlsx') {
+    const { default: writeXlsx } = await import('write-excel-file/universal')
+    const header = exportColumns.map(([, label]) => ({ value: label, fontWeight: 'bold' as const }))
+    const rows = devices.map((device) => exportColumns.map(([key]) => {
+      const value = device[key]
+      return typeof value === 'string' ? { type: String, value } : value ?? null
+    }))
+    blob = await writeXlsx([header, ...rows], {
+      sheet: '实例',
+      stickyRowsCount: 1,
+      columns: exportColumns.map(([, , width]) => ({ width })),
+    }).toBlob()
+  } else {
+    blob = new Blob([JSON.stringify(devices, null, 2) + '\n'], { type: 'application/json;charset=utf-8' })
+  }
+  const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
   link.href = url
-  link.download = 'nodekeeper-instances.json'
+  link.download = `nodekeeper-instances.${format}`
   document.body.appendChild(link)
   link.click()
   link.remove()
@@ -65,6 +99,8 @@ export default function BatchInstanceActions({
   onUpdate: (instance: Instance, updates: Partial<Instance>) => void
 }) {
   const [form] = Form.useForm<Limits>()
+  const [exportFormat, setExportFormat] = useState<ExportFormat>('xlsx')
+  const [exportError, setExportError] = useState(false)
   const [action, setAction] = useState<Action | null>(null)
   const [running, setRunning] = useState(false)
   const [results, setResults] = useState<(Result & { key: number; label: string })[]>([])
@@ -85,6 +121,7 @@ export default function BatchInstanceActions({
   const close = () => {
     setAction(null)
     setResults([])
+    setExportError(false)
   }
 
   const execute = async () => {
@@ -138,7 +175,13 @@ export default function BatchInstanceActions({
         }
         setResults((rows) => rows.map((row, key) => key === index ? { ...row, ...outcome } : row))
       })
-      if (action === 'export') downloadDevices(devices)
+      if (action === 'export') {
+        try {
+          await downloadDevices(devices, exportFormat)
+        } catch {
+          setExportError(true)
+        }
+      }
     } finally {
       setRunning(false)
     }
@@ -165,7 +208,7 @@ export default function BatchInstanceActions({
       width={results.length ? 680 : undefined}
       onCancel={close}
       onOk={results.length ? close : () => void execute()}
-      okText={results.length ? '完成' : action === 'export' ? '导出 JSON' : '确认执行'}
+      okText={results.length ? '完成' : action === 'export' ? (exportFormat === 'xlsx' ? '导出 Excel' : '导出 JSON') : '确认执行'}
       okButtonProps={{ danger: action === 'stop' && !results.length, disabled: !results.length && (!targets.length || disabled) }}
       cancelText="取消"
       closable={!running}
@@ -174,6 +217,7 @@ export default function BatchInstanceActions({
       footer={running ? null : undefined}
     >
       {!!results.length ? <>
+        {exportError && <Alert type="error" showIcon message="文件生成失败，请重新导出。" />}
         <p>已处理 {results.filter((result) => result.status !== 'waiting').length} / {results.length} 台{running ? '，请保持页面打开。' : '。'}</p>
         <Table
           size="small"
@@ -201,9 +245,15 @@ export default function BatchInstanceActions({
             <Switch />
           </Form.Item>
         </Form>}
-        {action === 'export' && <Alert type="warning" showIcon
-          message="下载文件包含平台已保存的明文登录密码。"
-          description="未记录或读取失败的密码会留空，文件中仍保留这台设备的信息。" />}
+        {action === 'export' && <Space direction="vertical" style={{ width: '100%' }}>
+          <Radio.Group aria-label="导出格式" value={exportFormat} onChange={(event) => setExportFormat(event.target.value)}>
+            <Radio.Button value="xlsx">Excel（.xlsx）</Radio.Button>
+            <Radio.Button value="json">JSON</Radio.Button>
+          </Radio.Group>
+          <Alert type="warning" showIcon
+            message="下载文件包含平台已保存的明文登录密码。"
+            description="未记录或读取失败的密码会留空，文件中仍保留这台设备的信息。" />
+        </Space>}
       </>}
     </Modal>
   </>
