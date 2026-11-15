@@ -33,6 +33,7 @@ import { useAuth } from '../auth/AuthContext'
 import { formatRegion } from '../utils/regions'
 import { monitorStatusMeta } from '../utils/status'
 import StatusDot from '../components/StatusDot'
+import BatchInstanceActions from '../components/BatchInstanceActions'
 
 const stateColor: Record<string, string> = {
   running: 'green',
@@ -57,6 +58,9 @@ export default function InstancesPage() {
   const navigate = useNavigate()
   const [data, setData] = useState<Instance[]>([])
   const [creds, setCreds] = useState<CredentialItem[]>([])
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(50)
+  const [selectedKeys, setSelectedKeys] = useState<React.Key[]>([])
   const [folderView, setFolderView] = useState(false)
   const [filterCred, setFilterCred] = useState<number | 'all'>('all')
   const [loadedFilter, setLoadedFilter] = useState<number | 'all'>('all')
@@ -235,6 +239,7 @@ export default function InstancesPage() {
             {traffic.total_gb} GB{traffic.over_limit ? ' 超限' : ''}
           </span>
         ) : '-'}
+        {row.monthly_limit_gb != null && <span> / {row.monthly_limit_gb} GB</span>}
         <Tag color={row.auto_stop_on_limit ? 'orange' : undefined} style={{ marginLeft: 6 }}>
           超限{row.auto_stop_on_limit ? '关机' : '仅告警'}
         </Tag>
@@ -360,6 +365,27 @@ export default function InstancesPage() {
   const folderRoot = folderView && filterCred === 'all'
   const activeFolder = creds.find((credential) => credential.id === filterCred)
   const visibleData = loadedFilter === filterCred ? data : []
+  const selectableRows = visibleData.filter((row) => row.credential_id != null)
+  const selected = selectableRows.filter((row) => selectedKeys.includes(rowKey(row)))
+  const pagination = {
+    current: Math.min(page, Math.max(1, Math.ceil(visibleData.length / pageSize))),
+    pageSize,
+    pageSizeOptions: [50, 100, 200],
+    showSizeChanger: true,
+    showTotal: (total: number) => `共 ${total} 台`,
+    onChange: (nextPage: number, nextPageSize: number) => {
+      setPage(nextPageSize === pageSize ? nextPage : 1)
+      setPageSize(nextPageSize)
+    },
+  }
+  const changeFilter = (credential: number | 'all') => {
+    setPage(1)
+    setSelectedKeys([])
+    setFilterCred(credential)
+  }
+  const toggleRow = (row: Instance, checked: boolean) => {
+    setSelectedKeys((keys) => checked ? [...keys, rowKey(row)] : keys.filter((key) => key !== rowKey(row)))
+  }
 
   return (
     <PageContainer>
@@ -384,16 +410,16 @@ export default function InstancesPage() {
           ]}
           onChange={(value) => {
             setFolderView(value === 'folders')
-            setFilterCred('all')
+            changeFilter('all')
           }}
         />
         {folderView ? (filterCred !== 'all' && <Space wrap>
-          <Button icon={<ArrowLeftOutlined />} onClick={() => setFilterCred('all')}>全部文件夹</Button>
+          <Button icon={<ArrowLeftOutlined />} onClick={() => changeFilter('all')}>全部文件夹</Button>
           <Typography.Text strong>{activeFolder?.account_label || '凭证'} #{filterCred}</Typography.Text>
         </Space>) : <Select
           style={{ minWidth: 200 }}
           value={filterCred}
-          onChange={setFilterCred}
+          onChange={changeFilter}
           options={[
             { value: 'all', label: '全部凭证' },
             ...creds.map((c) => ({
@@ -404,6 +430,26 @@ export default function InstancesPage() {
         />}
       </FilterBar>
 
+      {!folderRoot && <FilterBar>
+        <Space wrap>
+          <Button
+            disabled={loading || !selectableRows.length || selected.length === selectableRows.length}
+            onClick={() => setSelectedKeys(selectableRows.map(rowKey))}
+          >
+            全选{filterCred === 'all' ? '全部凭证' : '当前凭证'}（{selectableRows.length} 台）
+          </Button>
+          <Typography.Text>已选 {selected.length} 台</Typography.Text>
+          {!!selectedKeys.length && <Button type="link" onClick={() => setSelectedKeys([])}>清除选择</Button>}
+          <BatchInstanceActions
+            selected={selected}
+            disabled={loading || acting !== null}
+            onUpdate={(instance, updates) => setData((current) => current.map((row) =>
+              rowKey(row) === rowKey(instance) ? { ...row, ...updates } : row,
+            ))}
+          />
+        </Space>
+      </FilterBar>}
+
       {folderRoot ? (
         <Row gutter={[16, 16]}>
           {creds.map((credential) => (
@@ -412,7 +458,7 @@ export default function InstancesPage() {
                 block
                 size="large"
                 icon={<FolderOutlined />}
-                onClick={() => setFilterCred(credential.id)}
+                onClick={() => changeFilter(credential.id)}
                 style={{ height: 'auto', minHeight: 62, whiteSpace: 'normal', textAlign: 'left', justifyContent: 'flex-start' }}
               >
                 <span>
@@ -427,12 +473,21 @@ export default function InstancesPage() {
         <List
           loading={loading}
           dataSource={visibleData}
+          pagination={pagination}
           rowKey={rowKey}
           locale={{ emptyText: '暂无实例' }}
           renderItem={(row) => (
             <Card size="small" style={{ marginBottom: 12 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                <Link to={detailPath(row)} style={{ fontSize: 16, fontWeight: 600 }}>{row.name}</Link>
+                <Space>
+                  <Checkbox
+                    aria-label={`选择 ${row.name}`}
+                    disabled={row.credential_id == null}
+                    checked={selectedKeys.includes(rowKey(row))}
+                    onChange={(event) => toggleRow(row, event.target.checked)}
+                  />
+                  <Link to={detailPath(row)} style={{ fontSize: 16, fontWeight: 600 }}>{row.name}</Link>
+                </Space>
                 <Tag color={stateColor[row.state] || 'default'} style={{ marginInlineEnd: 0 }}>{row.state}</Tag>
               </div>
               <Typography.Text type="secondary" style={{ display: 'block', margin: '4px 0 8px' }}>
@@ -455,6 +510,15 @@ export default function InstancesPage() {
             rowKey={rowKey}
             loading={loading}
             dataSource={visibleData}
+            pagination={pagination}
+            rowSelection={{
+              selectedRowKeys: selected.map(rowKey),
+              onChange: setSelectedKeys,
+              getCheckboxProps: (row) => ({
+                disabled: row.credential_id == null,
+                'aria-label': `选择 ${row.name}`,
+              }),
+            }}
             scroll={{ x: 'max-content' }}
             columns={[
               {

@@ -12,23 +12,23 @@ export function batchNames(prefix: string, start: number, count: number): string
   return names.every((name) => name.length <= 64) ? names : []
 }
 
-export async function runBatch<T>(
-  names: string[],
-  create: (name: string) => Promise<T>,
+export async function runBatch<Item, T>(
+  items: Item[],
+  execute: (item: Item) => Promise<T>,
   onResult: (index: number, result: PromiseSettledResult<T>) => void,
 ) {
   let next = 0
   const worker = async () => {
-    while (next < names.length) {
+    while (next < items.length) {
       const index = next++
       let result: PromiseSettledResult<T>
       try {
-        result = { status: 'fulfilled', value: await create(names[index]) }
+        result = { status: 'fulfilled', value: await execute(items[index]) }
       } catch (reason) {
         result = { status: 'rejected', reason }
       }
       onResult(index, result)
     }
   }
-  await Promise.all(Array.from({ length: Math.min(names.length, 3) }, worker))
+  await Promise.all(Array.from({ length: Math.min(items.length, 3) }, worker))
 }
