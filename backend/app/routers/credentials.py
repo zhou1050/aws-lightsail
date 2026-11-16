@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -13,7 +13,7 @@ from app.schemas import (
     CredentialUpdate,
 )
 from app.security import decrypt_secret, encrypt_secret, mask_access_key
-from app.services import lightsail as ls
+from app.services import billing, lightsail as ls
 
 router = APIRouter(prefix="/credentials", tags=["credentials"])
 
@@ -246,6 +246,25 @@ def validate_one(
     db.commit()
     db.refresh(cred)
     return _item(cred)
+
+
+@router.post("/{credential_id}/billing")
+def query_billing(
+    credential_id: int,
+    response: Response,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    cred = db.query(AwsCredential).filter_by(id=credential_id, user_id=user.id).first()
+    if cred is None:
+        raise HTTPException(status_code=404, detail="凭证不存在")
+    try:
+        access_key = decrypt_secret(cred.access_key_id_enc)
+        secret_key = decrypt_secret(cred.secret_access_key_enc)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail="无法解密 AWS 凭证") from exc
+    response.headers["Cache-Control"] = "no-store"
+    return billing.query_account(access_key, secret_key)
 
 
 @router.post("/{credential_id}/quotas", response_model=CredentialItem)

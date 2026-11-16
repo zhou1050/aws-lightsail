@@ -16,6 +16,7 @@ import {
 import PageHeader, { FORM_MAX_WIDTH, PageContainer } from '../components/PageHeader'
 import { useEffect, useState } from 'react'
 import api, { CredentialItem, CredentialOut, getErrorMessage } from '../api/client'
+import CredentialBilling from '../components/CredentialBilling'
 import { useAuth } from '../auth/AuthContext'
 import dayjs from 'dayjs'
 import { formatRegion } from '../utils/regions'
@@ -35,6 +36,7 @@ export default function CredentialsPage() {
   const { refreshMe } = useAuth()
   const [items, setItems] = useState<CredentialItem[]>([])
   const [loading, setLoading] = useState(true)
+  const [billingCredential, setBillingCredential] = useState<CredentialItem | null>(null)
   const [saving, setSaving] = useState(false)
   const [quotaLoadingId, setQuotaLoadingId] = useState<number | null>(null)
   const [form] = Form.useForm()
@@ -197,6 +199,7 @@ export default function CredentialsPage() {
                   >
                     检测配额
                   </Button>
+                  <Button size="small" onClick={() => setBillingCredential(row)}>查看账单</Button>
                   <Popconfirm
                     title="确认删除该凭证？"
                     description="相关本地限额设置与流量记录会一并删除。"
@@ -275,6 +278,7 @@ export default function CredentialsPage() {
           </Button>
         </Form>
       </Card>
+      {billingCredential && <CredentialBilling credential={billingCredential} onClose={() => setBillingCredential(null)} />}
     </PageContainer>
   )
 }
