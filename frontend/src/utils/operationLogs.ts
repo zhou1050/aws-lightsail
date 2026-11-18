@@ -4,6 +4,7 @@ export const operationActionMeta: Record<string, OperationMeta> = {
   open_instance_ports: { label: '开放全部端口', color: 'orange' },
   update_instance_password: { label: '修改登录密码', color: 'purple' },
   enable_region: { label: '启用 AWS 区域', color: 'blue' },
+  upgrade_account_plan: { label: '升级付费计划', color: 'purple' },
   create_instance: { label: '创建实例', color: 'blue' },
   delete_instance: { label: '删除实例', color: 'red' },
   change_ip: { label: '手动换 IP', color: 'orange' },

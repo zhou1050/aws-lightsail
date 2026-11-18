@@ -291,6 +291,10 @@ class InstanceCredentialsOut(BaseModel):
     root_password: str | None = None
 
 
+class AccountPlanUpgradeRequest(BaseModel):
+    confirm_paid: bool = False
+
+
 class InstancePasswordUpdate(BaseModel):
     new_password: str = Field(min_length=8, max_length=64)
     current_password: str | None = Field(default=None, max_length=256)

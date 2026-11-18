@@ -16,6 +16,7 @@ import {
 import PageHeader, { FORM_MAX_WIDTH, PageContainer } from '../components/PageHeader'
 import { useEffect, useState } from 'react'
 import api, { CredentialItem, CredentialOut, getErrorMessage } from '../api/client'
+import AccountPlanControl from '../components/AccountPlanControl'
 import RegionManager from '../components/RegionManager'
 import CredentialBilling from '../components/CredentialBilling'
 import { useAuth } from '../auth/AuthContext'
@@ -202,6 +203,7 @@ export default function CredentialsPage() {
                   </Button>
                   <Button size="small" onClick={() => setBillingCredential(row)}>查看账单</Button>
                   <RegionManager credentialId={row.id} label={row.account_label || undefined} />
+                  <AccountPlanControl credential={row} />
                   <Popconfirm
                     title="确认删除该凭证？"
                     description="相关本地限额设置与流量记录会一并删除。"
