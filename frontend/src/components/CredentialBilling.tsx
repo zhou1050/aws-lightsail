@@ -19,6 +19,14 @@ interface MonthlyCost {
 }
 
 interface BillingSummary {
+  free_tier?: {
+    plan_type: string
+    status: string
+    remaining: string | null
+    currency: string | null
+    expires_at: string | null
+  } | null
+  free_tier_error?: string | null
   queried_at: string
   current_month: string
   previous_month: string
@@ -92,7 +100,24 @@ export default function CredentialBilling({ credential, onClose }: {
       {error && <Alert type="error" showIcon message={error} />}
       {summary && <>
         <Descriptions bordered size="small" column={1}>
-          <Descriptions.Item label="赠送金余额">
+          <Descriptions.Item label="现金 / 预付款余额">
+            <Typography.Link href={paymentsUrl} target="_blank" rel="noreferrer">在 AWS 付款页查看</Typography.Link>
+            <Typography.Text type="secondary" style={{ display: 'block' }}>当前公共接口未提供现金余额数值。</Typography.Text>
+          </Descriptions.Item>
+          <Descriptions.Item label="Free Tier 计划余额">
+            {summary.free_tier_error ? '查询失败' : summary.free_tier ? (
+              <>
+                <div>{summary.free_tier.remaining != null && summary.free_tier.currency
+                  ? money(summary.free_tier.remaining, summary.free_tier.currency)
+                  : 'AWS 未返回金额'}</div>
+                <Typography.Text type="secondary">
+                  {summary.free_tier.plan_type === 'FREE' ? '免费计划' : '付费计划'} · {summary.free_tier.status === 'ACTIVE' ? '有效' : summary.free_tier.status}
+                  {summary.free_tier.expires_at ? ` · 到期 ${dayjs(summary.free_tier.expires_at).format('YYYY-MM-DD HH:mm')}` : ''}
+                </Typography.Text>
+              </>
+            ) : 'AWS 未提供此账户的 Free Tier 计划记录'}
+          </Descriptions.Item>
+          <Descriptions.Item label="赠送金余额（Billing）">
             {summary.credit_error ? '查询失败' : summary.balances?.length ? summary.balances.map((item) =>
               <div key={item.currency}>
                 {money(item.remaining, item.currency)}
@@ -105,9 +130,10 @@ export default function CredentialBilling({ credential, onClose }: {
           <Descriptions.Item label="查询时间">{dayjs(summary.queried_at).format('YYYY-MM-DD HH:mm:ss')}</Descriptions.Item>
         </Descriptions>
         {summary.credit_error && <Alert showIcon type="warning" message={summary.credit_error} />}
+        {summary.free_tier_error && <Alert showIcon type="warning" message={summary.free_tier_error} />}
         {summary.cost_error && <Alert showIcon type="warning" message={summary.cost_error} />}
-        {summary.balances?.length === 0 && <Alert showIcon type="warning"
-          message="当前无可用赠送金，请查看 AWS 付款方式和待付款项。" />}
+        {summary.balances?.length === 0 && !summary.free_tier && <Alert showIcon type="warning"
+          message="赠送金接口未返回可用记录，现金 / 预付款余额请在 AWS 付款页核对。" />}
         {days != null && <Alert showIcon type={days <= 7 ? 'warning' : 'info'}
           message={days === 0 ? '预计赠送金不足以覆盖一天的消费' : `按上月消费速度估算，赠送金约可覆盖 ${days} 天`}
           description="按美元赠送金估算与上月全账户抵扣前日均消费计算。赠送金到期、服务适用范围和用量变化都会影响实际可用时间。" />}

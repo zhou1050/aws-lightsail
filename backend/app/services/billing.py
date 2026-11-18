@@ -97,6 +97,23 @@ def _monthly_costs(client, account: str, now: datetime) -> list[dict]:
     return [periods[key] for key in sorted(periods)]
 
 
+def _free_tier_plan(client) -> dict | None:
+    try:
+        plan = client.get_account_plan_state()
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") == "ResourceNotFoundException":
+            return None
+        raise
+    credit = plan.get("accountPlanRemainingCredits")
+    return {
+        "plan_type": plan["accountPlanType"],
+        "status": plan["accountPlanStatus"],
+        "remaining": Decimal(str(credit["amount"])) if credit else None,
+        "currency": credit["unit"] if credit else None,
+        "expires_at": plan.get("accountPlanExpirationDate"),
+    }
+
+
 def query_account(access_key: str, secret_key: str) -> dict:
     now = datetime.now(timezone.utc)
     previous = (now.date().replace(day=1) - timedelta(days=1))
@@ -109,6 +126,8 @@ def query_account(access_key: str, secret_key: str) -> dict:
         "costs": None,
         "credit_error": None,
         "cost_error": None,
+        "free_tier": None,
+        "free_tier_error": None,
     }
     session = boto3.Session(
         aws_access_key_id=access_key, aws_secret_access_key=secret_key, region_name="us-east-1"
@@ -117,7 +136,7 @@ def query_account(access_key: str, secret_key: str) -> dict:
         account = session.client("sts", config=READ_CONFIG).get_caller_identity()["Account"]
     except (ClientError, BotoCoreError) as error:
         message = _error_message(error, "sts:GetCallerIdentity")
-        return {**result, "credit_error": message, "cost_error": message}
+        return {**result, "credit_error": message, "cost_error": message, "free_tier_error": message}
 
     try:
         result["balances"] = _balances(session.client("billing", config=READ_CONFIG), account, now)
@@ -128,5 +147,10 @@ def query_account(access_key: str, secret_key: str) -> dict:
         result["costs"] = _monthly_costs(session.client("ce", config=READ_CONFIG), account, now)
     except (ClientError, BotoCoreError, KeyError, ArithmeticError) as error:
         result["cost_error"] = _error_message(error, "ce:GetCostAndUsage")
+
+    try:
+        result["free_tier"] = _free_tier_plan(session.client("freetier", config=READ_CONFIG))
+    except (ClientError, BotoCoreError, KeyError, ArithmeticError) as error:
+        result["free_tier_error"] = _error_message(error, "freetier:GetAccountPlanState")
 
     return result

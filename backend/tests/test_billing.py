@@ -76,17 +76,37 @@ class BillingTest(unittest.TestCase):
 
     def test_credit_permission_failure_preserves_cost_results(self):
         with patch.object(billing.boto3, "Session") as make_session:
-            sts, credits, costs = Mock(), Mock(), Mock()
-            make_session.return_value.client.side_effect = [sts, credits, costs]
+            sts, credits, costs, free_tier = Mock(), Mock(), Mock(), Mock()
+            make_session.return_value.client.side_effect = [sts, credits, costs, free_tier]
             sts.get_caller_identity.return_value = {"Account": ACCOUNT}
             credits.get_credits.side_effect = ClientError(
                 {"Error": {"Code": "AccessDeniedException"}}, "GetCredits"
             )
             costs.get_cost_and_usage.return_value = {"ResultsByTime": []}
+            free_tier.get_account_plan_state.side_effect = ClientError(
+                {"Error": {"Code": "ResourceNotFoundException"}}, "GetAccountPlanState"
+            )
             result = billing.query_account("ak", "sk")
         self.assertIsNone(result["balances"])
         self.assertIn("billing:GetCredits", result["credit_error"])
         self.assertEqual(result["costs"], [])
+
+    def test_free_tier_plan_retains_separate_credit_balance(self):
+        client = Mock()
+        client.get_account_plan_state.return_value = {
+            "accountPlanType": "FREE", "accountPlanStatus": "ACTIVE",
+            "accountPlanRemainingCredits": {"amount": 70.19, "unit": "USD"},
+        }
+        result = billing._free_tier_plan(client)
+        self.assertEqual(result["remaining"], Decimal("70.19"))
+        self.assertEqual(result["currency"], "USD")
+
+    def test_free_tier_missing_plan_is_unavailable_instead_of_zero(self):
+        client = Mock()
+        client.get_account_plan_state.side_effect = ClientError(
+            {"Error": {"Code": "ResourceNotFoundException"}}, "GetAccountPlanState"
+        )
+        self.assertIsNone(billing._free_tier_plan(client))
 
     def test_other_users_credential_cannot_be_queried(self):
         db = Mock()
