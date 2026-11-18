@@ -291,6 +291,12 @@ class InstanceCredentialsOut(BaseModel):
     root_password: str | None = None
 
 
+class InstancePasswordUpdate(BaseModel):
+    new_password: str = Field(min_length=8, max_length=64)
+    current_password: str | None = Field(default=None, max_length=256)
+    use_temporary_key: bool = False
+
+
 class InstanceExecRequest(BaseModel):
     command: str = Field(min_length=1, max_length=8000)
     timeout_seconds: int = Field(default=30, ge=1, le=300)
@@ -683,6 +689,10 @@ class OperationResult(BaseModel):
     message: str
     region: str
     name: str
+
+
+class InstancePasswordUpdateResult(OperationResult):
+    password_verified: bool
 
 
 TokenResponse.model_rebuild()

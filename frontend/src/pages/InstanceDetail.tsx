@@ -18,6 +18,7 @@ import {
   message,
 } from 'antd'
 import PageHeader, { PageContainer } from '../components/PageHeader'
+import InstanceMaintenance from '../components/InstanceMaintenance'
 import StartupScriptHints from '../components/StartupScriptHints'
 import VariablesEditor, { rowsToVariables, variablesToRows } from '../components/VariablesEditor'
 import { useEffect, useState } from 'react'
@@ -486,6 +487,13 @@ export default function InstanceDetailPage() {
                 </Space>
               )}
             </p>
+            {user?.is_admin && <InstanceMaintenance
+              instance={inst}
+              onPasswordSaved={() => {
+                setRootPassword(undefined)
+                setInst((current) => current ? { ...current, root_password_saved: true } : current)
+              }}
+            />}
             <p>静态 IP：{inst.is_static_ip ? inst.static_ip_name || '是' : '否'}</p>
             <p>镜像：{inst.blueprint_name || inst.blueprint_id || '-'}</p>
             <p>套餐：{inst.bundle_id || '-'}</p>

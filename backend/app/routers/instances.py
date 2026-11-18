@@ -20,6 +20,8 @@ from app.schemas import (
     InstanceCredentialsOut,
     InstanceExecOut,
     InstanceExecRequest,
+    InstancePasswordUpdate,
+    InstancePasswordUpdateResult,
     InstanceOut,
     InstanceReplaceRequest,
     InstanceSettingsUpdate,
@@ -30,7 +32,7 @@ from app.schemas import (
 )
 from app.security import decrypt_secret, encrypt_secret
 from app.services import lightsail as ls
-from app.services import instance_cache
+from app.services import instance_cache, instance_maintenance
 from app.services import node_endpoint, notifications, remote_exec, startup_script as startup_scripts, xiaov2board
 from app.services.ip_monitor import probe_tcp, wait_until_reachable
 from app.services.operation_locks import instance_operation_lock
@@ -608,6 +610,102 @@ async def exec_command(
         timed_out=result.timed_out,
         duration_ms=result.duration_ms,
     )
+
+
+@router.post("/{region}/{name}/open-ports", response_model=OperationResult)
+async def reopen_ports(
+    region: str,
+    name: str,
+    user: User = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+    credential_id: int | None = Query(None),
+) -> OperationResult:
+    _reject_external_aws_operation(db, user.id, region, name, credential_id, "开放端口")
+    ak, sk, cred = _keys(user, credential_id)
+    lock = instance_operation_lock(user.id, cred.id, region, name)
+    if not lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="该实例正在执行其他操作")
+    try:
+        raw = await asyncio.to_thread(ls.get_instance, ak, sk, region, name)
+        if raw.get("state") != "running":
+            raise HTTPException(status_code=400, detail="请先开机并等待实例运行后再开放端口")
+        await asyncio.to_thread(instance_maintenance.open_ports, ak, sk, region, name)
+        _log(db, user.id, "open_instance_ports", region, name, "success", f"全部协议和 IPv4/IPv6 端口已放行并读回校验 (credential=#{cred.id})")
+        db.commit()
+        return OperationResult(region=region, name=name, message="全部防火墙端口已开放并验证")
+    except ls.LightsailError as exc:
+        _log(db, user.id, "open_instance_ports", region, name, "error", exc.message)
+        db.commit()
+        raise HTTPException(status_code=400, detail=exc.message) from exc
+    finally:
+        lock.release()
+
+
+@router.post("/{region}/{name}/password", response_model=InstancePasswordUpdateResult)
+async def update_login_password(
+    region: str,
+    name: str,
+    body: InstancePasswordUpdate,
+    user: User = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+    credential_id: int | None = Query(None),
+) -> InstancePasswordUpdateResult:
+    _reject_external_aws_operation(db, user.id, region, name, credential_id, "修改密码")
+    try:
+        ls._validate_instance_password(body.new_password, windows=False)
+    except ls.LightsailError as exc:
+        raise HTTPException(status_code=422, detail=exc.message) from exc
+    ak, sk, cred = _keys(user, credential_id)
+    lock = instance_operation_lock(user.id, cred.id, region, name)
+    if not lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="该实例正在执行其他操作")
+    exec_key = (user.id, cred.id, region, name)
+    owns_exec_slot = False
+    try:
+        if exec_key in _exec_running:
+            raise HTTPException(status_code=409, detail="请等待正在执行的远程命令结束")
+        _exec_running.add(exec_key)
+        owns_exec_slot = True
+        raw = await asyncio.to_thread(ls.get_instance, ak, sk, region, name)
+        if ls._is_windows_platform(None, raw.get("blueprint_id")):
+            raise HTTPException(status_code=400, detail="在线修改密码目前支持 Linux 实例")
+        if raw.get("state") != "running" or not raw.get("public_ip"):
+            raise HTTPException(status_code=400, detail="实例需运行并具有公网 IP")
+        setting = get_setting(db, user.id, region, name, cred.id)
+        current_password = None if body.use_temporary_key else body.current_password
+        if not body.use_temporary_key and not current_password and setting and setting.root_password_enc:
+            try:
+                current_password = decrypt_secret(setting.root_password_enc)
+            except RuntimeError:
+                raise HTTPException(status_code=400, detail="原密码无法解密，请填写当前 root 密码")
+        access = None
+        if not current_password:
+            access = await asyncio.to_thread(instance_maintenance.temporary_access, ak, sk, region, name)
+        encrypted = encrypt_secret(body.new_password)
+        verified = await instance_maintenance.change_password(
+            raw["public_ip"], body.new_password, current_password=current_password, access=access
+        )
+        if setting is None:
+            setting = InstanceSetting(
+                user_id=user.id, credential_id=cred.id, region=region,
+                instance_name=name, auto_stop_on_limit=bool(user.auto_stop_on_limit_default),
+            )
+            db.add(setting)
+        setting.root_password_enc = encrypted
+        message = "登录密码已修改、加密保存，并验证新密码可登录" if verified else "修改指令已完成，新密码已加密保存；SSH 登录校验未通过，请检查 SSH 配置或网络后使用新密码核对"
+        _log(db, user.id, "update_instance_password", region, name, "success" if verified else "partial", f"{message} (credential=#{cred.id})")
+        db.commit()
+        instance_cache.drop((user.id, cred.id))
+        return InstancePasswordUpdateResult(region=region, name=name, message=message, password_verified=verified)
+    except (ls.LightsailError, remote_exec.RemoteExecError) as exc:
+        message = exc.message
+        _log(db, user.id, "update_instance_password", region, name, "error", message)
+        db.commit()
+        raise HTTPException(status_code=400, detail=message) from exc
+    finally:
+        if owns_exec_slot:
+            _exec_running.discard(exec_key)
+        lock.release()
 
 
 @router.post("", response_model=CreateInstanceResponse)
