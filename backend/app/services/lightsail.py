@@ -628,6 +628,55 @@ def open_all_instance_ports(client, instance_name: str) -> None:
         )
 
 
+def _create_instances_with_network_retry(client, create_kwargs: dict[str, Any]) -> int:
+    """Retry AWS network-initialization rejection only after checking the same name."""
+    name = create_kwargs["instanceNames"][0]
+    for attempt in range(3):
+        try:
+            client.create_instances(**create_kwargs)
+            return attempt
+        except ClientError as exc:
+            error = exc.response.get("Error", {})
+            retryable = (
+                error.get("Code") == "InvalidInputException"
+                and "trouble with your network settings" in error.get("Message", "").lower()
+            )
+            if not retryable:
+                raise
+            if attempt < 2:
+                time.sleep(5 * (attempt + 1))
+            try:
+                response = client.get_instance(instanceName=name)
+            except ClientError as lookup_error:
+                if lookup_error.response.get("Error", {}).get("Code") not in {"NotFoundException", "NotFound"}:
+                    raise LightsailError(
+                        "AWS 返回网络配置错误，随后无法核对实例状态，已停止重试。请先刷新实例列表检查。",
+                        code="CreateStatusUnknown",
+                    ) from lookup_error
+            except Exception as lookup_error:
+                raise LightsailError(
+                    "AWS 返回网络配置错误，实例状态核对失败，已停止重试。请先刷新实例列表检查。",
+                    code="CreateStatusUnknown",
+                ) from lookup_error
+            else:
+                if (response.get("instance") or {}).get("name") == name:
+                    raise LightsailError(
+                        f"AWS 返回网络配置错误，但已发现同名实例 {name}，已停止重试。请先到实例列表核对，再补齐端口和密码。",
+                        code="CreateNeedsReconciliation",
+                    ) from exc
+                raise LightsailError(
+                    "AWS 返回网络配置错误，实例状态尚未确认，已停止重试。请先刷新实例列表检查。",
+                    code="CreateStatusUnknown",
+                ) from exc
+            if attempt == 2:
+                raise LightsailError(
+                    "AWS 网络配置错误，已使用原名称重试 2 次仍失败，目前尚未查询到该实例。请稍后刷新列表核对后再补开。",
+                    code="CreateNetworkInitializationFailed",
+                ) from exc
+            logger.warning("AWS 网络配置初始化失败，核对未发现实例 %s，准备第 %s 次重试", name, attempt + 1)
+    raise LightsailError("实例创建状态未确认")
+
+
 def create_instance(
     access_key_id: str,
     secret_access_key: str,
@@ -668,7 +717,7 @@ def create_instance(
         if user_data:
             create_kwargs["userData"] = user_data
 
-        client.create_instances(**create_kwargs)
+        create_retries = _create_instances_with_network_retry(client, create_kwargs)
 
         # 必须等到 running 再改防火墙：pending/unknown 期间 AWS 会拒绝
         _wait_instance_running(client, instance_name)
@@ -698,6 +747,8 @@ def create_instance(
                 static_ip_error = True
 
         parts = ["实例创建请求已提交"]
+        if create_retries:
+            parts.append(f"AWS 网络配置异常已按原名称重试 {create_retries} 次后恢复")
         if firewall_opened:
             parts.append("已开放全部防火墙端口(0-65535)")
         elif open_all_ports and firewall_error:
