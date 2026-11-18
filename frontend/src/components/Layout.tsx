@@ -67,6 +67,7 @@ export default function AppLayout() {
       ...(admin ? [
         link('/integrations', <ApiOutlined />, '面板与集成'),
         link('/users', <TeamOutlined />, '用户管理'),
+        link('/organization', <TeamOutlined />, 'AWS 组织子账户'),
       ] : []),
     ]),
   ]

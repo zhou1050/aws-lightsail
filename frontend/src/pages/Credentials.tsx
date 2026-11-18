@@ -15,6 +15,7 @@ import {
 } from 'antd'
 import PageHeader, { FORM_MAX_WIDTH, PageContainer } from '../components/PageHeader'
 import { useEffect, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import api, { CredentialItem, CredentialOut, getErrorMessage } from '../api/client'
 import AccountPlanControl from '../components/AccountPlanControl'
 import RegionManager from '../components/RegionManager'
@@ -35,7 +36,8 @@ function tierColor(tier?: string | null): string {
 }
 
 export default function CredentialsPage() {
-  const { refreshMe } = useAuth()
+  const { refreshMe, user } = useAuth()
+  const navigate = useNavigate()
   const [items, setItems] = useState<CredentialItem[]>([])
   const [loading, setLoading] = useState(true)
   const [billingCredential, setBillingCredential] = useState<CredentialItem | null>(null)
@@ -204,6 +206,7 @@ export default function CredentialsPage() {
                   <Button size="small" onClick={() => setBillingCredential(row)}>查看账单</Button>
                   <RegionManager credentialId={row.id} label={row.account_label || undefined} />
                   <AccountPlanControl credential={row} />
+                  {user?.is_admin && <Button size="small" onClick={() => navigate(`/organization?credential_id=${row.id}`)}>组织子账户</Button>}
                   <Popconfirm
                     title="确认删除该凭证？"
                     description="相关本地限额设置与流量记录会一并删除。"

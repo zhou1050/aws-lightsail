@@ -291,6 +291,36 @@ class InstanceCredentialsOut(BaseModel):
     root_password: str | None = None
 
 
+class OrganizationAccountCreate(BaseModel):
+    account_name: str = Field(min_length=1, max_length=50, pattern=r"^[\x20-\x7e]+$")
+    email: str = Field(min_length=6, max_length=64)
+    confirm_billing: bool = False
+
+    @field_validator("account_name")
+    @classmethod
+    def strip_account_name(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("账户名称不能为空")
+        return value
+
+    @field_validator("email")
+    @classmethod
+    def validate_account_email(cls, value: str) -> str:
+        import re
+
+        value = value.strip()
+        if not value.isascii() or value.count("@") != 1:
+            raise ValueError("请填写有效的 ASCII 邮箱地址")
+        local, domain = value.split("@")
+        forbidden = {chr(34), chr(39), chr(92)} | set("()<>[]:;,|%&")
+        if not local or local.startswith(".") or any(ch.isspace() or ch in forbidden for ch in local):
+            raise ValueError("邮箱本地部分不符合 AWS 规则")
+        if "." not in domain or not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?", domain):
+            raise ValueError("邮箱域名不符合 AWS 规则")
+        return value
+
+
 class AccountPlanUpgradeRequest(BaseModel):
     confirm_paid: bool = False
 
