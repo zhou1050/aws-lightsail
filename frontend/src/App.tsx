@@ -6,6 +6,7 @@ import AppLayout from './components/Layout'
 
 const LoginPage = lazy(() => import('./pages/Login'))
 const DashboardPage = lazy(() => import('./pages/Dashboard'))
+const ResourcesPage = lazy(() => import('./pages/Resources'))
 const InstancesPage = lazy(() => import('./pages/Instances'))
 const CreateInstancePage = lazy(() => import('./pages/CreateInstance'))
 const InstanceDetailPage = lazy(() => import('./pages/InstanceDetail'))
@@ -54,6 +55,7 @@ export default function App() {
         >
           <Route index element={<DashboardPage />} />
           <Route path="instances" element={<InstancesPage />} />
+          <Route path="resources" element={<ResourcesPage />} />
           <Route path="instances/:region/:name" element={<InstanceDetailPage />} />
           <Route path="create" element={<CreateInstancePage />} />
           <Route path="traffic" element={<TrafficPage />} />
