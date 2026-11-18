@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.deps import get_current_user
+from app.deps import get_current_admin, get_current_user
 from app.models import AwsCredential, OperationLog, User
 from app.schemas import (
     CredentialCreate,
@@ -13,7 +13,7 @@ from app.schemas import (
     CredentialUpdate,
 )
 from app.security import decrypt_secret, encrypt_secret, mask_access_key
-from app.services import billing, lightsail as ls
+from app.services import account_regions, billing, lightsail as ls
 
 router = APIRouter(prefix="/credentials", tags=["credentials"])
 
@@ -246,6 +246,54 @@ def validate_one(
     db.commit()
     db.refresh(cred)
     return _item(cred)
+
+
+def _owned_region_credential(db: Session, user: User, credential_id: int):
+    cred = db.query(AwsCredential).filter_by(id=credential_id, user_id=user.id).first()
+    if cred is None:
+        raise HTTPException(status_code=404, detail="凭证不存在")
+    try:
+        return cred, decrypt_secret(cred.access_key_id_enc), decrypt_secret(cred.secret_access_key_enc)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail="无法解密 AWS 凭证") from exc
+
+
+@router.get("/{credential_id}/regions")
+def list_account_regions(
+    credential_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[dict]:
+    _, ak, sk = _owned_region_credential(db, user, credential_id)
+    try:
+        return account_regions.list_regions(ak, sk)
+    except ls.LightsailError as exc:
+        raise HTTPException(status_code=403 if exc.code == "AccessDenied" else 400, detail=exc.message) from exc
+
+
+@router.post("/{credential_id}/regions/{region}/enable")
+def enable_account_region(
+    credential_id: int,
+    region: str,
+    user: User = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> dict:
+    _, ak, sk = _owned_region_credential(db, user, credential_id)
+    try:
+        result = account_regions.enable_region(ak, sk, region)
+        db.add(OperationLog(
+            user_id=user.id, action="enable_region", region=region,
+            status="success", message=f"{result['message']} (credential=#{credential_id})",
+        ))
+        db.commit()
+        return result
+    except ls.LightsailError as exc:
+        db.add(OperationLog(
+            user_id=user.id, action="enable_region", region=region,
+            status="error", message=f"{exc.message} (credential=#{credential_id})",
+        ))
+        db.commit()
+        raise HTTPException(status_code=403 if exc.code == "AccessDenied" else 400, detail=exc.message) from exc
 
 
 @router.post("/{credential_id}/billing")

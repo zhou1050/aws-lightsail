@@ -16,9 +16,10 @@ import {
   message,
 } from 'antd'
 import PageHeader, { FORM_MAX_WIDTH, PageContainer } from '../components/PageHeader'
+import RegionManager from '../components/RegionManager'
 import StartupScriptHints from '../components/StartupScriptHints'
 import VariablesEditor, { rowsToVariables } from '../components/VariablesEditor'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import api, { CredentialItem, CredentialOut, getErrorMessage } from '../api/client'
 import { useAuth } from '../auth/AuthContext'
@@ -92,14 +93,17 @@ function blueprintLabel(b: Blueprint): string {
 export default function CreateInstancePage() {
   const { user } = useAuth()
   const [form] = Form.useForm()
+  const catalogSequence = useRef(0)
   const [creds, setCreds] = useState<CredentialItem[]>([])
   const [regions, setRegions] = useState<Region[]>([])
   const [bundles, setBundles] = useState<Bundle[]>([])
   const [blueprints, setBlueprints] = useState<Blueprint[]>([])
   const [panelNodes, setPanelNodes] = useState<PanelNode[]>([])
+  const [catalogWarning, setCatalogWarning] = useState('')
   const [loadingMeta, setLoadingMeta] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [selectedPlatform, setSelectedPlatform] = useState<string | undefined>()
+  const selectedCredentialId = Form.useWatch('credential_id', form)
   const selectedNodeBinding = Form.useWatch('node_binding', form)
   const navigate = useNavigate()
   const batch = Form.useWatch('create_mode', form) === 'batch'
@@ -149,11 +153,18 @@ export default function CreateInstancePage() {
   }, [user?.is_admin])
 
   const loadRegions = async (credentialId: number) => {
+    catalogSequence.current++
+    setBundles([])
+    setBlueprints([])
+    setLoadingMeta(false)
+    form.setFieldsValue({ region: undefined, blueprint_id: undefined, bundle_id: undefined })
     try {
       const res = await api.get<Region[]>('/catalog/regions', {
         params: { credential_id: credentialId },
       })
+      if (form.getFieldValue('credential_id') !== credentialId) return
       setRegions(res.data)
+      setCatalogWarning('')
       setBundles([])
       setBlueprints([])
       form.setFieldsValue({ region: undefined, blueprint_id: undefined, bundle_id: undefined })
@@ -163,16 +174,31 @@ export default function CreateInstancePage() {
   }
 
   const loadCatalog = async (region: string, credentialId: number) => {
+    const sequence = ++catalogSequence.current
     setLoadingMeta(true)
+    setBundles([])
+    setBlueprints([])
+    setCatalogWarning('')
     form.setFieldsValue({ blueprint_id: undefined, bundle_id: undefined, password: undefined, password_confirm: undefined })
     setSelectedPlatform(undefined)
     try {
+      const status = await api.get<{ name: string; status: string }[]>(`/credentials/${credentialId}/regions`)
+        .then((response) => response.data.find((item) => item.name === region)?.status)
+        .catch(() => undefined)
+      if (sequence !== catalogSequence.current) return
+      if (status && ['DISABLED', 'ENABLING', 'DISABLING'].includes(status)) {
+        setCatalogWarning(status === 'DISABLED'
+          ? '该凭证尚未启用此区域，请进入「区域管理」启用。'
+          : '该区域正在变更，请在「区域管理」等待已启用后再选择套餐。')
+        return
+      }
       const [bRes, pRes] = await Promise.all([
         api.get<Bundle[]>('/catalog/bundles', { params: { region, credential_id: credentialId } }),
         api.get<Blueprint[]>('/catalog/blueprints', {
           params: { region, credential_id: credentialId },
         }),
       ])
+      if (sequence !== catalogSequence.current) return
       setBundles(bRes.data.filter((b) => b.is_active !== false))
       const bps = pRes.data.filter((b) => b.is_active !== false)
       bps.sort((a, c) => {
@@ -186,9 +212,9 @@ export default function CreateInstancePage() {
       })
       setBlueprints(bps)
     } catch (err) {
-      message.error(getErrorMessage(err))
+      if (sequence === catalogSequence.current) message.error(getErrorMessage(err))
     } finally {
-      setLoadingMeta(false)
+      if (sequence === catalogSequence.current) setLoadingMeta(false)
     }
   }
 
@@ -319,6 +345,19 @@ export default function CreateInstancePage() {
               }}
             />
           </Form.Item>
+
+          {catalogWarning && <Alert type="warning" showIcon style={{ marginBottom: 12 }} message={catalogWarning} />}
+          {selectedCredentialId && <div style={{ marginBottom: 24 }}>
+            <RegionManager
+              key={selectedCredentialId}
+              credentialId={selectedCredentialId}
+              label={creds.find((item) => item.id === selectedCredentialId)?.account_label || undefined}
+              onCloseReady={(enabled) => {
+                const region = form.getFieldValue('region')
+                if (region && enabled.includes(region)) void loadCatalog(region, selectedCredentialId)
+              }}
+            />
+          </div>}
 
           <Form.Item name="create_mode" label="开通方式">
             <Radio.Group>
