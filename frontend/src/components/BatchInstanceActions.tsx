@@ -2,9 +2,10 @@ import { Alert, Button, Form, InputNumber, Modal, Radio, Space, Switch, Table, T
 import { useEffect, useState } from 'react'
 import api, { getErrorMessage, type Instance } from '../api/client'
 import { runBatch } from '../utils/batchCreate'
+import { useAuth } from '../auth/AuthContext'
 
 type ExportFormat = 'xlsx' | 'json'
-type Action = 'start' | 'stop' | 'limit' | 'export'
+type Action = 'start' | 'stop' | 'limit' | 'export' | 'check-ports' | 'open-ports'
 type Limits = { monthly_limit_gb: number; auto_stop_on_limit: boolean }
 type Result = { status: 'success' | 'warning' | 'error' | 'waiting'; detail: string }
 
@@ -13,10 +14,12 @@ const actions = {
   stop: '批量关机',
   limit: '批量设置流量门限',
   export: '导出设备信息',
+  'check-ports': '批量检查端口',
+  'open-ports': '批量开放端口',
 }
 const resultLabels = {
   success: { label: '已处理', color: 'success' },
-  warning: { label: '部分信息缺失', color: 'warning' },
+  warning: { label: '需处理', color: 'warning' },
   error: { label: '请求失败', color: 'error' },
   waiting: { label: '等待结果', color: 'processing' },
 }
@@ -98,6 +101,7 @@ export default function BatchInstanceActions({
   disabled: boolean
   onUpdate: (instance: Instance, updates: Partial<Instance>) => void
 }) {
+  const { user } = useAuth()
   const [form] = Form.useForm<Limits>()
   const [exportFormat, setExportFormat] = useState<ExportFormat>('xlsx')
   const [exportError, setExportError] = useState(false)
@@ -105,7 +109,7 @@ export default function BatchInstanceActions({
   const [running, setRunning] = useState(false)
   const [results, setResults] = useState<(Result & { key: number; label: string })[]>([])
   const targets = selected.filter((row) =>
-    action === 'start' ? row.state === 'stopped' : action === 'stop' ? row.state === 'running' : true,
+    action === 'start' ? row.state === 'stopped' : action === 'stop' || action === 'open-ports' ? row.state === 'running' : true,
   )
 
   useEffect(() => {
@@ -140,6 +144,31 @@ export default function BatchInstanceActions({
       await runBatch(targets, async (row): Promise<Result> => {
         const params = { credential_id: row.credential_id }
         const url = `/instances/${encodeURIComponent(row.region)}/${encodeURIComponent(row.name)}`
+        if (action === 'check-ports') {
+          try {
+            const { data } = await api.get<{ all_open: boolean; ipv4_all_open: boolean; ipv6_all_open: boolean; checked_at: string }>(
+              `${url}/firewall`, { params },
+            )
+            onUpdate(row, { firewall_all_open: data.all_open, firewall_checked_at: data.checked_at, firewall_error: undefined })
+            return {
+              status: data.all_open ? 'success' : 'warning',
+              detail: data.all_open ? '全部开放' : `未全部开放（IPv4：${data.ipv4_all_open ? '全部开放' : '未全部开放'}，IPv6：${data.ipv6_all_open ? '全部开放' : '未全部开放'}）`,
+            }
+          } catch (reason) {
+            onUpdate(row, { firewall_all_open: undefined, firewall_checked_at: undefined, firewall_error: getErrorMessage(reason) })
+            throw reason
+          }
+        }
+        if (action === 'open-ports') {
+          try {
+            const { data } = await api.post<{ message: string }>(`${url}/open-ports`, null, { params, timeout: 180000 })
+            onUpdate(row, { firewall_all_open: true, firewall_checked_at: new Date().toISOString(), firewall_error: undefined })
+            return { status: 'success', detail: data.message }
+          } catch (reason) {
+            onUpdate(row, { firewall_all_open: undefined, firewall_checked_at: undefined, firewall_error: getErrorMessage(reason) })
+            throw reason
+          }
+        }
         if (action === 'limit' && limits) {
           await api.patch(`${url}/settings`, limits, { params })
           onUpdate(row, limits)
@@ -189,6 +218,10 @@ export default function BatchInstanceActions({
 
   return <>
     <Space wrap>
+      {user?.is_admin && <>
+        <Button disabled={disabled || !selected.length} onClick={() => setAction('check-ports')}>批量检查端口</Button>
+        <Button disabled={disabled || !selected.some((row) => row.state === 'running')} onClick={() => setAction('open-ports')}>批量开放端口</Button>
+      </>}
       <Button disabled={disabled || !selected.some((row) => row.state === 'stopped')} onClick={() => setAction('start')}>
         批量开机
       </Button>
@@ -234,6 +267,10 @@ export default function BatchInstanceActions({
       </> : <>
         <p>将处理 {targets.length} 台实例。{targets.length < selected.length
           ? `另有 ${selected.length - targets.length} 台因当前状态不匹配而跳过。` : ''}</p>
+        {action === 'open-ports' && <Alert type="warning" showIcon
+          message="将向任意 IPv4/IPv6 地址开放全部协议的 0–65535 端口，完成后读回验证。" />}
+        {action === 'check-ports' && <Alert type="info" showIcon
+          message="读取 AWS 当前公网防火墙规则，检查所有协议与 IPv4/IPv6 是否全部放行。该结果不包含服务器内部防火墙。" />}
         {action === 'limit' && <Form form={form} preserve={false} layout="vertical" initialValues={{ auto_stop_on_limit: true }}>
           <Form.Item name="monthly_limit_gb" label="每台月流量门限（GB）" rules={[
             { required: true, type: 'number', min: 1, message: '请输入至少 1 GB 的月流量门限' },

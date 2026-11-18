@@ -37,6 +37,35 @@ class FirewallMaintenanceTest(unittest.TestCase):
         self.assertNotIn("secret-aws-response", str(error.exception))
 
 
+class FirewallSummaryTest(unittest.TestCase):
+    def test_separate_ipv4_and_ipv6_rules_cover_both_families(self):
+        ipv4 = {**ALL_PORTS[0], "ipv6Cidrs": []}
+        ipv6 = {**ALL_PORTS[0], "cidrs": []}
+        self.assertTrue(maintenance.summarize_ports([ipv4, ipv6])["all_open"])
+
+    def test_only_ipv4_is_not_all_open(self):
+        rule = {**ALL_PORTS[0], "ipv6Cidrs": []}
+        result = maintenance.summarize_ports([rule])
+        self.assertTrue(result["ipv4_all_open"])
+        self.assertFalse(result["ipv6_all_open"])
+        self.assertFalse(result["all_open"])
+
+    def test_default_tcp_ports_and_restricted_cidrs_not_all_open(self):
+        for rules in (
+            [],
+            [{"protocol": "tcp", "state": "open", "fromPort": 0, "toPort": 65535, "cidrs": ["0.0.0.0/0"], "ipv6Cidrs": ["::/0"]}],
+            [{**ALL_PORTS[0], "state": "closed"}],
+            [{**ALL_PORTS[0], "cidrs": ["192.0.2.0/24"]}],
+        ):
+            self.assertFalse(maintenance.summarize_ports(rules)["all_open"])
+
+    def test_aws_read_failure_is_error_instead_of_closed_status(self):
+        with patch.object(ls, "make_client") as make:
+            make.return_value.get_instance_port_states.side_effect = RuntimeError("AWS read failed")
+            with self.assertRaises(ls.LightsailError):
+                maintenance.check_ports("ak", "sk", "region", "name")
+
+
 class PasswordMaintenanceTest(unittest.IsolatedAsyncioTestCase):
     async def test_password_sent_on_stdin_and_nonzero_exit_fails(self):
         conn = MagicMock()
@@ -114,5 +143,5 @@ class PasswordMaintenanceTest(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn((1, 2, "region", "name"), instances._exec_running)
 
     def test_routes_require_admin(self):
-        for route in (instances.update_login_password, instances.reopen_ports):
+        for route in (instances.update_login_password, instances.reopen_ports, instances.check_firewall):
             self.assertIs(inspect.signature(route).parameters["user"].default.dependency, get_current_admin)

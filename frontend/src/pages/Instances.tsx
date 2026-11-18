@@ -10,6 +10,7 @@ import {
   Table,
   Tag,
   Typography,
+  Tooltip,
   message,
   Modal,
   Card,
@@ -229,6 +230,14 @@ export default function InstancesPage() {
       {row.public_ip || '-'}
       {row.is_static_ip ? <Tag style={{ marginLeft: 6 }}>静态</Tag> : null}
     </span>
+  )
+
+  const renderFirewall = (row: Instance) => (
+    <Tooltip title={row.firewall_error || (row.firewall_checked_at ? `检查于 ${new Date(row.firewall_checked_at).toLocaleString()}` : '勾选实例后批量检查 AWS 防火墙规则')}>
+      <Tag color={row.firewall_error ? 'error' : row.firewall_all_open === true ? 'success' : row.firewall_all_open === false ? 'warning' : undefined}>
+        {row.firewall_error ? '检查失败' : row.firewall_all_open === true ? '全部开放' : row.firewall_all_open === false ? '未全部开放' : '未检查'}
+      </Tag>
+    </Tooltip>
   )
 
   const renderTraffic = (row: Instance) => {
@@ -460,6 +469,10 @@ export default function InstancesPage() {
           >
             全选{filterRegion !== 'all' ? '筛选结果' : filterCred === 'all' ? '全部凭证' : '当前凭证'}（{selectableRows.length} 台）
           </Button>
+          {user?.is_admin && <Button
+            disabled={loading || !selectableRows.some((row) => row.firewall_all_open === false)}
+            onClick={() => setSelectedKeys(selectableRows.filter((row) => row.firewall_all_open === false).map(rowKey))}
+          >选择未全部开放</Button>}
           <Typography.Text>已选 {selected.length} 台</Typography.Text>
           {!!selectedKeys.length && <Button type="link" onClick={() => setSelectedKeys([])}>清除选择</Button>}
           <BatchInstanceActions
@@ -518,6 +531,7 @@ export default function InstancesPage() {
               <Space direction="vertical" size={4} style={{ width: '100%' }}>
                 <div>公网 IP：{renderIp(row)}</div>
                 <div>当月流量：{renderTraffic(row)}</div>
+                <div>防火墙：{renderFirewall(row)}</div>
                 {renderLinkage(row)}
               </Space>
               <div style={{ borderTop: '1px solid #f0f0f0', marginTop: 12, paddingTop: 12 }}>
@@ -569,6 +583,7 @@ export default function InstancesPage() {
                 render: (state: string) => <Tag color={stateColor[state] || 'default'}>{state}</Tag>,
               },
               { title: '公网 IP', width: 170, render: (_, row) => renderIp(row) },
+              { title: '防火墙', width: 130, render: (_, row) => renderFirewall(row) },
               { title: '当月流量', width: 140, render: (_, row) => renderTraffic(row) },
               { title: '实例 / 节点联动', width: 210, render: (_, row) => renderLinkage(row) },
               { title: '操作', width: 190, render: (_, row) => renderActions(row) },

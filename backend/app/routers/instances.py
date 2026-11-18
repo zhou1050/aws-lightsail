@@ -612,6 +612,22 @@ async def exec_command(
     )
 
 
+@router.get("/{region}/{name}/firewall")
+async def check_firewall(
+    region: str,
+    name: str,
+    user: User = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+    credential_id: int | None = Query(None),
+) -> dict:
+    _reject_external_aws_operation(db, user.id, region, name, credential_id, "检查防火墙")
+    ak, sk, cred = _keys(user, credential_id)
+    try:
+        return await asyncio.to_thread(instance_maintenance.check_ports, ak, sk, region, name)
+    except ls.LightsailError as exc:
+        raise HTTPException(status_code=400, detail=exc.message) from exc
+
+
 @router.post("/{region}/{name}/open-ports", response_model=OperationResult)
 async def reopen_ports(
     region: str,

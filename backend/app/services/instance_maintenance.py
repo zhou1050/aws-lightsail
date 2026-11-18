@@ -11,17 +11,34 @@ def open_ports(access_key: str, secret_key: str, region: str, name: str) -> None
     error = ls._open_ports_with_retry(client, name)
     if error:
         raise ls.LightsailError(error)
-    rules = client.get_instance_port_states(instanceName=name).get("portStates") or []
-    if not any(
-        rule.get("protocol") in {"-1", "all"}
+    status = check_ports(access_key, secret_key, region, name)
+    if not status["all_open"]:
+        raise ls.LightsailError("防火墙读回规则未完整放行全部协议和 IPv4/IPv6，请检查 AWS 控制台")
+
+
+def summarize_ports(rules: list[dict]) -> dict:
+    full_rules = [
+        rule for rule in rules
+        if rule.get("protocol") in {"-1", "all"}
         and rule.get("fromPort") == 0
         and rule.get("toPort") == 65535
         and rule.get("state") == "open"
-        and "0.0.0.0/0" in (rule.get("cidrs") or [])
-        and "::/0" in (rule.get("ipv6Cidrs") or [])
-        for rule in rules
-    ):
-        raise ls.LightsailError("防火墙读回规则未完整放行全部协议和 IPv4/IPv6，请检查 AWS 控制台")
+    ]
+    ipv4 = any("0.0.0.0/0" in (rule.get("cidrs") or []) for rule in full_rules)
+    ipv6 = any("::/0" in (rule.get("ipv6Cidrs") or []) for rule in full_rules)
+    return {"all_open": ipv4 and ipv6, "ipv4_all_open": ipv4, "ipv6_all_open": ipv6}
+
+
+def check_ports(access_key: str, secret_key: str, region: str, name: str) -> dict:
+    from datetime import datetime, timezone
+
+    client = ls.make_client(access_key, secret_key, region)
+    try:
+        rules = client.get_instance_port_states(instanceName=name).get("portStates") or []
+    except Exception as exc:
+        ls._raise_from_aws(exc)
+        raise
+    return {**summarize_ports(rules), "checked_at": datetime.now(timezone.utc)}
 
 
 def temporary_access(access_key: str, secret_key: str, region: str, name: str) -> dict:

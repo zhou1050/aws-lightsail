@@ -94,6 +94,9 @@ export interface InstanceTraffic {
 }
 
 export interface Instance {
+  firewall_all_open?: boolean
+  firewall_checked_at?: string
+  firewall_error?: string
   name: string
   region: string
   availability_zone?: string | null
