@@ -19,6 +19,7 @@ import { useNavigate } from 'react-router-dom'
 import api, { CredentialItem, CredentialOut, getErrorMessage } from '../api/client'
 import AccountPlanControl from '../components/AccountPlanControl'
 import RegionManager from '../components/RegionManager'
+import QuotaRequests from '../components/QuotaRequests'
 import CredentialBilling from '../components/CredentialBilling'
 import { useAuth } from '../auth/AuthContext'
 import dayjs from 'dayjs'
@@ -204,6 +205,7 @@ export default function CredentialsPage() {
                     检测配额
                   </Button>
                   <Button size="small" onClick={() => setBillingCredential(row)}>查看账单</Button>
+                  {user?.is_admin && <QuotaRequests credentialId={row.id} label={row.account_label || undefined} />}
                   <RegionManager credentialId={row.id} label={row.account_label || undefined} />
                   <AccountPlanControl credential={row} />
                   {user?.is_admin && <Button size="small" onClick={() => navigate(`/organization?credential_id=${row.id}`)}>组织子账户</Button>}

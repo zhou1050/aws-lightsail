@@ -20,6 +20,7 @@ export const operationActionMeta: Record<string, OperationMeta> = {
   view_instance_password: { label: '查看登录密码', color: 'geekblue' },
   add_credentials: { label: '新增 AWS 凭证', color: 'blue' },
   delete_credentials: { label: '删除 AWS 凭证', color: 'red' },
+  request_quota_increase: { label: '提交配额申请', color: 'blue' },
   refresh_quotas: { label: '刷新配额', color: 'green' },
   save_dnsmgr_config: { label: '保存 DNS 配置', color: 'blue' },
   save_notification_config: { label: '保存通知配置', color: 'blue' },

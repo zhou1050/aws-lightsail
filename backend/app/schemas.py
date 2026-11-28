@@ -757,3 +757,10 @@ class IpChangePlanOut(BaseModel):
     mode: str | None = None  # "panel"=改面板 host；"dns"=改 dnsmgr A 记录
     ok: bool = False
     message: str = ""
+
+
+class QuotaIncreaseRequest(BaseModel):
+    region: str = Field(pattern=r"^[a-z]{2}(?:-[a-z]+)+-\d+$", max_length=40)
+    quota_code: str = Field(pattern=r"^[a-zA-Z][a-zA-Z0-9-]{1,127}$")
+    desired_value: float = Field(gt=0, le=10_000_000_000, allow_inf_nan=False)
+    confirm_submit: bool = False

@@ -17,6 +17,7 @@ import {
 } from 'antd'
 import PageHeader, { FORM_MAX_WIDTH, PageContainer } from '../components/PageHeader'
 import RegionManager from '../components/RegionManager'
+import QuotaRequests from '../components/QuotaRequests'
 import StartupScriptHints from '../components/StartupScriptHints'
 import VariablesEditor, { rowsToVariables } from '../components/VariablesEditor'
 import { useEffect, useRef, useState } from 'react'
@@ -658,6 +659,11 @@ export default function CreateInstancePage() {
               ? '如有请求报错，请先到实例列表核对 AWS 是否已创建同名实例，再决定是否补开。'
               : undefined}
         />
+        {!submitting && selectedCredentialId && batchRows.some((row) => /quota|配额/i.test(row.message || '')) && <div style={{ marginBottom: 16 }}>
+          <QuotaRequests credentialId={selectedCredentialId}
+            label={creds.find((c) => c.id === selectedCredentialId)?.account_label || undefined}
+            initialRegion={form.getFieldValue('region')} />
+        </div>}
         <Table
           size="small"
           rowKey="name"

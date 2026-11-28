@@ -8,13 +8,14 @@ from app.deps import get_current_admin, get_current_user
 from app.models import AwsCredential, OperationLog, User
 from app.schemas import (
     AccountPlanUpgradeRequest,
+    QuotaIncreaseRequest,
     CredentialCreate,
     CredentialItem,
     CredentialOut,
     CredentialUpdate,
 )
 from app.security import decrypt_secret, encrypt_secret, mask_access_key
-from app.services import account_plan, account_regions, billing, lightsail as ls
+from app.services import account_plan, account_regions, billing, quota_requests, lightsail as ls
 from app.services.operation_locks import instance_operation_lock
 
 router = APIRouter(prefix="/credentials", tags=["credentials"])
@@ -485,3 +486,47 @@ def put_compat(
     db.commit()
     db.refresh(user)
     return _list_out(user)
+
+
+@router.get("/{credential_id}/quota-requests")
+def list_quota_requests(
+    credential_id: int, region: str, response: Response,
+    user: User = Depends(get_current_admin), db: Session = Depends(get_db),
+) -> dict:
+    _, ak, sk = _owned_credential(db, user, credential_id)
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return quota_requests.overview(ak, sk, region)
+    except ls.LightsailError as exc:
+        raise HTTPException(status_code=400, detail=exc.message) from exc
+
+
+@router.post("/{credential_id}/quota-requests")
+def submit_quota_request(
+    credential_id: int, body: QuotaIncreaseRequest,
+    user: User = Depends(get_current_admin), db: Session = Depends(get_db),
+) -> dict:
+    if not body.confirm_submit:
+        raise HTTPException(status_code=400, detail="请确认向 AWS 提交配额提升申请")
+    _, ak, sk = _owned_credential(db, user, credential_id)
+    lock = instance_operation_lock(user.id, credential_id, body.region, "quota-" + body.quota_code)
+    if not lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="正在提交该配额的申请，请稍后刷新记录")
+    try:
+        result = quota_requests.submit(ak, sk, body.region, body.quota_code, body.desired_value)
+        db.add(OperationLog(
+            user_id=user.id, action="request_quota_increase", region=body.region,
+            target=result["request_id"], status="success",
+            message=f"配额申请 {result['status']} (credential=#{credential_id})",
+        ))
+        db.commit()
+        return result
+    except ls.LightsailError as exc:
+        db.add(OperationLog(
+            user_id=user.id, action="request_quota_increase", region=body.region,
+            status="error", message=f"{exc.message} (credential=#{credential_id})",
+        ))
+        db.commit()
+        raise HTTPException(status_code=403 if exc.code == "AccessDenied" else 400, detail=exc.message) from exc
+    finally:
+        lock.release()
