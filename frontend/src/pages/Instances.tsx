@@ -64,6 +64,7 @@ export default function InstancesPage() {
   const [selectedKeys, setSelectedKeys] = useState<React.Key[]>([])
   const [folderView, setFolderView] = useState(false)
   const [filterRegion, setFilterRegion] = useState('all')
+  const [filterName, setFilterName] = useState('')
   const [filterCred, setFilterCred] = useState<number | 'all'>('all')
   const [loadedFilter, setLoadedFilter] = useState<number | 'all'>('all')
   const [loading, setLoading] = useState(false)
@@ -376,7 +377,10 @@ export default function InstancesPage() {
   const activeFolder = creds.find((credential) => credential.id === filterCred)
   const credentialData = loadedFilter === filterCred ? data : []
   const regionOptions = [...new Set(credentialData.map((row) => row.region))].sort()
-  const visibleData = credentialData.filter((row) => filterRegion === 'all' || row.region === filterRegion)
+  const nameQuery = filterName.trim().toLowerCase()
+  const visibleData = credentialData.filter((row) =>
+    (filterRegion === 'all' || row.region === filterRegion) && row.name.toLowerCase().includes(nameQuery),
+  )
   const selectableRows = visibleData.filter((row) => row.credential_id != null)
   const selected = selectableRows.filter((row) => selectedKeys.includes(rowKey(row)))
   const pagination = {
@@ -394,6 +398,7 @@ export default function InstancesPage() {
     setPage(1)
     setSelectedKeys([])
     setFilterRegion('all')
+    setFilterName('')
     setFilterCred(credential)
   }
   const toggleRow = (row: Instance, checked: boolean) => {
@@ -459,6 +464,18 @@ export default function InstancesPage() {
             })),
           ]}
         />}
+        {!folderRoot && <Input
+          aria-label="名称筛选"
+          placeholder="按名称筛选，如 jp1128"
+          allowClear
+          value={filterName}
+          style={{ width: 260, maxWidth: '100%' }}
+          onChange={(event) => {
+            setFilterName(event.target.value)
+            setPage(1)
+            setSelectedKeys([])
+          }}
+        />}
       </FilterBar>
 
       {!folderRoot && <FilterBar>
@@ -467,7 +484,7 @@ export default function InstancesPage() {
             disabled={loading || !selectableRows.length || selected.length === selectableRows.length}
             onClick={() => setSelectedKeys(selectableRows.map(rowKey))}
           >
-            全选{filterRegion !== 'all' ? '筛选结果' : filterCred === 'all' ? '全部凭证' : '当前凭证'}（{selectableRows.length} 台）
+            全选{filterRegion !== 'all' || nameQuery ? '筛选结果' : filterCred === 'all' ? '全部凭证' : '当前凭证'}（{selectableRows.length} 台）
           </Button>
           {user?.is_admin && <Button
             disabled={loading || !selectableRows.some((row) => row.firewall_all_open === false)}
