@@ -628,6 +628,30 @@ def open_all_instance_ports(client, instance_name: str) -> None:
         )
 
 
+def assert_instance_missing(access_key: str, secret_key: str, region: str, name: str) -> None:
+    """Only an explicit AWS NotFound permits retrying creation."""
+    try:
+        response = make_client(access_key, secret_key, region).get_instance(instanceName=name)
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") in {"NotFoundException", "NotFound"}:
+            return
+        raise LightsailError(
+            "无法向 AWS 核对同名实例状态，已停止重试，请稍后刷新实例列表。",
+            code="CreateStatusUnknown",
+        ) from exc
+    except Exception as exc:
+        raise LightsailError(
+            "AWS 状态核对失败，已停止重试，请稍后刷新实例列表。",
+            code="CreateStatusUnknown",
+        ) from exc
+    if (response.get("instance") or {}).get("name") == name:
+        raise LightsailError(
+            f"已在 AWS 发现同名实例 {name}，未重复创建。请查看实例并检查端口、静态 IP 和登录配置。",
+            code="InstanceAlreadyExists",
+        )
+    raise LightsailError("AWS 未返回可确认的实例状态，已停止重试。", code="CreateStatusUnknown")
+
+
 def _create_instances_with_network_retry(client, create_kwargs: dict[str, Any]) -> int:
     """Retry AWS network-initialization rejection only after checking the same name."""
     name = create_kwargs["instanceNames"][0]

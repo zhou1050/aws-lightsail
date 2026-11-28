@@ -775,6 +775,8 @@ async def create_instance(
     if not lock.acquire(blocking=False):
         raise HTTPException(status_code=409, detail="该实例正在执行其他操作，请稍后")
     try:
+        if body.retry_only_if_missing:
+            await asyncio.to_thread(ls.assert_instance_missing, ak, sk, body.region, body.instance_name)
         result = await _create_instance_resource(
             ak,
             sk,
@@ -884,6 +886,8 @@ async def create_instance(
     except ls.LightsailError as exc:
         _log(db, user.id, "create_instance", body.region, body.instance_name, "error", exc.message)
         db.commit()
+        if exc.code == "InstanceAlreadyExists":
+            raise HTTPException(status_code=409, detail={"code": exc.code, "message": exc.message})
         raise HTTPException(status_code=400, detail=exc.message)
     finally:
         lock.release()

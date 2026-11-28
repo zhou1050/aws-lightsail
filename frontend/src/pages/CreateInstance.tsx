@@ -15,6 +15,7 @@ import {
   Switch,
   message,
 } from 'antd'
+import { isAxiosError } from 'axios'
 import PageHeader, { FORM_MAX_WIDTH, PageContainer } from '../components/PageHeader'
 import RegionManager from '../components/RegionManager'
 import QuotaRequests from '../components/QuotaRequests'
@@ -113,6 +114,8 @@ export default function CreateInstancePage() {
   const count = Form.useWatch('batch_count', form)
   const names = batch ? batchNames(prefix || '', start, count) : []
   const [batchRows, setBatchRows] = useState<BatchRow[] | null>(null)
+  const batchPayload = useRef<Record<string, unknown> | null>(null)
+  const batchRunning = useRef(false)
 
   useEffect(() => {
     if (!submitting || !batch) return
@@ -219,6 +222,56 @@ export default function CreateInstancePage() {
     }
   }
 
+  const runCreationBatch = async (requestedNames: string[], payload: Record<string, unknown>, retry = false) => {
+    if (batchRunning.current || !requestedNames.length) return
+    batchRunning.current = true
+    try {
+      if (retry) setBatchRows((rows) => rows?.map((row) => requestedNames.includes(row.name)
+        ? { ...row, status: 'pending', message: '正在核对 AWS 状态并重试' } : row) ?? null)
+      await runBatch(
+        requestedNames,
+        async (name) => {
+          try {
+            const response = await api.post<CreateResult>('/instances', {
+              ...payload, instance_name: name, retry_only_if_missing: retry,
+            }, { timeout: 600000 })
+            return response.data
+          } catch (reason) {
+            const detail = isAxiosError(reason) ? reason.response?.data?.detail : null
+            if (retry && detail?.code === 'InstanceAlreadyExists') {
+              return { firewall_ok: false, static_ip_name: null, message: String(detail.message) }
+            }
+            throw reason
+          }
+        },
+        (index, result) => {
+          const details: Omit<BatchRow, 'name'> = result.status === 'fulfilled'
+            ? {
+              status: !result.value.firewall_ok || (payload.allocate_static_ip && !result.value.static_ip_name)
+                ? 'warning' : 'success',
+              message: result.value.message,
+            }
+            : { status: 'error', message: getErrorMessage(result.reason) }
+          setBatchRows((rows) => rows?.map((row) => row.name === requestedNames[index] ? { ...row, ...details } : row) ?? null)
+        },
+      )
+    } finally {
+      batchRunning.current = false
+    }
+  }
+
+  const retryFailed = async (requestedNames: string[]) => {
+    if (submitting || batchRunning.current || !batchPayload.current) return
+    const failedNames = requestedNames.filter((name) => batchRows?.some((row) => row.name === name && row.status === 'error'))
+    if (!failedNames.length) return
+    setSubmitting(true)
+    try {
+      await runCreationBatch(failedNames, batchPayload.current, true)
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
   if (!user?.has_credentials) {
     return (
       <Alert
@@ -282,28 +335,11 @@ export default function CreateInstancePage() {
                 const requestedNames = batchNames(payload.instance_name, batchStart, batchCount)
                 if (!requestedNames.length) throw new Error('请检查批量名称和编号')
                 setBatchRows(requestedNames.map((name) => ({ name, status: 'pending' })))
-                await runBatch(
-                  requestedNames,
-                  async (name) => {
-                    const response = await api.post<CreateResult>('/instances', {
-                      ...payload,
-                      instance_name: name,
-                      takeover_bound_node: false,
-                      auto_change_ip: false,
-                    }, { timeout: 600000 })
-                    return response.data
-                  },
-                  (index, result) => {
-                    const details: Omit<BatchRow, 'name'> = result.status === 'fulfilled'
-                      ? {
-                        status: !result.value.firewall_ok || (payload.allocate_static_ip && !result.value.static_ip_name)
-                          ? 'warning' : 'success',
-                        message: result.value.message,
-                      }
-                      : { status: 'error', message: getErrorMessage(result.reason) }
-                    setBatchRows((rows) => rows?.map((row, i) => i === index ? { ...row, ...details } : row) ?? null)
-                  },
-                )
+                const originalPayload: Record<string, unknown> = structuredClone({
+                  ...payload, takeover_bound_node: false, auto_change_ip: false,
+                })
+                batchPayload.current = originalPayload
+                await runCreationBatch(requestedNames, originalPayload)
                 return
               }
               const res = await api.post<CreateResult>('/instances', payload, { timeout: 300000 })
@@ -642,9 +678,13 @@ export default function CreateInstancePage() {
         closable={!submitting}
         maskClosable={false}
         keyboard={!submitting}
-        onCancel={() => setBatchRows(null)}
+        onCancel={() => { setBatchRows(null); batchPayload.current = null }}
         footer={submitting ? null : [
-          <Button key="close" onClick={() => setBatchRows(null)}>关闭</Button>,
+          <Button key="retry" disabled={!batchRows.some((row) => row.status === 'error')}
+            onClick={() => void retryFailed(batchRows.filter((row) => row.status === 'error').map((row) => row.name))}>
+            重试失败项（{batchRows.filter((row) => row.status === 'error').length} 台）
+          </Button>,
+          <Button key="close" onClick={() => { setBatchRows(null); batchPayload.current = null }}>关闭</Button>,
           <Button key="list" type="primary" onClick={() => navigate('/instances')}>查看实例列表</Button>,
         ]}
       >
@@ -656,7 +696,7 @@ export default function CreateInstancePage() {
           description={submitting
             ? '请保持页面打开，剩余请求会陆续提交。'
             : batchRows.some((row) => row.status === 'error')
-              ? '如有请求报错，请先到实例列表核对 AWS 是否已创建同名实例，再决定是否补开。'
+              ? '可重试请求报错项。重试前会向 AWS 核对同名实例，已存在则跳过创建；已创建但配置需处理的实例请点击查看实例。'
               : undefined}
         />
         {!submitting && selectedCredentialId && batchRows.some((row) => /quota|配额/i.test(row.message || '')) && <div style={{ marginBottom: 16 }}>
@@ -675,6 +715,14 @@ export default function CreateInstancePage() {
             { title: '结果', dataIndex: 'status', width: 150,
               render: (status: BatchRow['status']) => <Tag color={batchStatus[status].color}>{batchStatus[status].label}</Tag> },
             { title: '详情', dataIndex: 'message' },
+            { title: '操作', width: 140, render: (_, row: BatchRow) => <>
+              {row.status === 'error' && <Button size="small" disabled={submitting}
+                onClick={() => void retryFailed([row.name])}>重试</Button>}
+              {row.status !== 'pending' && <Button size="small" type="link" disabled={submitting}
+                onClick={() => navigate(`/instances/${batchPayload.current?.region}/${row.name}?credential_id=${batchPayload.current?.credential_id || ''}`)}>
+                查看实例
+              </Button>}
+            </> },
           ]}
         />
       </Modal>}

@@ -98,6 +98,7 @@ class CredentialOut(BaseModel):
 
 
 class InstanceCreate(BaseModel):
+    retry_only_if_missing: bool = False
     region: str
     instance_name: str = Field(min_length=2, max_length=64, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9\-]*$")
     blueprint_id: str
