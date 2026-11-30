@@ -10,6 +10,7 @@ export const operationActionMeta: Record<string, OperationMeta> = {
   delete_instance: { label: '删除实例', color: 'red' },
   change_ip: { label: '手动换 IP', color: 'orange' },
   auto_change_ip: { label: '自动换 IP', color: 'orange' },
+  reset_system: { label: '重置系统', color: 'volcano' },
   replace_instance: { label: '换机', color: 'purple' },
   takeover_node_binding: { label: '接管节点', color: 'purple' },
   auto_stop_on_limit: { label: '超限自动关机', color: 'red' },

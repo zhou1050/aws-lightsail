@@ -765,3 +765,19 @@ class QuotaIncreaseRequest(BaseModel):
     quota_code: str = Field(pattern=r"^[a-zA-Z][a-zA-Z0-9-]{1,127}$")
     desired_value: float = Field(gt=0, le=10_000_000_000, allow_inf_nan=False)
     confirm_submit: bool = False
+
+
+class InstanceResetRequest(BaseModel):
+    new_instance_name: str = Field(min_length=2, max_length=64, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9-]*$")
+    blueprint_id: str = Field(min_length=1, max_length=128)
+    bundle_id: str = Field(min_length=1, max_length=128)
+    password: str = Field(min_length=8, max_length=64)
+    keep_static_ip: bool = False
+    confirm_reset: bool = False
+
+    @field_validator("password")
+    @classmethod
+    def reset_password_valid(cls, value: str) -> str:
+        if value != value.strip() or any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+            raise ValueError("密码不能有首尾空格或控制字符")
+        return value

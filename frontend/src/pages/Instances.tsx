@@ -35,6 +35,7 @@ import { formatRegion } from '../utils/regions'
 import { monitorStatusMeta } from '../utils/status'
 import StatusDot from '../components/StatusDot'
 import BatchInstanceActions from '../components/BatchInstanceActions'
+import SystemReset from '../components/SystemReset'
 
 const stateColor: Record<string, string> = {
   running: 'green',
@@ -71,6 +72,7 @@ export default function InstancesPage() {
   const [acting, setActing] = useState<string | null>(null)
   const [limitModal, setLimitModal] = useState<Instance | null>(null)
   const [deleteModal, setDeleteModal] = useState<Instance | null>(null)
+  const [resetModal, setResetModal] = useState<Instance | null>(null)
   const [replaceModal, setReplaceModal] = useState<Instance | null>(null)
   const [deletePanelAction, setDeletePanelAction] = useState<'keep' | 'disable' | 'delete'>('keep')
   const [panelNodes, setPanelNodes] = useState<PanelNode[]>([])
@@ -307,6 +309,7 @@ export default function InstancesPage() {
     const moreItems: MenuProps['items'] = [
       { key: 'change-ip', label: '换 IP' },
       { key: 'replace', label: canReplace ? '换机' : '换机（需绑定 v2node）', disabled: !canReplace },
+      ...(user?.is_admin ? [{ key: 'reset-system', label: '重置系统' }] : []),
       { key: 'limit', label: '限额与超限策略' },
       { type: 'divider' },
       { key: 'delete', label: '删除实例', danger: true },
@@ -329,6 +332,8 @@ export default function InstancesPage() {
           ready_timeout_minutes: 10,
           allow_empty_startup_script: false,
         })
+      } else if (key === 'reset-system') {
+        setResetModal(row)
       } else if (key === 'limit') {
         setLimitModal(row)
         limitForm.setFieldsValue({
@@ -407,6 +412,7 @@ export default function InstancesPage() {
 
   return (
     <PageContainer>
+      <SystemReset instance={resetModal} onClose={() => setResetModal(null)} onDone={() => void load(true)} />
       <PageHeader
         title="实例列表"
         subtitle="所有 AWS 账号下的 Lightsail 实例，以及节点绑定与自愈状态。"

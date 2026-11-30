@@ -24,6 +24,7 @@ from app.schemas import (
     InstancePasswordUpdateResult,
     InstanceOut,
     InstanceReplaceRequest,
+    InstanceResetRequest,
     InstanceSettingsUpdate,
     InstanceTraffic,
     IpChangePlanOut,
@@ -32,7 +33,7 @@ from app.schemas import (
 )
 from app.security import decrypt_secret, encrypt_secret
 from app.services import lightsail as ls
-from app.services import instance_cache, instance_maintenance
+from app.services import instance_cache, instance_maintenance, system_reset
 from app.services import node_endpoint, notifications, remote_exec, startup_script as startup_scripts, xiaov2board
 from app.services.ip_monitor import probe_tcp, wait_until_reachable
 from app.services.operation_locks import instance_operation_lock
@@ -1610,3 +1611,103 @@ async def probe_instance(
         probe_tcp, public_ip, port, refused_is_reachable=udp_node
     )
     return ProbeResult(**result)
+
+
+@router.post("/{region}/{name}/reset-system")
+async def reset_system(
+    region: str, name: str, body: InstanceResetRequest,
+    credential_id: int = Query(...),
+    user: User = Depends(get_current_admin), db: Session = Depends(get_db),
+) -> dict:
+    if not body.confirm_reset:
+        raise HTTPException(status_code=400, detail="请确认新建干净系统及原实例保留的影响")
+    if body.new_instance_name == name:
+        raise HTTPException(status_code=400, detail="重置通过新建实例实现，请使用不同的新实例名称")
+    _reject_external_aws_operation(db, user.id, region, name, credential_id, "重置系统")
+    ak, sk, cred = _keys(user, credential_id)
+    old_lock = instance_operation_lock(user.id, cred.id, region, name)
+    new_lock = instance_operation_lock(user.id, cred.id, region, body.new_instance_name)
+    if not old_lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="原实例正在执行其他操作")
+    new_acquired = False
+    created = False
+    try:
+        if not new_lock.acquire(blocking=False):
+            raise HTTPException(status_code=409, detail="新实例正在执行其他操作，请先核对已有请求")
+        new_acquired = True
+        old = await asyncio.to_thread(ls.get_instance, ak, sk, region, name)
+        if old.get("state") not in {"running", "stopped"}:
+            raise HTTPException(status_code=400, detail="原实例状态正在变化，请等待运行或停止后再重置")
+        setting = get_setting(db, user.id, region, name, cred.id)
+        if body.keep_static_ip:
+            if not old.get("static_ip_name") or not old.get("public_ip"):
+                raise HTTPException(status_code=400, detail="原实例没有可迁移的静态 IP，请选择使用新 IP")
+            if setting and setting.xiaov2board_node_id:
+                raise HTTPException(status_code=400, detail="原实例已绑定面板节点，请先解除绑定或选择新 IP；重置不会迁移节点服务")
+        if get_setting(db, user.id, region, body.new_instance_name, cred.id):
+            raise HTTPException(status_code=400, detail="新名称存在历史配置，请使用其他名称")
+        platform = await asyncio.to_thread(system_reset.validate_target, ak, sk, region, body.blueprint_id, body.bundle_id)
+        ls.build_password_user_data(body.password, platform=platform, blueprint_id=body.blueprint_id)
+        if platform == "WINDOWS":
+            groups = [
+                any("a" <= ch <= "z" for ch in body.password),
+                any("A" <= ch <= "Z" for ch in body.password),
+                any(ch.isdigit() for ch in body.password),
+                any(not ch.isalnum() for ch in body.password),
+            ]
+            if sum(groups) < 3 or "administrator" in body.password.lower():
+                raise HTTPException(status_code=422, detail="Windows 密码需包含大小写字母、数字、符号中至少三类，且不能包含 Administrator")
+        await asyncio.to_thread(ls.assert_instance_missing, ak, sk, region, body.new_instance_name)
+        result = await asyncio.to_thread(
+            ls.create_instance, ak, sk, region, body.new_instance_name,
+            body.blueprint_id, body.bundle_id, None, False, body.password, platform, True, None, "once",
+        )
+        created = True
+        # Persist the new login before attempting any IP migration. Never log the password.
+        new_setting = InstanceSetting(
+            user_id=user.id, credential_id=cred.id, region=region,
+            instance_name=body.new_instance_name, root_password_enc=encrypt_secret(body.password),
+            monitor_enabled=False, auto_change_ip=False,
+            auto_stop_on_limit=bool(user.auto_stop_on_limit_default),
+        )
+        db.add(new_setting)
+        db.commit()
+        new_raw = await asyncio.to_thread(ls.get_instance, ak, sk, region, body.new_instance_name)
+        ready = bool(result.get("firewall_ok")) and new_raw.get("state") == "running" and bool(new_raw.get("public_ip"))
+        message = "干净系统实例已创建，新密码在首次启动初始化完成后生效。原实例和数据保留，原实例继续计费；节点及旧开机脚本未迁移。"
+        complete = ready
+        if not ready:
+            message += " 新实例状态或防火墙待处理，未迁移原 IP，请到新实例详情检查。"
+        elif body.keep_static_ip:
+            try:
+                await asyncio.to_thread(
+                    system_reset.move_static_ip, ak, sk, region, old["static_ip_name"],
+                    name, body.new_instance_name, old["public_ip"],
+                )
+                message += " 原静态 IP 已迁移并读回核实，原实例已失去此 IP。"
+            except ls.LightsailError as exc:
+                complete = False
+                message += " " + exc.message
+        else:
+            message += " 新实例使用新的动态公网 IP，停止再启动后可能变化。"
+        _log(db, user.id, "reset_system", region, name, "success" if complete else "error",
+             f"新实例 {body.new_instance_name}；完成={complete}；保留静态IP={body.keep_static_ip}")
+        db.commit()
+        instance_cache.drop((user.id, cred.id))
+        return {
+            "name": body.new_instance_name, "region": region, "credential_id": cred.id,
+            "complete": complete, "created": True, "message": message,
+        }
+    except ls.LightsailError as exc:
+        _log(db, user.id, "reset_system", region, name, "error",
+             f"新实例 {body.new_instance_name}；{exc.message}")
+        db.commit()
+        instance_cache.drop((user.id, cred.id))
+        raise HTTPException(status_code=400, detail=(
+            f"新实例 {body.new_instance_name} 已创建，请到详情检查，勿重复重置。"
+            if created else f"重置未完成，请先核对新实例 {body.new_instance_name} 是否已创建，勿直接重复提交。"
+        ) + exc.message) from exc
+    finally:
+        if new_acquired:
+            new_lock.release()
+        old_lock.release()
