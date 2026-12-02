@@ -85,9 +85,14 @@ async def change_password(
     except (asyncssh.Error, OSError, ValueError, asyncio.TimeoutError) as exc:
         raise RemoteExecError("SSH 操作未确认完成，请检查 22 端口和登录方式；如已提交，请用新密码核对后重试") from exc
 
+    return await verify_password(host, new_password)
+
+
+async def verify_password(host: str, password: str) -> bool:
+    """Read-only root login probe. No remote commands or password changes."""
     try:
         verification = await asyncio.wait_for(asyncssh.connect(
-            host, username="root", password=new_password, known_hosts=None,
+            host, username="root", password=password, known_hosts=None,
             client_keys=None, agent_path=None, connect_timeout=10, login_timeout=10,
         ), 20)
         async with verification:

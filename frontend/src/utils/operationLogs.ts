@@ -2,6 +2,7 @@ export type OperationMeta = { label: string; color: string }
 
 export const operationActionMeta: Record<string, OperationMeta> = {
   open_instance_ports: { label: '开放全部端口', color: 'orange' },
+  verify_instance_password: { label: '复测登录密码', color: 'geekblue' },
   update_instance_password: { label: '修改登录密码', color: 'purple' },
   enable_region: { label: '启用 AWS 区域', color: 'blue' },
   upgrade_account_plan: { label: '升级付费计划', color: 'purple' },

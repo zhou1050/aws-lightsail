@@ -41,3 +41,32 @@ test('limits concurrency, keeps per-instance results, and continues after a fail
   assert.deepEqual(results.filter(({ status }) => status === 'fulfilled').map(({ value }) => value),
     names.filter((name) => name !== 'sg07'))
 })
+
+
+test('supports configured parallelism without changing the default', async () => {
+  for (const concurrency of [1, 5, 10]) {
+    let active = 0
+    let peak = 0
+    const results = []
+    await runBatch(Array.from({ length: 23 }, (_, i) => i), async (i) => {
+      active++
+      peak = Math.max(peak, active)
+      await Promise.resolve()
+      active--
+      if (i === 7) throw new Error('one failed device')
+      return i
+    }, (index, result) => { results[index] = result }, concurrency)
+    assert.equal(peak, concurrency)
+    assert.equal(results.length, 23)
+    assert.equal(results[7].status, 'rejected')
+    assert.equal(results[22].status, 'fulfilled')
+  }
+})
+
+test('invalid parallelism cannot start any request', async () => {
+  let calls = 0
+  for (const concurrency of [0, -1, 11, 1.5, NaN]) {
+    await assert.rejects(runBatch([1], async () => { calls++ }, () => {}, concurrency))
+  }
+  assert.equal(calls, 0)
+})

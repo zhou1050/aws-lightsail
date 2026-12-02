@@ -781,3 +781,14 @@ class InstanceResetRequest(BaseModel):
         if value != value.strip() or any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
             raise ValueError("密码不能有首尾空格或控制字符")
         return value
+
+
+class InstancePasswordVerify(BaseModel):
+    new_password: str = Field(min_length=8, max_length=64)
+
+    @field_validator("new_password")
+    @classmethod
+    def valid_password(cls, value: str) -> str:
+        if value != value.strip() or any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+            raise ValueError("密码不能有首尾空格或控制字符")
+        return value

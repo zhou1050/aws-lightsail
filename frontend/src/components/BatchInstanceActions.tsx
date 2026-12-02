@@ -1,13 +1,13 @@
-import { Alert, Button, Form, InputNumber, Modal, Radio, Space, Switch, Table, Tag } from 'antd'
-import { useEffect, useState } from 'react'
+import { Alert, Button, Form, Input, InputNumber, Checkbox, Modal, Radio, Space, Switch, Table, Tag } from 'antd'
+import { useEffect, useRef, useState } from 'react'
 import api, { getErrorMessage, type Instance } from '../api/client'
 import { runBatch } from '../utils/batchCreate'
 import { useAuth } from '../auth/AuthContext'
 
 type ExportFormat = 'xlsx' | 'json'
-type Action = 'start' | 'stop' | 'limit' | 'export' | 'check-ports' | 'open-ports'
+type Action = 'start' | 'stop' | 'limit' | 'export' | 'check-ports' | 'open-ports' | 'password'
 type Limits = { monthly_limit_gb: number; auto_stop_on_limit: boolean }
-type Result = { status: 'success' | 'warning' | 'error' | 'waiting'; detail: string }
+type Result = { verification?: { status: 'success' | 'error' | 'waiting'; detail: string }; status: 'success' | 'warning' | 'error' | 'waiting'; detail: string }
 
 const actions = {
   start: '批量开机',
@@ -16,7 +16,19 @@ const actions = {
   export: '导出设备信息',
   'check-ports': '批量检查端口',
   'open-ports': '批量开放端口',
+  password: '批量修改密码',
 }
+type PasswordValues = {
+  login_mode: 'auto' | 'current' | 'aws'
+  current_password?: string
+  password: string
+  confirm: string
+  concurrency: number
+  auto_verify: boolean
+}
+const canChangePassword = (row: Instance) => row.state === 'running' && !!row.public_ip &&
+  !!row.blueprint_id && !/windows|^win_|freebsd/i.test(row.blueprint_id)
+
 const resultLabels = {
   success: { label: '已处理', color: 'success' },
   warning: { label: '需处理', color: 'warning' },
@@ -103,13 +115,18 @@ export default function BatchInstanceActions({
 }) {
   const { user } = useAuth()
   const [form] = Form.useForm<Limits>()
+  const [passwordForm] = Form.useForm<PasswordValues>()
+  const loginMode = Form.useWatch('login_mode', passwordForm)
+  const [verifying, setVerifying] = useState(false)
+  const executing = useRef(false)
+  const passwordBatch = useRef<{ targets: Instance[]; password: string; concurrency: number } | null>(null)
   const [exportFormat, setExportFormat] = useState<ExportFormat>('xlsx')
   const [exportError, setExportError] = useState(false)
   const [action, setAction] = useState<Action | null>(null)
   const [running, setRunning] = useState(false)
   const [results, setResults] = useState<(Result & { key: number; label: string })[]>([])
   const targets = selected.filter((row) =>
-    action === 'start' ? row.state === 'stopped' : action === 'stop' || action === 'open-ports' ? row.state === 'running' : true,
+    action === 'password' ? canChangePassword(row) : action === 'start' ? row.state === 'stopped' : action === 'stop' || action === 'open-ports' ? row.state === 'running' : true,
   )
 
   useEffect(() => {
@@ -123,15 +140,63 @@ export default function BatchInstanceActions({
   }, [running])
 
   const close = () => {
+    if (running || executing.current) return
+    passwordBatch.current = null
+    passwordForm.resetFields()
     setAction(null)
     setResults([])
     setExportError(false)
   }
 
+  const verifyBatch = async () => {
+    const batch = passwordBatch.current
+    if (!batch) return
+    setVerifying(true)
+    setResults((rows) => rows.map((row) => ({ ...row, verification: { status: 'waiting', detail: '' } })))
+    try {
+      await runBatch(batch.targets, async (row) => {
+        const { data } = await api.post<{ message: string; password_verified: boolean }>(
+          `/instances/${encodeURIComponent(row.region)}/${encodeURIComponent(row.name)}/password/verify`,
+          { new_password: batch.password },
+          { params: { credential_id: row.credential_id }, timeout: 60000 },
+        )
+        if (data.password_verified) onUpdate(row, { root_password_saved: true })
+        return { status: data.password_verified ? 'success' as const : 'error' as const, detail: data.message }
+      }, (index, result) => {
+        const verification = result.status === 'fulfilled' ? result.value : {
+          status: 'error' as const, detail: getErrorMessage(result.reason).split(batch.password).join('***'),
+        }
+        setResults((rows) => rows.map((row, key) => key === index ? { ...row, verification } : row))
+      }, batch.concurrency)
+    } finally {
+      setVerifying(false)
+    }
+  }
+
+  const retest = async () => {
+    if (running || executing.current || !passwordBatch.current) return
+    executing.current = true
+    setRunning(true)
+    try {
+      await verifyBatch()
+    } finally {
+      executing.current = false
+      setRunning(false)
+    }
+  }
+
   const execute = async () => {
-    if (!action || running || !targets.length) return
+    if (!action || running || executing.current || !targets.length) return
     const limits = action === 'limit' ? await form.validateFields().catch(() => null) : null
     if (action === 'limit' && !limits) return
+    const passwords = action === 'password' ? await passwordForm.validateFields().catch(() => null) : null
+    if (action === 'password' && !passwords) return
+    if (executing.current) return
+    executing.current = true
+    if (passwords) {
+      passwordBatch.current = { targets: [...targets], password: passwords.password, concurrency: passwords.concurrency }
+      passwordForm.setFieldsValue({ password: '', confirm: '', current_password: '' })
+    }
     const devices: ReturnType<typeof deviceInfo>[] = []
     setResults(targets.map((row, key) => ({
       key,
@@ -144,6 +209,15 @@ export default function BatchInstanceActions({
       await runBatch(targets, async (row): Promise<Result> => {
         const params = { credential_id: row.credential_id }
         const url = `/instances/${encodeURIComponent(row.region)}/${encodeURIComponent(row.name)}`
+        if (action === 'password' && passwords) {
+          const { data } = await api.post<{ message: string; password_verified: boolean }>(`${url}/password`, {
+            new_password: passwords.password,
+            current_password: passwords.login_mode === 'current' ? passwords.current_password : null,
+            use_temporary_key: passwords.login_mode === 'aws' || (passwords.login_mode === 'auto' && !row.root_password_saved),
+          }, { params, timeout: 180000 })
+          onUpdate(row, { root_password_saved: true })
+          return { status: data.password_verified ? 'success' : 'warning', detail: data.message }
+        }
         if (action === 'check-ports') {
           try {
             const { data } = await api.get<{ all_open: boolean; ipv4_all_open: boolean; ipv6_all_open: boolean; checked_at: string }>(
@@ -200,10 +274,13 @@ export default function BatchInstanceActions({
         return { status: password && info.username ? 'success' : 'warning', detail }
       }, (index, result) => {
         const outcome: Result = result.status === 'fulfilled' ? result.value : {
-          status: 'error', detail: getErrorMessage(result.reason),
+          status: 'error', detail: passwords
+            ? getErrorMessage(result.reason).split(passwords.password).join('***').split(passwords.current_password || '\u0000').join('***')
+            : getErrorMessage(result.reason),
         }
         setResults((rows) => rows.map((row, key) => key === index ? { ...row, ...outcome } : row))
-      })
+      }, passwords?.concurrency ?? 3)
+      if (passwords?.auto_verify) await verifyBatch()
       if (action === 'export') {
         try {
           await downloadDevices(devices, exportFormat)
@@ -212,6 +289,7 @@ export default function BatchInstanceActions({
         }
       }
     } finally {
+      executing.current = false
       setRunning(false)
     }
   }
@@ -219,6 +297,10 @@ export default function BatchInstanceActions({
   return <>
     <Space wrap>
       {user?.is_admin && <>
+        <Button disabled={disabled || !selected.some(canChangePassword)} onClick={() => {
+          passwordForm.resetFields()
+          setAction('password')
+        }}>批量修改密码</Button>
         <Button disabled={disabled || !selected.length} onClick={() => setAction('check-ports')}>批量检查端口</Button>
         <Button disabled={disabled || !selected.some((row) => row.state === 'running')} onClick={() => setAction('open-ports')}>批量开放端口</Button>
       </>}
@@ -238,11 +320,11 @@ export default function BatchInstanceActions({
     <Modal
       open={action !== null}
       title={action ? actions[action] : ''}
-      width={results.length ? 680 : undefined}
+      width={results.length ? (action === 'password' ? 950 : 680) : undefined}
       onCancel={close}
       onOk={results.length ? close : () => void execute()}
       okText={results.length ? '完成' : action === 'export' ? (exportFormat === 'xlsx' ? '导出 Excel' : '导出 JSON') : '确认执行'}
-      okButtonProps={{ danger: action === 'stop' && !results.length, disabled: !results.length && (!targets.length || disabled) }}
+      okButtonProps={{ danger: (action === 'stop' || action === 'password') && !results.length, disabled: !results.length && (!targets.length || disabled) }}
       cancelText="取消"
       closable={!running}
       maskClosable={false}
@@ -251,6 +333,12 @@ export default function BatchInstanceActions({
     >
       {!!results.length ? <>
         {exportError && <Alert type="error" showIcon message="文件生成失败，请重新导出。" />}
+        {action === 'password' && <Space direction="vertical" style={{ width: '100%', marginBottom: 12 }}>
+          <Alert type="info" showIcon message="复测仅用新密码登录 Linux root，不会再次修改服务器密码。关闭弹窗后，本批新密码会从临时状态中清除。"
+            description="改密失败时也可能已部分生效，请查看复测结果；登录未通过还可能是 SSH 配置或网络问题。" />
+          <Button loading={verifying} disabled={running || !passwordBatch.current} onClick={() => void retest()}>重新复测新密码</Button>
+          {results.some((row) => row.verification) && <span>已复测 {results.filter((row) => row.verification && row.verification.status !== 'waiting').length} / {results.length} 台</span>}
+        </Space>}
         <p>已处理 {results.filter((result) => result.status !== 'waiting').length} / {results.length} 台{running ? '，请保持页面打开。' : '。'}</p>
         <Table
           size="small"
@@ -262,15 +350,51 @@ export default function BatchInstanceActions({
             { title: '结果', dataIndex: 'status', render: (status: Result['status']) =>
               <Tag color={resultLabels[status].color}>{resultLabels[status].label}</Tag> },
             { title: '详情', dataIndex: 'detail' },
+            ...(action === 'password' ? [{
+              title: '新密码复测',
+              render: (_: unknown, row: Result) => row.verification
+                ? <><Tag color={row.verification.status === 'success' ? 'success' : row.verification.status === 'waiting' ? 'processing' : 'error'}>
+                  {row.verification.status === 'success' ? '登录通过' : row.verification.status === 'waiting' ? '等待复测' : '登录未通过'}
+                </Tag>{row.verification.detail}</> : '尚未复测',
+            }] : []),
           ]}
         />
       </> : <>
         <p>将处理 {targets.length} 台实例。{targets.length < selected.length
-          ? `另有 ${selected.length - targets.length} 台因当前状态不匹配而跳过。` : ''}</p>
+          ? `另有 ${selected.length - targets.length} 台因当前状态或系统不适用而跳过。` : ''}</p>
         {action === 'open-ports' && <Alert type="warning" showIcon
           message="将向任意 IPv4/IPv6 地址开放全部协议的 0–65535 端口，完成后读回验证。" />}
         {action === 'check-ports' && <Alert type="info" showIcon
           message="读取 AWS 当前公网防火墙规则，检查所有协议与 IPv4/IPv6 是否全部放行。该结果不包含服务器内部防火墙。" />}
+        {action === 'password' && <Form form={passwordForm} preserve={false} layout="vertical"
+          initialValues={{ login_mode: 'auto', concurrency: 5, auto_verify: true }}>
+          <Alert type="warning" showIcon style={{ marginBottom: 16 }} message="给本批适用实例设置同一个新密码"
+            description="仅处理运行中、有公网 IP 的 Linux 实例；跳过 Windows、FreeBSD、系统未知及停机实例。需能连接 SSH 22 端口。不会重装系统、重启或更换 IP。" />
+          <Form.Item name="login_mode" label="当前登录方式">
+            <Radio.Group><Space direction="vertical">
+              <Radio value="auto">每台使用平台已保存的密码；未保存则使用 AWS 临时 SSH 密钥</Radio>
+              <Radio value="current">统一填写当前 root 密码</Radio>
+              <Radio value="aws">全部使用 AWS 临时 SSH 密钥</Radio>
+            </Space></Radio.Group>
+          </Form.Item>
+          {loginMode === 'current' && <Form.Item name="current_password" label="当前 root 密码"
+            rules={[{ required: true, message: '请输入这批实例共用的当前密码' }]}><Input.Password autoComplete="off" /></Form.Item>}
+          <Form.Item name="password" label="新密码" rules={[
+            { required: true, min: 8, max: 64, message: '请输入 8–64 位新密码' },
+            { validator: async (_, value) => {
+              if (value && (value !== value.trim() || /[\x00-\x1f\x7f]/.test(value))) throw new Error('密码不能有首尾空格或控制字符')
+            } },
+          ]}><Input.Password autoComplete="new-password" /></Form.Item>
+          <Form.Item name="confirm" label="确认新密码" dependencies={['password']} rules={[
+            { required: true, message: '请再次输入新密码' },
+            { validator: async (_, value) => { if (value !== passwordForm.getFieldValue('password')) throw new Error('两次密码不一致') } },
+          ]}><Input.Password autoComplete="new-password" /></Form.Item>
+          <Form.Item name="concurrency" label="并发数量" rules={[
+            { required: true, type: 'integer', min: 1, max: 10, message: '请输入 1–10 的整数' },
+          ]}><InputNumber min={1} max={10} precision={0} /></Form.Item>
+          <Form.Item name="auto_verify" valuePropName="checked"><Checkbox>全部处理结束后，再用新密码复测一次</Checkbox></Form.Item>
+          <Alert type="info" showIcon message="AWS 临时密钥方式需要 lightsail:GetInstanceAccessDetails 权限；已保存密码失效时，可改选此方式。修改及复测结果会逐台展示。" />
+        </Form>}
         {action === 'limit' && <Form form={form} preserve={false} layout="vertical" initialValues={{ auto_stop_on_limit: true }}>
           <Form.Item name="monthly_limit_gb" label="每台月流量门限（GB）" rules={[
             { required: true, type: 'number', min: 1, message: '请输入至少 1 GB 的月流量门限' },

@@ -22,6 +22,7 @@ from app.schemas import (
     InstanceExecRequest,
     InstancePasswordUpdate,
     InstancePasswordUpdateResult,
+    InstancePasswordVerify,
     InstanceOut,
     InstanceReplaceRequest,
     InstanceResetRequest,
@@ -1711,3 +1712,41 @@ async def reset_system(
         if new_acquired:
             new_lock.release()
         old_lock.release()
+
+
+@router.post("/{region}/{name}/password/verify", response_model=InstancePasswordUpdateResult)
+async def verify_login_password(
+    region: str, name: str, body: InstancePasswordVerify,
+    credential_id: int = Query(...),
+    user: User = Depends(get_current_admin), db: Session = Depends(get_db),
+) -> InstancePasswordUpdateResult:
+    ak, sk, cred = _keys(user, credential_id)
+    lock = instance_operation_lock(user.id, cred.id, region, name)
+    if not lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="该实例正在执行其他操作，请完成后复测")
+    try:
+        raw = await asyncio.to_thread(ls.get_instance, ak, sk, region, name)
+        if ls._is_windows_platform(None, raw.get("blueprint_id")) or str(raw.get("blueprint_id") or "").startswith("freebsd"):
+            raise HTTPException(status_code=400, detail="密码复测目前支持 Linux root 登录")
+        if raw.get("state") != "running" or not raw.get("public_ip"):
+            raise HTTPException(status_code=400, detail="实例需运行并具有公网 IP")
+        verified = await instance_maintenance.verify_password(raw["public_ip"], body.new_password)
+        if verified:
+            setting = get_setting(db, user.id, region, name, cred.id)
+            if setting is None:
+                setting = InstanceSetting(
+                    user_id=user.id, credential_id=cred.id, region=region, instance_name=name,
+                    auto_stop_on_limit=bool(user.auto_stop_on_limit_default),
+                )
+                db.add(setting)
+            setting.root_password_enc = encrypt_secret(body.new_password)
+        message = "新密码复测登录成功，已加密保存" if verified else "新密码复测登录未通过，请检查 SSH 配置、22 端口和密码；复测未修改服务器密码"
+        _log(db, user.id, "verify_instance_password", region, name, "success" if verified else "error", message)
+        db.commit()
+        if verified:
+            instance_cache.drop((user.id, cred.id))
+        return InstancePasswordUpdateResult(region=region, name=name, message=message, password_verified=verified)
+    except ls.LightsailError as exc:
+        raise HTTPException(status_code=400, detail=exc.message) from exc
+    finally:
+        lock.release()

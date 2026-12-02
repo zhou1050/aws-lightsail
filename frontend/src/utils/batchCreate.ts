@@ -16,7 +16,9 @@ export async function runBatch<Item, T>(
   items: Item[],
   execute: (item: Item) => Promise<T>,
   onResult: (index: number, result: PromiseSettledResult<T>) => void,
+  concurrency = 3,
 ) {
+  if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 10) throw new Error('并发数需为 1–10 的整数')
   let next = 0
   const worker = async () => {
     while (next < items.length) {
@@ -30,5 +32,5 @@ export async function runBatch<Item, T>(
       onResult(index, result)
     }
   }
-  await Promise.all(Array.from({ length: Math.min(items.length, 3) }, worker))
+  await Promise.all(Array.from({ length: Math.min(items.length, concurrency) }, worker))
 }
