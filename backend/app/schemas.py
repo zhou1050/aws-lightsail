@@ -268,6 +268,10 @@ class InstanceOut(BaseModel):
     credential_id: int | None = None
     account_label: str | None = None
     root_password_saved: bool = False
+    login_status: str = "unchecked"
+    login_message: str | None = None
+    login_checked_at: datetime | None = None
+    login_checked_ip: str | None = None
     monitor_enabled: bool = False
     monitor_port: int = 443
     monitor_failure_threshold: int = 3
@@ -791,4 +795,15 @@ class InstancePasswordVerify(BaseModel):
     def valid_password(cls, value: str) -> str:
         if value != value.strip() or any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
             raise ValueError("密码不能有首尾空格或控制字符")
+        return value
+
+
+class InstanceLoginTest(BaseModel):
+    password: str | None = Field(default=None, min_length=1, max_length=256)
+
+    @field_validator("password")
+    @classmethod
+    def password_has_no_controls(cls, value: str | None) -> str | None:
+        if value and any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+            raise ValueError("密码不能包含控制字符")
         return value

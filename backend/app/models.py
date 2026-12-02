@@ -323,3 +323,20 @@ class NotificationConfig(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow
     )
+
+
+class InstanceLoginCheck(Base):
+    __tablename__ = "instance_login_checks"
+    __table_args__ = (UniqueConstraint("user_id", "credential_id", "region", "instance_name"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    credential_id: Mapped[int] = mapped_column(ForeignKey("aws_credentials.id", ondelete="CASCADE"), nullable=False, index=True)
+    region: Mapped[str] = mapped_column(String(32), nullable=False)
+    instance_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False)
+    message: Mapped[str] = mapped_column(String(512), nullable=False)
+    checked_ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    password_stamp: Mapped[str] = mapped_column(String(64), nullable=False)
+    instance_stamp: Mapped[str] = mapped_column(String(256), nullable=False)
+    checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)

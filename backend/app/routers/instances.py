@@ -23,6 +23,7 @@ from app.schemas import (
     InstancePasswordUpdate,
     InstancePasswordUpdateResult,
     InstancePasswordVerify,
+    InstanceLoginTest,
     InstanceOut,
     InstanceReplaceRequest,
     InstanceResetRequest,
@@ -34,7 +35,7 @@ from app.schemas import (
 )
 from app.security import decrypt_secret, encrypt_secret
 from app.services import lightsail as ls
-from app.services import instance_cache, instance_maintenance, system_reset
+from app.services import instance_cache, instance_maintenance, system_reset, login_checks
 from app.services import node_endpoint, notifications, remote_exec, startup_script as startup_scripts, xiaov2board
 from app.services.ip_monitor import probe_tcp, wait_until_reachable
 from app.services.operation_locks import instance_operation_lock
@@ -314,6 +315,7 @@ def _to_out(
         credential_id=credential_id,
         account_label=account_label,
         root_password_saved=bool(setting and getattr(setting, "root_password_enc", None)),
+        **login_checks.fields(db, user.id, credential_id, raw, setting),
         monitor_enabled=bool(setting.monitor_enabled) if setting else False,
         monitor_port=int(setting.monitor_port or 443) if setting else 443,
         monitor_failure_threshold=int(setting.monitor_failure_threshold or 3) if setting else 3,
@@ -1748,5 +1750,45 @@ async def verify_login_password(
         return InstancePasswordUpdateResult(region=region, name=name, message=message, password_verified=verified)
     except ls.LightsailError as exc:
         raise HTTPException(status_code=400, detail=exc.message) from exc
+    finally:
+        lock.release()
+
+
+@router.post("/{region}/{name}/login-test")
+async def test_instance_login(
+    region: str, name: str, body: InstanceLoginTest,
+    credential_id: int = Query(...),
+    user: User = Depends(get_current_admin), db: Session = Depends(get_db),
+) -> dict:
+    ak, sk, cred = _keys(user, credential_id)
+    lock = instance_operation_lock(user.id, cred.id, region, name)
+    if not lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="该实例正在执行其他操作，请完成后再测试登录")
+    try:
+        raw = await asyncio.to_thread(ls.get_instance, ak, sk, region, name)
+        setting = get_setting(db, user.id, region, name, cred.id)
+        password = body.password
+        status, message = "unavailable", ""
+        if raw.get("state") != "running" or not raw.get("public_ip"):
+            message = "未执行登录测试：实例需运行并具有公网 IP"
+        elif not raw.get("blueprint_id") or ls._is_windows_platform(None, raw.get("blueprint_id")) or str(raw.get("blueprint_id")).startswith("freebsd"):
+            message = "未执行登录测试：当前仅支持 Linux root 密码登录"
+        else:
+            if password is None and setting and setting.root_password_enc:
+                try:
+                    password = decrypt_secret(setting.root_password_enc)
+                except RuntimeError:
+                    message = "未执行登录测试：平台密码无法解密，请统一填写待验证密码"
+            if not message and not password:
+                message = "未执行登录测试：平台未保存密码，请统一填写待验证密码"
+            if not message:
+                status, message = await instance_maintenance.test_login(raw["public_ip"], password)
+        result = login_checks.save(db, user.id, cred.id, region, name, raw, setting, status, message)
+        _log(db, user.id, "test_instance_login", region, name,
+             "success" if status == "healthy" else "error" if status == "abnormal" else "partial", message)
+        db.commit()
+        return result
+    except ls.LightsailError as exc:
+        raise HTTPException(status_code=400, detail="无法读取 AWS 实例状态，登录测试未执行，请刷新后重试") from exc
     finally:
         lock.release()

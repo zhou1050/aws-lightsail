@@ -32,3 +32,12 @@ export const consistencyStatusMeta: Record<string, StatusMeta> = {
   unresolved: { label: '待处理', color: 'red' },
   expected: { label: '符合预期', color: 'green' },
 }
+
+
+export const loginStatusMeta: Record<string, { label: string; color: string }> = {
+  unchecked: { label: '未测试', color: 'default' },
+  healthy: { label: '登录正常', color: 'success' },
+  abnormal: { label: '登录异常', color: 'error' },
+  unavailable: { label: '未能测试', color: 'warning' },
+  stale: { label: '待复测', color: 'warning' },
+}

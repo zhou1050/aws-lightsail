@@ -32,7 +32,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import api, { CredentialItem, CredentialOut, Instance, getErrorMessage } from '../api/client'
 import { useAuth } from '../auth/AuthContext'
 import { formatRegion } from '../utils/regions'
-import { monitorStatusMeta } from '../utils/status'
+import { monitorStatusMeta, loginStatusMeta } from '../utils/status'
 import StatusDot from '../components/StatusDot'
 import BatchInstanceActions from '../components/BatchInstanceActions'
 import SystemReset from '../components/SystemReset'
@@ -66,6 +66,7 @@ export default function InstancesPage() {
   const [folderView, setFolderView] = useState(false)
   const [filterRegion, setFilterRegion] = useState('all')
   const [filterName, setFilterName] = useState('')
+  const [filterLogin, setFilterLogin] = useState('all')
   const [filterCred, setFilterCred] = useState<number | 'all'>('all')
   const [loadedFilter, setLoadedFilter] = useState<number | 'all'>('all')
   const [loading, setLoading] = useState(false)
@@ -235,6 +236,18 @@ export default function InstancesPage() {
     </span>
   )
 
+  const renderLogin = (row: Instance) => {
+    const meta = loginStatusMeta[row.login_status || 'unchecked'] || loginStatusMeta.unchecked
+    return <Tooltip title={row.login_message || '尚未执行 SSH root 密码登录测试'}>
+      <div>
+        <Tag color={meta.color}>{meta.label}</Tag>
+        {row.login_checked_at && <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12 }}>
+          {new Date(row.login_checked_at).toLocaleString()}
+        </Typography.Text>}
+      </div>
+    </Tooltip>
+  }
+
   const renderFirewall = (row: Instance) => (
     <Tooltip title={row.firewall_error || (row.firewall_checked_at ? `检查于 ${new Date(row.firewall_checked_at).toLocaleString()}` : '勾选实例后批量检查 AWS 防火墙规则')}>
       <Tag color={row.firewall_error ? 'error' : row.firewall_all_open === true ? 'success' : row.firewall_all_open === false ? 'warning' : undefined}>
@@ -384,7 +397,8 @@ export default function InstancesPage() {
   const regionOptions = [...new Set(credentialData.map((row) => row.region))].sort()
   const nameQuery = filterName.trim().toLowerCase()
   const visibleData = credentialData.filter((row) =>
-    (filterRegion === 'all' || row.region === filterRegion) && row.name.toLowerCase().includes(nameQuery),
+    (filterRegion === 'all' || row.region === filterRegion) && row.name.toLowerCase().includes(nameQuery) &&
+    (filterLogin === 'all' || (row.login_status || 'unchecked') === filterLogin),
   )
   const selectableRows = visibleData.filter((row) => row.credential_id != null)
   const selected = selectableRows.filter((row) => selectedKeys.includes(rowKey(row)))
@@ -404,6 +418,7 @@ export default function InstancesPage() {
     setSelectedKeys([])
     setFilterRegion('all')
     setFilterName('')
+    setFilterLogin('all')
     setFilterCred(credential)
   }
   const toggleRow = (row: Instance, checked: boolean) => {
@@ -470,6 +485,10 @@ export default function InstancesPage() {
             })),
           ]}
         />}
+        {!folderRoot && <Select aria-label="登录状态筛选" value={filterLogin} style={{ minWidth: 150 }}
+          onChange={(value) => { setFilterLogin(value); setPage(1); setSelectedKeys([]) }}
+          options={[{ value: 'all', label: '全部登录状态' },
+            ...Object.entries(loginStatusMeta).map(([value, meta]) => ({ value, label: meta.label }))]} />}
         {!folderRoot && <Input
           aria-label="名称筛选"
           placeholder="按名称筛选，如 jp1128"
@@ -490,7 +509,7 @@ export default function InstancesPage() {
             disabled={loading || !selectableRows.length || selected.length === selectableRows.length}
             onClick={() => setSelectedKeys(selectableRows.map(rowKey))}
           >
-            全选{filterRegion !== 'all' || nameQuery ? '筛选结果' : filterCred === 'all' ? '全部凭证' : '当前凭证'}（{selectableRows.length} 台）
+            全选{filterRegion !== 'all' || nameQuery || filterLogin !== 'all' ? '筛选结果' : filterCred === 'all' ? '全部凭证' : '当前凭证'}（{selectableRows.length} 台）
           </Button>
           {user?.is_admin && <Button
             disabled={loading || !selectableRows.some((row) => row.firewall_all_open === false)}
@@ -555,6 +574,7 @@ export default function InstancesPage() {
                 <div>公网 IP：{renderIp(row)}</div>
                 <div>当月流量：{renderTraffic(row)}</div>
                 <div>防火墙：{renderFirewall(row)}</div>
+                <div>登录状态：{renderLogin(row)}</div>
                 {renderLinkage(row)}
               </Space>
               <div style={{ borderTop: '1px solid #f0f0f0', marginTop: 12, paddingTop: 12 }}>
@@ -606,6 +626,7 @@ export default function InstancesPage() {
                 render: (state: string) => <Tag color={stateColor[state] || 'default'}>{state}</Tag>,
               },
               { title: '公网 IP', width: 170, render: (_, row) => renderIp(row) },
+              { title: '登录状态', width: 175, render: (_, row) => renderLogin(row) },
               { title: '防火墙', width: 130, render: (_, row) => renderFirewall(row) },
               { title: '当月流量', width: 140, render: (_, row) => renderTraffic(row) },
               { title: '实例 / 节点联动', width: 210, render: (_, row) => renderLinkage(row) },

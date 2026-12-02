@@ -89,13 +89,26 @@ async def change_password(
 
 
 async def verify_password(host: str, password: str) -> bool:
-    """Read-only root login probe. No remote commands or password changes."""
+    status, _ = await test_login(host, password)
+    return status == "healthy"
+
+
+async def test_login(host: str, password: str) -> tuple[str, str]:
+    """Only authenticate and disconnect; never execute a command."""
     try:
-        verification = await asyncio.wait_for(asyncssh.connect(
+        connection = await asyncio.wait_for(asyncssh.connect(
             host, username="root", password=password, known_hosts=None,
             client_keys=None, agent_path=None, connect_timeout=10, login_timeout=10,
         ), 20)
-        async with verification:
-            return True
-    except (asyncssh.Error, OSError, asyncio.TimeoutError):
-        return False
+        async with connection:
+            return "healthy", "SSH root 密码登录成功"
+    except asyncssh.PermissionDenied:
+        return "abnormal", "密码认证失败，或该实例禁止 root 密码登录"
+    except asyncio.TimeoutError:
+        return "abnormal", "SSH 登录超时，请检查 22 端口、防火墙和网络"
+    except ConnectionRefusedError:
+        return "abnormal", "SSH 22 端口拒绝连接，请检查 SSH 服务"
+    except (asyncssh.Error, OSError):
+        return "abnormal", "SSH 连接失败，请检查网络、22 端口及 SSH 配置"
+    except ValueError:
+        return "unavailable", "登录参数无法用于 SSH 测试，请核对密码记录"

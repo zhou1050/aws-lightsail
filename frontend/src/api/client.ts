@@ -115,6 +115,10 @@ export interface Instance {
   note?: string | null
   credential_id?: number | null
   account_label?: string | null
+  login_status?: string
+  login_message?: string | null
+  login_checked_at?: string | null
+  login_checked_ip?: string | null
   root_password_saved?: boolean
   monitor_enabled?: boolean
   monitor_port?: number
