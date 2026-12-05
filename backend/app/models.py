@@ -340,3 +340,28 @@ class InstanceLoginCheck(Base):
     password_stamp: Mapped[str] = mapped_column(String(64), nullable=False)
     instance_stamp: Mapped[str] = mapped_column(String(256), nullable=False)
     checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class DailyTrafficUsage(Base):
+    __tablename__ = "daily_traffic_usage"
+    __table_args__ = (UniqueConstraint("user_id", "credential_id", "region", "instance_name", "usage_day"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    credential_id: Mapped[int] = mapped_column(ForeignKey("aws_credentials.id", ondelete="CASCADE"), nullable=False, index=True)
+    region: Mapped[str] = mapped_column(String(32), nullable=False)
+    instance_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    usage_day: Mapped[str] = mapped_column(String(10), nullable=False, index=True)
+    network_in_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    network_out_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    last_synced_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class AccountBillingSnapshot(Base):
+    __tablename__ = "account_billing_snapshots"
+    __table_args__ = (UniqueConstraint("user_id", "credential_id"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    credential_id: Mapped[int] = mapped_column(ForeignKey("aws_credentials.id", ondelete="CASCADE"), nullable=False)
+    credential_stamp: Mapped[str] = mapped_column(String(64), nullable=False)
+    payload: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)

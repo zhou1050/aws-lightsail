@@ -11,7 +11,7 @@ class Settings(BaseSettings):
     admin_username: str = "admin"
     admin_password: str = "change-me-before-first-start"
     database_url: str = "sqlite:////data/app.db"
-    collect_interval_minutes: int = 60
+    collect_interval_minutes: int = 5
     instance_cache_ttl_seconds: int = 60
     ip_monitor_interval_minutes: int = 2
     ip_probe_timeout_seconds: int = 5

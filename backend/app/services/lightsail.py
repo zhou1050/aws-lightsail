@@ -1122,9 +1122,11 @@ def get_metric_sum_bytes(
     start: datetime,
     end: datetime,
     period: int = 86400,
+    client=None,
 ) -> int:
     try:
-        client = make_client(access_key_id, secret_access_key, region)
+        if client is None:
+            client = make_client(access_key_id, secret_access_key, region)
         resp = client.get_instance_metric_data(
             instanceName=name,
             metricName=metric_name,
@@ -1152,9 +1154,11 @@ def get_metric_series(
     start: datetime,
     end: datetime,
     period: int,
+    client=None,
 ) -> list[dict[str, Any]]:
     try:
-        client = make_client(access_key_id, secret_access_key, region)
+        if client is None:
+            client = make_client(access_key_id, secret_access_key, region)
 
         def fetch(metric: str) -> dict[datetime, float]:
             resp = client.get_instance_metric_data(

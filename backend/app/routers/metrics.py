@@ -11,6 +11,7 @@ from app.deps import get_current_user
 from app.models import User
 from app.schemas import MetricPoint, MetricsSeries, TrafficSummary
 from app.services import lightsail as ls
+from app.services import daily_traffic, collector
 from app.services.collector import SyncInProgressError, sync_user_traffic
 from app.services.traffic import NoCredentialsError, build_traffic_summary, get_user_aws_keys_and_cred
 
@@ -81,3 +82,10 @@ async def metrics(
         period=period,
         points=[MetricPoint(**pt) for pt in points],
     )
+
+
+@router.get("/traffic/daily")
+def daily_summary(
+    user: User = Depends(get_current_user), db: Session = Depends(get_db),
+) -> dict:
+    return {**daily_traffic.summary(db, user), **collector.collection_status()}

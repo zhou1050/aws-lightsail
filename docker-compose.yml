@@ -6,6 +6,7 @@ services:
       - ls_data:/data
     environment:
       DATABASE_URL: sqlite:////data/app.db
+      COLLECT_INTERVAL_MINUTES: 5
     restart: unless-stopped
     healthcheck:
       test:

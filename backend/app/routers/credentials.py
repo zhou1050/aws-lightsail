@@ -15,7 +15,7 @@ from app.schemas import (
     CredentialUpdate,
 )
 from app.security import decrypt_secret, encrypt_secret, mask_access_key
-from app.services import account_plan, account_regions, billing, quota_requests, lightsail as ls
+from app.services import account_plan, account_regions, billing, billing_snapshots, quota_requests, lightsail as ls
 from app.services.operation_locks import instance_operation_lock
 
 router = APIRouter(prefix="/credentials", tags=["credentials"])
@@ -353,16 +353,21 @@ def query_billing(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict:
-    cred = db.query(AwsCredential).filter_by(id=credential_id, user_id=user.id).first()
-    if cred is None:
-        raise HTTPException(status_code=404, detail="凭证不存在")
-    try:
-        access_key = decrypt_secret(cred.access_key_id_enc)
-        secret_key = decrypt_secret(cred.secret_access_key_enc)
-    except RuntimeError as exc:
-        raise HTTPException(status_code=400, detail="无法解密 AWS 凭证") from exc
+    cred, ak, sk = _owned_credential(db, user, credential_id)
     response.headers["Cache-Control"] = "no-store"
-    return billing.query_account(access_key, secret_key)
+    cached = billing_snapshots.read(db, user.id, cred)
+    if billing_snapshots.recent(cached):
+        return cached
+    lock = instance_operation_lock(user.id, credential_id, "aws-account", "billing")
+    if not lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="正在查询该账户账单，请勿重复提交")
+    try:
+        result = billing.query_credits(ak, sk, include_costs=True)
+        billing_snapshots.save(db, user.id, cred, result)
+        db.commit()
+        return result
+    finally:
+        lock.release()
 
 
 @router.post("/{credential_id}/quotas", response_model=CredentialItem)
@@ -530,3 +535,13 @@ def submit_quota_request(
         raise HTTPException(status_code=403 if exc.code == "AccessDenied" else 400, detail=exc.message) from exc
     finally:
         lock.release()
+
+
+@router.get("/{credential_id}/credits")
+def credit_balance(
+    credential_id: int, response: Response,
+    user: User = Depends(get_current_user), db: Session = Depends(get_db),
+) -> dict:
+    cred, _, _ = _owned_credential(db, user, credential_id)
+    response.headers["Cache-Control"] = "no-store"
+    return billing_snapshots.read(db, user.id, cred)

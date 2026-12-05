@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import logging
+import boto3
 from datetime import datetime, timedelta, timezone
 from threading import Lock
+from concurrent.futures import ThreadPoolExecutor
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from sqlalchemy.orm import Session
@@ -13,7 +15,7 @@ from app.config import get_settings
 from app.database import SessionLocal
 from app.models import AwsCredential, InstanceSetting, OperationLog, User
 from app.services import lightsail as ls
-from app.services import notifications
+from app.services import notifications, daily_traffic
 from app.services.consistency import run_consistency_check
 from app.services.ip_monitor import check_all_monitors
 from app.services.sni_library import recheck_all_sni_entries
@@ -100,6 +102,20 @@ def _maybe_send_traffic_warning(
     return setting
 
 
+def _fetch_instance_traffic(ak: str, sk: str, region: str, name: str, start: datetime, now: datetime) -> tuple:
+    session = boto3.Session(aws_access_key_id=ak, aws_secret_access_key=sk, region_name=region)
+    client = session.client("lightsail", config=ls.AWS_CLIENT_CONFIG)
+    inn = ls.get_metric_sum_bytes(ak, sk, region, name, "NetworkIn", start, now, 86400, client=client)
+    out = ls.get_metric_sum_bytes(ak, sk, region, name, "NetworkOut", start, now, 86400, client=client)
+    days = None
+    try:
+        points = ls.get_metric_series(ak, sk, region, name, daily_traffic.daily_start(now) - timedelta(days=6), now, 3600, client=client)
+        days = daily_traffic.group_days(points, now)
+    except ls.LightsailError:
+        logger.warning("每日流量读取失败 %s/%s，保留原日统计", region, name)
+    return inn, out, days
+
+
 def _sync_credential(db: Session, user: User, cred: AwsCredential) -> int:
     try:
         ak, sk = get_credential_keys(cred)
@@ -134,17 +150,20 @@ def _sync_credential(db: Session, user: User, cred: AwsCredential) -> int:
             )
             continue
 
+        # Worker threads only call AWS; all database access remains on this thread.
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            metrics = {
+                inst["name"]: pool.submit(_fetch_instance_traffic, ak, sk, region, inst["name"], start, now)
+                for inst in instances if inst.get("name")
+            }
         for inst in instances:
             name = inst.get("name")
             if not name:
                 continue
             try:
-                inn = ls.get_metric_sum_bytes(
-                    ak, sk, region, name, "NetworkIn", start, now, 86400
-                )
-                out = ls.get_metric_sum_bytes(
-                    ak, sk, region, name, "NetworkOut", start, now, 86400
-                )
+                inn, out, days = metrics[name].result()
+                if days:
+                    daily_traffic.upsert_days(db, user.id, cred.id, region, name, days, now)
                 upsert_traffic(db, user.id, cred.id, region, name, ym, inn, out)
                 count += 1
 
@@ -224,7 +243,9 @@ def _sync_credential(db: Session, user: User, cred: AwsCredential) -> int:
                             name,
                             exc.message,
                         )
+                db.commit()
             except ls.LightsailError as exc:
+                db.rollback()
                 logger.warning(
                     "采集流量失败 user=%s cred=#%s %s/%s: %s",
                     user.username,
@@ -309,7 +330,7 @@ def start_scheduler() -> BackgroundScheduler:
     scheduler.add_job(
         sync_all_users,
         "interval",
-        minutes=max(5, int(settings.collect_interval_minutes or 60)),
+        minutes=max(5, int(settings.collect_interval_minutes or 5)),
         id="traffic_collector",
         replace_existing=True,
         max_instances=1,
@@ -366,3 +387,12 @@ def stop_scheduler() -> None:
     if _scheduler is not None:
         _scheduler.shutdown(wait=False)
         _scheduler = None
+
+
+def collection_status() -> dict:
+    job = _scheduler.get_job("traffic_collector") if _scheduler else None
+    return {
+        "collect_interval_minutes": max(5, get_settings().collect_interval_minutes),
+        "next_collect_at": getattr(job, "next_run_time", None),
+        "collection_in_progress": _sync_lock.locked(),
+    }

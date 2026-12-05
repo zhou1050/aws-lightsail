@@ -114,7 +114,7 @@ def _free_tier_plan(client) -> dict | None:
     }
 
 
-def query_account(access_key: str, secret_key: str) -> dict:
+def query_account(access_key: str, secret_key: str, *, include_costs: bool = True) -> dict:
     now = datetime.now(timezone.utc)
     previous = (now.date().replace(day=1) - timedelta(days=1))
     result = {
@@ -144,7 +144,8 @@ def query_account(access_key: str, secret_key: str) -> dict:
         result["credit_error"] = _error_message(error, "billing:GetCredits")
 
     try:
-        result["costs"] = _monthly_costs(session.client("ce", config=READ_CONFIG), account, now)
+        if include_costs:
+            result["costs"] = _monthly_costs(session.client("ce", config=READ_CONFIG), account, now)
     except (ClientError, BotoCoreError, KeyError, ArithmeticError) as error:
         result["cost_error"] = _error_message(error, "ce:GetCostAndUsage")
 
@@ -153,4 +154,23 @@ def query_account(access_key: str, secret_key: str) -> dict:
     except (ClientError, BotoCoreError, KeyError, ArithmeticError) as error:
         result["free_tier_error"] = _error_message(error, "freetier:GetAccountPlanState")
 
+    return result
+
+
+def query_credits(access_key: str, secret_key: str, *, include_costs: bool = False) -> dict:
+    result = query_account(access_key, secret_key, include_costs=include_costs)
+    result['cost_query_performed'] = include_costs
+    result["organization_role"] = "unknown"
+    result["cash_balance_available"] = False
+    session = boto3.Session(aws_access_key_id=access_key, aws_secret_access_key=secret_key, region_name="us-east-1")
+    try:
+        account = session.client("sts", config=READ_CONFIG).get_caller_identity()["Account"]
+        result["account_id"] = account
+        org = session.client("organizations", config=READ_CONFIG).describe_organization()["Organization"]
+        result["organization_role"] = "management" if account == (org.get("ManagementAccountId") or org.get("MasterAccountId")) else "member"
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") == "AWSOrganizationsNotInUseException":
+            result["organization_role"] = "standalone"
+    except (BotoCoreError, KeyError):
+        pass
     return result
