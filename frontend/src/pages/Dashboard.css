@@ -1,0 +1,51 @@
+.dashboard-dense > .ant-space,
+.dashboard-dense .dashboard-sections {
+  gap: 8px !important;
+}
+.dashboard-dense .ant-space-item { min-width: 0; }
+.dashboard-dense .ant-card-head {
+  min-height: 34px;
+  padding: 0 12px;
+}
+.dashboard-dense .ant-card-head-title {
+  padding: 6px 0;
+  font-size: 14px;
+  line-height: 20px;
+}
+.dashboard-dense .ant-card-body { padding: 10px 12px; }
+.dashboard-dense .ant-card-small > .ant-card-body { padding: 6px 12px; }
+.dashboard-dense .ant-table-wrapper .ant-table-cell {
+  padding: 4px 8px !important;
+  font-size: 13px;
+  line-height: 18px;
+}
+.dashboard-dense .ant-table-thead .ant-table-cell { padding: 5px 8px !important; }
+.dashboard-dense .ant-list-item { padding: 5px 0; font-size: 13px; }
+.dashboard-dense .ant-tag { margin-inline-end: 0; font-size: 12px; line-height: 18px; }
+.dashboard-dense .ant-progress { margin: 0; line-height: 18px; }
+.dashboard-dense p.ant-typography { margin: 0 0 6px; font-size: 12px; line-height: 18px; }
+.dashboard-dense .dashboard-meta { font-size: 12px; line-height: 18px; }
+.dashboard-dense .ant-alert { padding: 6px 10px; }
+.dashboard-dense .ant-alert-message { font-size: 13px; line-height: 18px; }
+.dashboard-dense .ant-alert-description { font-size: 12px; line-height: 18px; }
+.dashboard-dense .dashboard-money-value { display: inline; }
+.dashboard-billing-tools { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: baseline; margin-bottom: 6px; }
+.dashboard-note { flex: 1 1 240px; color: #777; font-size: 12px; }
+.dashboard-note summary { cursor: pointer; }
+.dashboard-note[open] .ant-alert { margin-top: 6px; }
+.dashboard-daily-grid > div { min-width: 0; }
+.dashboard-mobile-rank { width: 100%; min-width: 0; }
+.dashboard-mobile-head { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; line-height: 20px; }
+.dashboard-mobile-head a { overflow-wrap: anywhere; }
+.dashboard-mobile-head .ant-tag { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.dashboard-inline-details { display: flex; flex-wrap: wrap; gap: 0 12px; font-size: 12px; line-height: 18px; }
+.dashboard-dense .ant-segmented { margin-bottom: 6px !important; }
+@media (min-width: 1440px) {
+  .dashboard-daily-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 12px; align-items: start; }
+}
+@media (max-width: 767px) {
+  .dashboard-dense .ant-card-body { padding: 8px 10px; }
+  .dashboard-dense .ant-card-head { padding: 0 10px; }
+  .dashboard-dense .dashboard-chart { height: 170px !important; }
+  .dashboard-dense .ant-btn { min-height: 28px; }
+}

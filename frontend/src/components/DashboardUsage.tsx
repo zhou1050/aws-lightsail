@@ -100,8 +100,8 @@ export default function DashboardUsage({ instances, traffic, refreshToken }: { i
     if (credit.cost_error) return credit.cost_error
     if (!credit.cached) return '未查询，请手动更新账单'
     const rows = credit.costs?.filter((c) => c.month === month) || []
-    return rows.length ? rows.map((c) => <div key={c.currency}>{money(c.net, c.currency)}{c.estimated ? '（估算）' : ''}<br />
-      <Typography.Text type="secondary">抵扣前 {money(c.before_credits, c.currency)}</Typography.Text></div>) : '暂无该月数据，请更新账单'
+    return rows.length ? rows.map((c) => <span key={c.currency} className="dashboard-money-value">{money(c.net, c.currency)}{c.estimated ? '（估算）' : ''}
+      {Number(c.net) !== Number(c.before_credits) && <Typography.Text type="secondary" className="dashboard-meta">（抵扣前 {money(c.before_credits, c.currency)}）</Typography.Text>}</span>) : '暂无该月数据，请更新账单'
   }
 
   const existing = new Set(instances.map(key))
@@ -134,8 +134,9 @@ export default function DashboardUsage({ instances, traffic, refreshToken }: { i
   }
   const chartRows = [...chartMap.values()].sort((a, b) => String(a.day).localeCompare(String(b.day)))
   const columns = [
-    { title: '服务器', render: (_: unknown, r: (typeof top)[number]) => <Space direction="vertical" size={0}>
-      <Link to={href(r)}>{r.name}</Link><Typography.Text type="secondary">{r.account_label || '凭证'} #{r.credential_id} · {formatRegion(r.region)}</Typography.Text>
+    { title: '服务器', render: (_: unknown, r: (typeof top)[number]) => <Space wrap size={[8, 0]}>
+      <Link to={href(r)}>{r.name}</Link>
+      <Typography.Text type="secondary" className="dashboard-meta">{r.account_label || '凭证'} #{r.credential_id} · {formatRegion(r.region)}</Typography.Text>
     </Space> },
     { title: '今日 GB', render: (_: unknown, r: (typeof top)[number]) => r.today_gb ?? '未采集' },
     { title: '本月 GB', render: (_: unknown, r: (typeof top)[number]) => r.total_gb ?? '未采集' },
@@ -147,21 +148,26 @@ export default function DashboardUsage({ instances, traffic, refreshToken }: { i
   ]
   const mobileRanks = (items: typeof top, empty: string) => <List
     dataSource={items} locale={{ emptyText: empty }}
-    renderItem={(r) => <List.Item key={key(r)}><Space direction="vertical" size={4} style={{ width: '100%', minWidth: 0 }}>
-      <Space wrap><Link to={href(r)} style={{ wordBreak: 'break-all' }}>{r.name}</Link><Tag style={{ whiteSpace: 'normal', overflowWrap: 'anywhere', maxWidth: '100%' }}>{r.account_label || '凭证'} #{r.credential_id}</Tag></Space>
-      <Typography.Text>今日 {r.today_gb ?? '未采集'} GB · 本月 {r.total_gb ?? '未采集'} GB</Typography.Text>
-      <Typography.Text type={r.ratio !== null && r.ratio >= 0.95 ? 'danger' : r.ratio !== null && r.ratio >= 0.8 ? 'warning' : 'secondary'}>
-        门限 {r.limit_gb ?? '未设置'} GB · 余量 {r.remaining === null ? '-' : Number(r.remaining.toFixed(2))} GB
-      </Typography.Text>
-      {r.ratio === null && <Tag>未配置 / 无数据</Tag>}
-      {r.ratio !== null && <Tag color={r.ratio >= 0.95 ? 'error' : r.ratio >= 0.8 ? 'warning' : 'success'}>{riskLabel(r.ratio)}</Tag>}
-      {r.ratio !== null && <Progress percent={Number((r.ratio * 100).toFixed(1))}
-        status={r.ratio >= 1 ? 'exception' : 'normal'} strokeColor={riskColor(r.ratio)}
-        format={() => `${Number(((r.ratio || 0) * 100).toFixed(1))}%`} />}
-    </Space></List.Item>}
+    renderItem={(r) => <List.Item key={key(r)}><div className="dashboard-mobile-rank">
+      <div className="dashboard-mobile-head">
+        <Link to={href(r)}>{r.name}</Link>
+        <Tag>{r.account_label || '凭证'} #{r.credential_id}</Tag>
+        <Tag color={r.ratio === null ? undefined : r.ratio >= 0.95 ? 'error' : r.ratio >= 0.8 ? 'warning' : 'success'}>
+          {r.ratio === null ? '未配置 / 无数据' : `${Number((r.ratio * 100).toFixed(1))}% · ${riskLabel(r.ratio)}`}
+        </Tag>
+      </div>
+      <div className="dashboard-inline-details">
+        <span>今日 <b>{r.today_gb ?? '未采集'}</b> GB</span>
+        <span>本月 <b>{r.total_gb ?? '未采集'}</b> GB</span>
+        <span>门限 {r.limit_gb ?? '未设置'} GB</span>
+        <span style={{ color: r.ratio !== null && r.ratio >= 0.8 ? riskColor(r.ratio) : undefined }}>余量 {r.remaining === null ? '-' : Number(r.remaining.toFixed(2))} GB</span>
+      </div>
+      {r.ratio !== null && <Progress percent={Number((r.ratio * 100).toFixed(1))} strokeWidth={4}
+        status={r.ratio >= 1 ? 'exception' : 'normal'} strokeColor={riskColor(r.ratio)} showInfo={false} />}
+    </div></List.Item>}
   />
 
-  return <Space direction="vertical" size={16} style={{ width: '100%' }}>
+  return <Space className="dashboard-sections" direction="vertical" size={8} style={{ width: '100%' }}>
     <Card size="small">
       <Space wrap size={[16, 4]} style={{ fontSize: 12 }}>
         <Tag color={daily?.collection_in_progress ? 'processing' : 'blue'}>{daily?.collection_in_progress ? '正在采集' : '5 分钟自动更新'}</Tag>
@@ -203,32 +209,38 @@ export default function DashboardUsage({ instances, traffic, refreshToken }: { i
             ...dailyAccounts.map((c) => ({ value: c.credential_id, label: `${c.account_label || '凭证'} #${c.credential_id}` }))]} />
       </Space>
       <Typography.Paragraph type="secondary">每天按各 AWS 凭证分别统计；已绑定子账户单独展示。指标有延迟，未采集的日期和账户不补零。</Typography.Paragraph>
-      {chartRows.length ? <div style={{ height: 250, width: '100%', minWidth: 0 }}><ResponsiveContainer width="100%" height="100%">
+      <div className="dashboard-daily-grid"><div>
+      {chartRows.length ? <div className="dashboard-chart" style={{ height: 200, width: '100%', minWidth: 0 }}><ResponsiveContainer width="100%" height="100%">
         <BarChart data={chartRows}><CartesianGrid strokeDasharray="3 3" /><XAxis dataKey="day" tickFormatter={(v: string) => v.slice(5)} />
-          <YAxis unit=" GB" /><Tooltip /><Legend />
+          <YAxis width={75} unit=" GB" /><Tooltip /><Legend />
           {dailyAccounts.filter((c) => dailyCredential === 'all' || c.credential_id === dailyCredential).map((c) =>
             <Bar key={c.credential_id} dataKey={'cred_' + c.credential_id} name={`${c.account_label || '凭证'} #${c.credential_id} GB`}
               fill={['#1677ff', '#52c41a', '#fa8c16', '#722ed1'][dailyAccounts.findIndex((item) => item.credential_id === c.credential_id) % 4]} />)}
         </BarChart>
       </ResponsiveContainer></div> : <Typography.Text type="secondary">等待后台采集；未采集日期不补零。</Typography.Text>}
+      </div><div>
       {mobile ? <List dataSource={credentialDays} locale={{ emptyText: '暂无已采集每日用量' }}
-        renderItem={(r) => <List.Item key={`${r.day}/${r.credential_id}`}><Space direction="vertical" size={4}>
-          <Space><Typography.Text strong>{r.day}</Typography.Text><Tag>{r.account_label || '凭证'} #{r.credential_id}</Tag></Space>
-          <Typography.Text strong>合计 {r.total_gb} GB</Typography.Text>
-          <Typography.Text type="secondary">入站 {r.in_gb} GB · 出站 {r.out_gb} GB · {r.instance_count} 台</Typography.Text>
-        </Space></List.Item>} /> : <Table size="small" rowKey={(r) => `${r.day}/${r.credential_id}`} dataSource={credentialDays} pagination={{ pageSize: 14, hideOnSinglePage: true }} scroll={{ x: 650 }} columns={[
+        renderItem={(r) => <List.Item key={`${r.day}/${r.credential_id}`}><div>
+          <div className="dashboard-mobile-head"><Typography.Text strong>{r.day}</Typography.Text>
+            <Tag>{r.account_label || '凭证'} #{r.credential_id}</Tag><Typography.Text strong>合计 {r.total_gb} GB</Typography.Text></div>
+          <Typography.Text type="secondary" className="dashboard-meta">入站 {r.in_gb} GB · 出站 {r.out_gb} GB · {r.instance_count} 台</Typography.Text>
+        </div></List.Item>} /> : <Table size="small" rowKey={(r) => `${r.day}/${r.credential_id}`} dataSource={credentialDays} pagination={{ pageSize: 14, hideOnSinglePage: true }} scroll={{ x: 650 }} columns={[
         { title: '日期', dataIndex: 'day' },
         { title: 'AWS 凭证', render: (_, r) => `${r.account_label || '凭证'} #${r.credential_id}` },
         { title: '入站 GB', dataIndex: 'in_gb' }, { title: '出站 GB', dataIndex: 'out_gb' },
         { title: '合计 GB', dataIndex: 'total_gb' }, { title: '已采集实例数', dataIndex: 'instance_count' },
       ]} />}
+      </div></div>
     </Card>
     <Card title="AWS 账户账单与余额（含已绑定子账户）">
-      <Button loading={loading} style={{ marginBottom: 12 }} onClick={() => void load()}>读取已保存账单</Button>
-      <Alert type="info" showIcon style={{ marginBottom: 16 }} message="金额仅在手动更新账单时向 AWS 查询，结果持久保存；页面刷新和 5 分钟轮询只读保存值。"
+      <div className="dashboard-billing-tools">
+      <Button size="small" loading={loading} onClick={() => void load()}>读取已保存账单</Button>
+      <details className="dashboard-note"><summary>金额仅手动更新 · API 每次 $0.01（含分页） · 查看说明</summary>
+      <Alert type="info" showIcon message="金额仅在手动更新账单时向 AWS 查询，结果持久保存；页面刷新和 5 分钟轮询只读保存值。"
         description="Cost Explorer 主账单视图每次请求（含分页）收费 0.01 美元，10 分钟内复用结果。消费有延迟，显示查询月份和时间。Free Tier 与赠送金可能重叠，请勿相加。现金/预付款请到 AWS 付款页查看；子账户通常由组织管理账户结算。" />
+      </details></div>
       {mobile ? <List dataSource={credits} loading={loading} renderItem={(r) => <List.Item key={r.credential.id}>
-        <Space direction="vertical" size={10} style={{ width: '100%', overflowWrap: 'anywhere' }}>
+        <Space direction="vertical" size={3} style={{ width: '100%', overflowWrap: 'anywhere' }}>
           <Space wrap><Typography.Text strong>{r.credential.account_label || '凭证'} #{r.credential.id}</Typography.Text>
             <Tag>{({ member: '组织子账户', management: '组织管理账户', standalone: '独立账户', unknown: '未确认' })[r.organization_role || 'unknown']}</Tag></Space>
           <div>上月消费（{previousBillingMonth}，抵扣后）：{costCell(r, previousBillingMonth)}</div>
@@ -243,14 +255,14 @@ export default function DashboardUsage({ instances, traffic, refreshToken }: { i
             <Typography.Link href="https://console.aws.amazon.com/billing/home#/payments" target="_blank" rel="noreferrer">现金余额 / 付款</Typography.Link></Space>
         </Space>
       </List.Item>} /> : <Table size="small" rowKey={(r) => r.credential.id} dataSource={credits} loading={loading} pagination={false} scroll={{ x: 1350 }} columns={[
-        { title: '凭证 / AWS 账户', render: (_, r) => <>{r.credential.account_label || '凭证'} #{r.credential.id}<br />{r.account_id || ''}</> },
+        { title: '凭证 / AWS 账户', render: (_, r) => <Typography.Text title={r.account_id}>{r.credential.account_label || '凭证'} #{r.credential.id}</Typography.Text> },
         { title: '账户类型', render: (_, r) => ({ member: '组织子账户', management: '组织管理账户', standalone: '独立账户', unknown: '未确认' }[r.organization_role || 'unknown']) },
-        { title: '上月消费（抵扣后）', render: (_, r) => <>{previousBillingMonth}<br />{costCell(r, previousBillingMonth)}</> },
-        { title: '本月消费（抵扣后）', render: (_, r) => <>{currentBillingMonth}<br />{costCell(r, currentBillingMonth)}</> },
-        { title: 'Free Tier 余额', render: (_, r) => r.free_tier?.remaining != null ? <>{money(r.free_tier.remaining, r.free_tier.currency || 'USD')}<br />到期：{time(r.free_tier.expires_at, 'AWS 未返回到期日')}</> : r.error || r.free_tier_error || (!r.cached ? '未查询' : '无适用计划记录') },
+        { title: `上月消费（${previousBillingMonth}）`, render: (_, r) => costCell(r, previousBillingMonth) },
+        { title: `本月消费（${currentBillingMonth}）`, render: (_, r) => costCell(r, currentBillingMonth) },
+        { title: 'Free Tier 余额', render: (_, r) => r.free_tier?.remaining != null ? <>{money(r.free_tier.remaining, r.free_tier.currency || 'USD')} <Typography.Text type="secondary" className="dashboard-meta">到期 {time(r.free_tier.expires_at, 'AWS 未返回到期日')}</Typography.Text></> : r.error || r.free_tier_error || (!r.cached ? '未查询' : '无适用计划记录') },
         { title: '赠送金', render: (_, r) => r.error || r.credit_error || (r.balances?.length ? r.balances.map((b) => <div key={b.currency}>账面 {money(b.remaining, b.currency)}{b.estimated != null && <div>预计剩余 {money(b.estimated, b.currency)}</div>}最近到期 {time(b.nearest_expiry, 'AWS 未返回到期日')}</div>) : !r.cached ? '未查询' : '未查到可用赠送金') },
         { title: '查询时间', render: (_, r) => time(r.queried_at, '未查询') },
-        { title: '操作', render: (_, r) => <Space direction="vertical">
+        { title: '操作', render: (_, r) => <Space wrap size={[6, 0]}>
           <Button size="small" loading={billingId === r.credential.id} disabled={billingId !== null} onClick={() => updateBill(r.credential)}>更新账单</Button>
           <Typography.Link href="https://console.aws.amazon.com/billing/home#/payments" target="_blank" rel="noreferrer">现金余额 / 付款</Typography.Link>
         </Space> },

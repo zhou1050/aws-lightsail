@@ -2,11 +2,8 @@ import {
   Alert,
   Button,
   Card,
-  Col,
   List,
-  Row,
   Space,
-  Statistic,
   Tag,
   Typography,
 } from 'antd'
@@ -24,6 +21,7 @@ import { formatRegion } from '../utils/regions'
 import { buildAttentionItems, type AttentionItem } from '../utils/attention'
 import DashboardUsage from '../components/DashboardUsage'
 import StatusDot from '../components/StatusDot'
+import './Dashboard.css'
 
 export default function DashboardPage() {
   const { user } = useAuth()
@@ -120,7 +118,7 @@ export default function DashboardPage() {
   }
 
   return (
-    <PageContainer>
+    <div className="dashboard-dense"><PageContainer>
       <PageHeader
         title="总览"
         subtitle="实例、节点自愈、配置一致性与流量的整体状态。"
@@ -145,55 +143,26 @@ export default function DashboardPage() {
           <Link to="/consistency">配置待处理 <b>{loadingConsistency ? '—' : consistency?.unresolved_count || 0}</b></Link>
         </Space>
       </Card>
-      <Row gutter={[16, 16]} align="stretch">
-        <Col xs={24} lg={24}>
-          <Card
-            size="small"
-            title="需要关注"
-            loading={loadingInstances || loadingTraffic || loadingConsistency}
-            style={{ height: '100%' }}
-            extra={
-              attentionItems.length > 0 ? (
-                <Button type="link" onClick={() => setAttentionOpen((open) => !open)}>
-                  {attentionOpen ? '收起' : '查看详情'}
-                </Button>
-              ) : null
-            }
-          >
-            <Statistic
-              value={attentionItems.length}
-              suffix="项"
-              valueStyle={{ color: attentionColor, fontSize: 20 }}
-            />
-            <Typography.Text type="secondary">
-              {attentionItems.length === 0
-                ? '一切正常'
-                : `${criticalCount} 项需要立即处理，${attentionItems.length - criticalCount} 项提醒`}
-            </Typography.Text>
-            {attentionOpen && attentionItems.length > 0 && (
-              <List<AttentionItem>
-                style={{ marginTop: 12 }}
-                size="small"
-                dataSource={attentionItems}
-                renderItem={(item) => (
-                  <List.Item>
-                    <Space direction="vertical" size={2}>
-                      <Space wrap>
-                        <StatusDot
-                          color={item.severity === 'error' ? 'red' : 'orange'}
-                          label={item.severity === 'error' ? '需处理' : '提醒'}
-                        />
-                        <Link to={item.to}>{item.title}</Link>
-                      </Space>
-                      <Typography.Text type="secondary">{item.detail}</Typography.Text>
-                    </Space>
-                  </List.Item>
-                )}
-              />
-            )}
-          </Card>
-        </Col>
-      </Row>
+      <Card size="small" loading={loadingInstances || loadingTraffic || loadingConsistency}>
+        <Space wrap size={[12, 4]}>
+          <Typography.Text strong>需要关注</Typography.Text>
+          <Typography.Text strong style={{ color: attentionColor }}>{attentionItems.length} 项</Typography.Text>
+          <Typography.Text type="secondary">{attentionItems.length
+            ? `${criticalCount} 项需立即处理 · ${attentionItems.length - criticalCount} 项提醒`
+            : '一切正常'}</Typography.Text>
+          {attentionItems.length > 0 && <Button size="small" type="link" onClick={() => setAttentionOpen((open) => !open)}>
+            {attentionOpen ? '收起' : '查看详情'}
+          </Button>}
+        </Space>
+        {attentionOpen && attentionItems.length > 0 && <List<AttentionItem>
+          size="small" dataSource={attentionItems} renderItem={(item) => <List.Item>
+            <Space wrap size={[8, 0]}>
+              <StatusDot color={item.severity === 'error' ? 'red' : 'orange'} label={item.severity === 'error' ? '需处理' : '提醒'} />
+              <Link to={item.to}>{item.title}</Link>
+              <Typography.Text type="secondary">{item.detail}</Typography.Text>
+            </Space>
+          </List.Item>} />}
+      </Card>
 
       <DashboardUsage instances={instances} traffic={traffic} refreshToken={refreshToken} />
 
@@ -217,6 +186,6 @@ export default function DashboardPage() {
           )}
         />
       </Card>
-    </PageContainer>
+    </PageContainer></div>
   )
 }
