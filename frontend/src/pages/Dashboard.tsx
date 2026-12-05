@@ -11,7 +11,7 @@ import {
   Typography,
 } from 'antd'
 import PageHeader, { PageContainer } from '../components/PageHeader'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import api, {
   Instance,
@@ -22,6 +22,7 @@ import api, {
 import { useAuth } from '../auth/AuthContext'
 import { formatRegion } from '../utils/regions'
 import { buildAttentionItems, type AttentionItem } from '../utils/attention'
+import DashboardUsage from '../components/DashboardUsage'
 import StatusDot from '../components/StatusDot'
 
 export default function DashboardPage() {
@@ -33,9 +34,14 @@ export default function DashboardPage() {
   const [loadingInstances, setLoadingInstances] = useState(true)
   const [loadingTraffic, setLoadingTraffic] = useState(true)
   const [loadingConsistency, setLoadingConsistency] = useState(true)
+  const [refreshToken, setRefreshToken] = useState(0)
+  const busy = useRef(false)
   const [error, setError] = useState<string | null>(null)
 
   const load = async (refresh = false) => {
+    if (busy.current) return
+    busy.current = true
+    if (refresh) setRefreshToken((value) => value + 1)
     setLoadingInstances(true)
     setLoadingTraffic(true)
     setLoadingConsistency(true)
@@ -46,6 +52,7 @@ export default function DashboardPage() {
       setLoadingInstances(false)
       setLoadingTraffic(false)
       setLoadingConsistency(false)
+      busy.current = false
       return
     }
 
@@ -69,17 +76,22 @@ export default function DashboardPage() {
         .finally(() => setLoadingConsistency(false)),
     ]
     await Promise.allSettled(requests)
+    busy.current = false
   }
 
   useEffect(() => {
     void load()
+    const timer = window.setInterval(() => void load(), 300000)
+    return () => window.clearInterval(timer)
   }, [user?.has_credentials])
 
   const running = instances.filter((item) => item.state === 'running').length
   const attentionItems = useMemo(
     () => buildAttentionItems({
       instances,
-      trafficRows: traffic?.instances,
+      trafficRows: traffic?.instances.filter((row) => instances.some((instance) =>
+        instance.credential_id === row.credential_id && instance.region === row.region && instance.name === row.name,
+      )),
       unresolvedConsistency: consistency?.unresolved_count,
     }),
     [instances, traffic, consistency],
@@ -197,6 +209,8 @@ export default function DashboardPage() {
           </Card>
         </Col>
       </Row>
+
+      <DashboardUsage instances={instances} traffic={traffic} refreshToken={refreshToken} />
 
       <Card title={`地区总流量（${traffic?.year_month || '-'}）`} loading={loadingTraffic}>
         <Typography.Paragraph type="secondary" style={{ marginTop: 0 }}>

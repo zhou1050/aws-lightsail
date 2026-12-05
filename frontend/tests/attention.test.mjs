@@ -71,3 +71,13 @@ test('a healthy deployment produces an empty list', () => {
     unresolvedConsistency: 0,
   }), [])
 })
+
+
+test('warns at exactly 80 percent without requiring automatic shutdown', () => {
+  const items = mod.buildAttentionItems({ trafficRows: [
+    { name: 'before', region: 'r', credential_id: 1, total_gb: 79.99, limit_gb: 100, over_limit: false },
+    { name: 'at80', region: 'r', credential_id: 2, total_gb: 80, limit_gb: 100, over_limit: false },
+  ] })
+  assert.equal(items.length, 1)
+  assert.match(items[0].title, /at80/)
+})
