@@ -134,36 +134,21 @@ export default function DashboardPage() {
 
       {error && <Alert type="error" showIcon message={error} />}
 
+      <Card size="small">
+        <Space wrap size={[24, 8]}>
+          <span>总数 <Typography.Text strong>{loadingInstances ? '—' : instances.length}</Typography.Text></span>
+          <span>在用 <Typography.Text strong style={{ color: '#3f8600' }}>{loadingInstances ? '—' : running}</Typography.Text></span>
+          <span>停机 <Typography.Text strong>{loadingInstances ? '—' : instances.filter((i) => i.state === 'stopped').length}</Typography.Text></span>
+          <span>登录异常 <Typography.Text strong type={instances.some((i) => i.login_status === 'abnormal') ? 'danger' : 'secondary'}>
+            {loadingInstances ? '—' : instances.filter((i) => i.login_status === 'abnormal').length}</Typography.Text></span>
+          <span>凭证 <Typography.Text strong>{user.credential_count || 0}</Typography.Text></span>
+          <Link to="/consistency">配置待处理 <b>{loadingConsistency ? '—' : consistency?.unresolved_count || 0}</b></Link>
+        </Space>
+      </Card>
       <Row gutter={[16, 16]} align="stretch">
-        <Col xs={24} sm={12} lg={6}>
-          <Card loading={loadingInstances} style={{ height: '100%' }}>
-            <Statistic title="实例总数" value={instances.length} />
-          </Card>
-        </Col>
-        <Col xs={24} sm={12} lg={6}>
-          <Card loading={loadingInstances} style={{ height: '100%' }}>
-            <Statistic title="运行中" value={running} valueStyle={{ color: '#3f8600' }} />
-          </Card>
-        </Col>
-        <Col xs={24} sm={12} lg={6}>
-          <Card style={{ height: '100%' }}>
-            <Statistic title="绑定凭证数" value={user.credential_count || 0} />
-          </Card>
-        </Col>
-        <Col xs={24} sm={12} lg={6}>
-          <Link to="/consistency" style={{ color: 'inherit' }}>
-            <Card hoverable loading={loadingConsistency} style={{ height: '100%' }}>
-              <Statistic
-                title="配置一致性"
-                value={consistency?.unresolved_count || 0}
-                suffix="项待处理"
-                valueStyle={{ color: consistency?.unresolved_count ? '#cf1322' : '#3f8600' }}
-              />
-            </Card>
-          </Link>
-        </Col>
         <Col xs={24} lg={24}>
           <Card
+            size="small"
             title="需要关注"
             loading={loadingInstances || loadingTraffic || loadingConsistency}
             style={{ height: '100%' }}
@@ -178,7 +163,7 @@ export default function DashboardPage() {
             <Statistic
               value={attentionItems.length}
               suffix="项"
-              valueStyle={{ color: attentionColor }}
+              valueStyle={{ color: attentionColor, fontSize: 20 }}
             />
             <Typography.Text type="secondary">
               {attentionItems.length === 0

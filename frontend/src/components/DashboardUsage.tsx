@@ -21,6 +21,10 @@ interface Credit {
   balances?: { remaining: string; estimated?: string | null; currency: string; nearest_expiry: string | null }[] | null
   credit_error?: string | null; free_tier_error?: string | null; error?: string
 }
+const money = (value: string | number, currency: string) => {
+  const amount = Number(value)
+  return Number.isFinite(amount) ? `${currency} ${amount.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '金额未提供'
+}
 const riskColor = (ratio: number) => ratio >= 0.95 ? '#ff4d4f' : ratio >= 0.8 ? '#fa8c16' : '#52c41a'
 const riskLabel = (ratio: number) => ratio > 1 ? '已超门限' : ratio === 1 ? '已达门限' : ratio >= 0.95 ? '高风险' : ratio >= 0.8 ? '预警' : '正常'
 const key = (r: { name: string; region: string; credential_id?: number | null }) => `${r.credential_id}/${r.region}/${r.name}`
@@ -96,8 +100,8 @@ export default function DashboardUsage({ instances, traffic, refreshToken }: { i
     if (credit.cost_error) return credit.cost_error
     if (!credit.cached) return '未查询，请手动更新账单'
     const rows = credit.costs?.filter((c) => c.month === month) || []
-    return rows.length ? rows.map((c) => <div key={c.currency}>{c.currency} {c.net}{c.estimated ? '（估算）' : ''}<br />
-      <Typography.Text type="secondary">抵扣前 {c.currency} {c.before_credits}</Typography.Text></div>) : '暂无该月数据，请更新账单'
+    return rows.length ? rows.map((c) => <div key={c.currency}>{money(c.net, c.currency)}{c.estimated ? '（估算）' : ''}<br />
+      <Typography.Text type="secondary">抵扣前 {money(c.before_credits, c.currency)}</Typography.Text></div>) : '暂无该月数据，请更新账单'
   }
 
   const existing = new Set(instances.map(key))
@@ -158,17 +162,24 @@ export default function DashboardUsage({ instances, traffic, refreshToken }: { i
   />
 
   return <Space direction="vertical" size={16} style={{ width: '100%' }}>
-    <Alert type="info" showIcon message="首页每 5 分钟自动刷新；后台流量采集每 5 分钟执行"
-      description={`今日按北京时间自然日统计，本月按 AWS UTC 自然月统计，均为入站+出站。AWS 指标有延迟。${daily?.collection_in_progress ? '当前正在采集。' : ''}下次采集：${time(daily?.next_collect_at)}；今日最近采集：${time(daily?.last_synced_at)}；本月最近采集：${time(latestMonth)}。`} />
+    <Card size="small">
+      <Space wrap size={[16, 4]} style={{ fontSize: 12 }}>
+        <Tag color={daily?.collection_in_progress ? 'processing' : 'blue'}>{daily?.collection_in_progress ? '正在采集' : '5 分钟自动更新'}</Tag>
+        <Typography.Text type="secondary">北京时间日 / UTC 月 · AWS 指标有延迟</Typography.Text>
+        <Typography.Text type="secondary">最近采集 {time(daily?.last_synced_at || latestMonth)}</Typography.Text>
+        <Typography.Text type="secondary">下次 {time(daily?.next_collect_at)}</Typography.Text>
+      </Space>
+    </Card>
     {error && <Alert type="error" showIcon message={error} />}
-    <Row gutter={[16, 16]}>
-      <Col xs={24} sm={12} lg={6}><Card><Statistic title="今日流量 GB（北京时间）" value={todayRow?.total_gb} formatter={() => todayRow ? todayRow.total_gb.toFixed(2) : '未采集'} />
-        <Typography.Text type="secondary">今日已采集 {todayRow?.instance_count ?? 0} 台</Typography.Text></Card></Col>
-      <Col xs={24} sm={12} lg={6}><Card><Statistic title="本月已采集流量 GB" value={monthTotal} precision={2} /><Typography.Text type="secondary">{traffic?.instances.length ?? 0} 台有月流量记录</Typography.Text></Card></Col>
-      <Col xs={24} sm={12} lg={6}><Card><Statistic title="达到门限 80% 的现有实例" value={warnings.length} valueStyle={{ color: warnings.some((r) => (r.ratio || 0) >= 0.95) ? '#cf1322' : warnings.length ? '#d46b08' : '#3f8600' }} /><Typography.Text type="secondary">含达到及超过 100%</Typography.Text></Card></Col>
-      <Col xs={24} sm={12} lg={6}><Card><Statistic title="运行占比" value={instances.length ? instances.filter((i) => i.state === 'running').length / instances.length * 100 : 0} precision={1} suffix="%" />
-        <Space><Tag>已停机 {instances.filter((i) => i.state === 'stopped').length}</Tag><Tag color="error">登录异常 {instances.filter((i) => i.login_status === 'abnormal').length}</Tag></Space></Card></Col>
-    </Row>
+    <Card size="small">
+      <Space wrap size={[24, 8]}>
+        <span>今日流量 GB <Typography.Text strong>{todayRow ? todayRow.total_gb.toFixed(2) : '未采集'}</Typography.Text>
+          <Typography.Text type="secondary">（{todayRow?.instance_count ?? 0} 台）</Typography.Text></span>
+        <span>本月流量 GB <Typography.Text strong>{monthTotal.toFixed(2)}</Typography.Text></span>
+        <span>80% 预警 <Typography.Text strong style={{ color: warnings.some((r) => (r.ratio || 0) >= 0.95) ? '#cf1322' : warnings.length ? '#d46b08' : '#3f8600' }}>{warnings.length} 台</Typography.Text></span>
+        <span>运行占比 <Typography.Text strong>{instances.length ? (instances.filter((i) => i.state === 'running').length / instances.length * 100).toFixed(1) : '0.0'}%</Typography.Text></span>
+      </Space>
+    </Card>
     <Card title="流量门限 80% 预警">
       <Space wrap style={{ marginBottom: 12 }}>
         <Tag color="success">低于 80% 正常</Tag><Tag color="warning">80% 起预警</Tag>
@@ -222,10 +233,10 @@ export default function DashboardUsage({ instances, traffic, refreshToken }: { i
             <Tag>{({ member: '组织子账户', management: '组织管理账户', standalone: '独立账户', unknown: '未确认' })[r.organization_role || 'unknown']}</Tag></Space>
           <div>上月消费（{previousBillingMonth}，抵扣后）：{costCell(r, previousBillingMonth)}</div>
           <div>本月消费（{currentBillingMonth}，抵扣后）：{costCell(r, currentBillingMonth)}</div>
-          <div>Free Tier 余额：{r.free_tier?.remaining != null ? `${r.free_tier.currency} ${r.free_tier.remaining}`
+          <div>Free Tier 余额：{r.free_tier?.remaining != null ? money(r.free_tier.remaining, r.free_tier.currency || 'USD')
             : r.error || r.free_tier_error || (!r.cached ? '未查询' : '无适用计划记录')}</div>
           <div>赠送金：{r.error || r.credit_error || (r.balances?.length ? r.balances.map((b) => <div key={b.currency}>
-            账面 {b.currency} {b.remaining}{b.estimated != null && <div>预计剩余 {b.currency} {b.estimated}</div>}
+            账面 {money(b.remaining, b.currency)}{b.estimated != null && <div>预计剩余 {money(b.estimated, b.currency)}</div>}
           </div>) : !r.cached ? '未查询' : '未查到可用赠送金')}</div>
           <Typography.Text type="secondary">查询时间：{time(r.queried_at, '未查询')}</Typography.Text>
           <Space wrap><Button size="small" loading={billingId === r.credential.id} disabled={billingId !== null} onClick={() => updateBill(r.credential)}>更新账单</Button>
@@ -236,8 +247,8 @@ export default function DashboardUsage({ instances, traffic, refreshToken }: { i
         { title: '账户类型', render: (_, r) => ({ member: '组织子账户', management: '组织管理账户', standalone: '独立账户', unknown: '未确认' }[r.organization_role || 'unknown']) },
         { title: '上月消费（抵扣后）', render: (_, r) => <>{previousBillingMonth}<br />{costCell(r, previousBillingMonth)}</> },
         { title: '本月消费（抵扣后）', render: (_, r) => <>{currentBillingMonth}<br />{costCell(r, currentBillingMonth)}</> },
-        { title: 'Free Tier 余额', render: (_, r) => r.free_tier?.remaining != null ? <>{r.free_tier.currency} {r.free_tier.remaining}<br />到期：{time(r.free_tier.expires_at, 'AWS 未返回到期日')}</> : r.error || r.free_tier_error || (!r.cached ? '未查询' : '无适用计划记录') },
-        { title: '赠送金', render: (_, r) => r.error || r.credit_error || (r.balances?.length ? r.balances.map((b) => <div key={b.currency}>账面 {b.currency} {b.remaining}{b.estimated != null && <div>预计剩余 {b.currency} {b.estimated}</div>}最近到期 {time(b.nearest_expiry, 'AWS 未返回到期日')}</div>) : !r.cached ? '未查询' : '未查到可用赠送金') },
+        { title: 'Free Tier 余额', render: (_, r) => r.free_tier?.remaining != null ? <>{money(r.free_tier.remaining, r.free_tier.currency || 'USD')}<br />到期：{time(r.free_tier.expires_at, 'AWS 未返回到期日')}</> : r.error || r.free_tier_error || (!r.cached ? '未查询' : '无适用计划记录') },
+        { title: '赠送金', render: (_, r) => r.error || r.credit_error || (r.balances?.length ? r.balances.map((b) => <div key={b.currency}>账面 {money(b.remaining, b.currency)}{b.estimated != null && <div>预计剩余 {money(b.estimated, b.currency)}</div>}最近到期 {time(b.nearest_expiry, 'AWS 未返回到期日')}</div>) : !r.cached ? '未查询' : '未查到可用赠送金') },
         { title: '查询时间', render: (_, r) => time(r.queried_at, '未查询') },
         { title: '操作', render: (_, r) => <Space direction="vertical">
           <Button size="small" loading={billingId === r.credential.id} disabled={billingId !== null} onClick={() => updateBill(r.credential)}>更新账单</Button>
