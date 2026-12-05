@@ -32,7 +32,7 @@ export default function DashboardPage() {
   const [instances, setInstances] = useState<Instance[]>([])
   const [traffic, setTraffic] = useState<TrafficSummary | null>(null)
   const [consistency, setConsistency] = useState<ConsistencyIssueList | null>(null)
-  const [issueView, setIssueView] = useState<'all' | 'login' | null>(null)
+  const [issueView, setIssueView] = useState<'all' | 'login' | 'stopped' | null>(null)
   const [attentionOpen, setAttentionOpen] = useState(false)
   const [loadingInstances, setLoadingInstances] = useState(true)
   const [loadingTraffic, setLoadingTraffic] = useState(true)
@@ -89,7 +89,9 @@ export default function DashboardPage() {
   }, [user?.has_credentials])
 
   const abnormalDevices = instances.filter((instance) => deviceIssues(instance).length > 0)
-  const issueDevices = issueView === 'login' ? instances.filter((instance) => instance.login_status === 'abnormal') : abnormalDevices
+  const stoppedDevices = instances.filter((instance) => instance.state === 'stopped')
+  const issueTitle = issueView === 'stopped' ? '已停机设备' : issueView === 'login' ? '登录异常设备' : '全部异常设备'
+  const issueDevices = issueView === 'stopped' ? stoppedDevices : issueView === 'login' ? instances.filter((instance) => instance.login_status === 'abnormal') : abnormalDevices
   const running = instances.filter((item) => item.state === 'running').length
   const attentionItems = useMemo(
     () => buildAttentionItems({
@@ -143,7 +145,7 @@ export default function DashboardPage() {
         <Space wrap size={[24, 8]}>
           <Link to="/instances">总设备 <Typography.Text strong>{loadingInstances ? '—' : instances.length}</Typography.Text></Link>
           <span>在用 <Typography.Text strong style={{ color: '#3f8600' }}>{loadingInstances ? '—' : running}</Typography.Text></span>
-          <span>停机 <Typography.Text strong>{loadingInstances ? '—' : instances.filter((i) => i.state === 'stopped').length}</Typography.Text></span>
+          <Button type="link" size="small" style={{ padding: 0, height: 'auto' }} onClick={() => setIssueView('stopped')} disabled={loadingInstances}>停机 <Typography.Text strong>{loadingInstances ? '—' : stoppedDevices.length}</Typography.Text></Button>
           <Button type="link" size="small" style={{ padding: 0, height: 'auto' }} onClick={() => setIssueView('all')} disabled={loadingInstances}>异常设备 <Typography.Text strong type={abnormalDevices.length ? 'danger' : 'secondary'}>{loadingInstances ? '—' : abnormalDevices.length}</Typography.Text></Button>
           <Button type="link" size="small" style={{ padding: 0, height: 'auto' }} onClick={() => setIssueView('login')} disabled={loadingInstances}>登录异常 <Typography.Text strong type={instances.some((i) => i.login_status === 'abnormal') ? 'danger' : 'secondary'}>
             {loadingInstances ? '—' : instances.filter((i) => i.login_status === 'abnormal').length}</Typography.Text></Button>
@@ -194,18 +196,18 @@ export default function DashboardPage() {
           )}
         />
       </Card>
-      <Modal title={`${issueView === 'login' ? '登录异常设备' : '全部异常设备'}（${issueDevices.length} 台）`}
+      <Modal title={`${issueTitle}（${issueDevices.length} 台）`}
         open={issueView !== null} onCancel={() => setIssueView(null)} width={1100}
         footer={<Button onClick={() => setIssueView(null)}>关闭</Button>}>
-        <Typography.Paragraph type="secondary">跨全部凭证，按最近保存的登录和监控结果展示；疑似异常也包含在内。正常停机、未测试、未启用监控不计入异常。</Typography.Paragraph>
+        <Typography.Paragraph type="secondary">{issueView === 'stopped' ? '跨全部凭证展示当前列表中状态为已停机的设备，点击设备名称或详情可查看设备信息。' : '跨全部凭证，按最近保存的登录和监控结果展示；疑似异常也包含在内。正常停机、未测试、未启用监控不计入异常。'}</Typography.Paragraph>
         <Table<Instance> size="small" dataSource={issueDevices}
           rowKey={(row) => `${row.credential_id}/${row.region}/${row.name}`}
           scroll={{ x: 750 }} pagination={{ defaultPageSize: 50, pageSizeOptions: [50, 100, 200], showSizeChanger: true, showTotal: (total) => `共 ${total} 台` }}
-          locale={{ emptyText: '暂无异常设备' }} columns={[
+          locale={{ emptyText: issueView === 'stopped' ? '暂无已停机设备' : '暂无异常设备' }} columns={[
             { title: '设备名称', width: 150, render: (_, row) => <Link to={instanceHref(row)} onClick={() => setIssueView(null)}>{row.name}</Link> },
             { title: 'AWS 凭证', width: 120, render: (_, row) => `${row.account_label || '凭证'} #${row.credential_id ?? '—'}` },
             { title: '地区 / 公网 IP', width: 210, render: (_, row) => <>{formatRegion(row.region)}<br />{row.public_ip || '—'}</> },
-            { title: '异常原因', render: (_, row) => <Space direction="vertical" size={2}>{deviceIssues(row).map((reason) => <Typography.Text key={reason} type="danger" style={{ overflowWrap: 'anywhere' }}>{reason}</Typography.Text>)}</Space> },
+            { title: issueView === 'stopped' ? '状态' : '异常原因', render: (_, row) => issueView === 'stopped' ? <Tag>已停机</Tag> : <Space direction="vertical" size={2}>{deviceIssues(row).map((reason) => <Typography.Text key={reason} type="danger" style={{ overflowWrap: 'anywhere' }}>{reason}</Typography.Text>)}</Space> },
             { title: '操作', width: 80, render: (_, row) => <Link to={instanceHref(row)} onClick={() => setIssueView(null)}>详情</Link> },
           ]} />
       </Modal>
