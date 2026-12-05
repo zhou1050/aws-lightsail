@@ -33,6 +33,7 @@ import api, { CredentialItem, CredentialOut, Instance, getErrorMessage } from '.
 import { useAuth } from '../auth/AuthContext'
 import { formatRegion } from '../utils/regions'
 import { monitorStatusMeta, loginStatusMeta } from '../utils/status'
+import { sortTraffic, trafficMetrics, trafficSortOptions, type TrafficSort } from '../utils/trafficSort'
 import StatusDot from '../components/StatusDot'
 import BatchInstanceActions from '../components/BatchInstanceActions'
 import SystemReset from '../components/SystemReset'
@@ -67,6 +68,7 @@ export default function InstancesPage() {
   const [filterRegion, setFilterRegion] = useState('all')
   const [filterName, setFilterName] = useState('')
   const [filterLogin, setFilterLogin] = useState('all')
+  const [trafficSort, setTrafficSort] = useState<TrafficSort>('default')
   const [filterCred, setFilterCred] = useState<number | 'all'>('all')
   const [loadedFilter, setLoadedFilter] = useState<number | 'all'>('all')
   const [loading, setLoading] = useState(false)
@@ -258,6 +260,7 @@ export default function InstancesPage() {
 
   const renderTraffic = (row: Instance) => {
     const traffic = row.traffic
+    const metrics = trafficMetrics(row)
     return (
       <span>
         {traffic ? (
@@ -265,7 +268,14 @@ export default function InstancesPage() {
             {traffic.total_gb} GB{traffic.over_limit ? ' 超限' : ''}
           </span>
         ) : '-'}
-        {row.monthly_limit_gb != null && <span> / {row.monthly_limit_gb} GB</span>}
+        {metrics.limit !== null && <span> / {metrics.limit} GB</span>}
+        {metrics.remaining !== null && metrics.ratio !== null && <Typography.Text
+          type={metrics.remaining <= 0 ? 'danger' : metrics.ratio >= 0.9 ? 'warning' : 'secondary'}
+          style={{ display: 'block', fontSize: 12 }}
+        >
+          {metrics.remaining < 0 ? `已超门限 ${Number((-metrics.remaining).toFixed(2))} GB` : `距门限剩余 ${Number(metrics.remaining.toFixed(2))} GB`}
+          {' · '}{Number((metrics.ratio * 100).toFixed(1))}%
+        </Typography.Text>}
         <Tag color={row.auto_stop_on_limit ? 'orange' : undefined} style={{ marginLeft: 6 }}>
           超限{row.auto_stop_on_limit ? '关机' : '仅告警'}
         </Tag>
@@ -396,10 +406,10 @@ export default function InstancesPage() {
   const credentialData = loadedFilter === filterCred ? data : []
   const regionOptions = [...new Set(credentialData.map((row) => row.region))].sort()
   const nameQuery = filterName.trim().toLowerCase()
-  const visibleData = credentialData.filter((row) =>
+  const visibleData = sortTraffic(credentialData.filter((row) =>
     (filterRegion === 'all' || row.region === filterRegion) && row.name.toLowerCase().includes(nameQuery) &&
     (filterLogin === 'all' || (row.login_status || 'unchecked') === filterLogin),
-  )
+  ), trafficSort)
   const selectableRows = visibleData.filter((row) => row.credential_id != null)
   const selected = selectableRows.filter((row) => selectedKeys.includes(rowKey(row)))
   const pagination = {
@@ -489,6 +499,15 @@ export default function InstancesPage() {
           onChange={(value) => { setFilterLogin(value); setPage(1); setSelectedKeys([]) }}
           options={[{ value: 'all', label: '全部登录状态' },
             ...Object.entries(loginStatusMeta).map(([value, meta]) => ({ value, label: meta.label }))]} />}
+        {!folderRoot && <Select<TrafficSort>
+          aria-label="流量排序"
+          style={{ minWidth: 240 }}
+          value={trafficSort}
+          options={trafficSortOptions}
+          onChange={(value) => { setTrafficSort(value); setPage(1) }}
+        />}
+        {!folderRoot && (trafficSort === 'remaining_asc' || trafficSort === 'ratio_desc') &&
+          <Typography.Text type="secondary">按自设月流量门限估算；未设置门限或无数据的排在末尾。</Typography.Text>}
         {!folderRoot && <Input
           aria-label="名称筛选"
           placeholder="按名称筛选，如 jp1128"
