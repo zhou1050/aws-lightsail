@@ -1,0 +1,20 @@
+.instance-filter-popup .ant-popover-inner { padding: 6px; }
+.instance-filter-popup .ant-menu .ant-menu-item {
+  height: 26px;
+  line-height: 26px;
+  margin: 1px 0;
+  width: 100%;
+  padding-inline: 8px !important;
+  border-radius: 4px;
+  font-size: 13px;
+}
+.instance-filter-popup .ant-menu-title-content { line-height: 26px; }
+.instance-filter-option { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.instance-filter-option-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.instance-filter-option-count { flex-shrink: 0; white-space: nowrap; }
+.instance-filter-popup .ant-input { font-size: 13px; }
+@media (max-width: 767px) {
+  .instance-filter-popup { left: 8px !important; max-width: calc(100vw - 16px); }
+  .instance-filter-popup .ant-menu .ant-menu-item { height: 30px; line-height: 30px; }
+  .instance-filter-popup .ant-menu-title-content { line-height: 30px; }
+}
