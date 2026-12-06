@@ -37,6 +37,8 @@ import { sortTraffic, trafficMetrics, trafficSortOptions, type TrafficSort } fro
 import StatusDot from '../components/StatusDot'
 import BatchInstanceActions from '../components/BatchInstanceActions'
 import SshTerminal from '../components/SshTerminal'
+import ColumnFilter, { type FilterGroup } from '../components/ColumnFilter'
+import { facetCounts, filterDevices, filterValue, type DeviceFilters, type FilterKey } from '../utils/instanceFilters'
 import SystemReset from '../components/SystemReset'
 
 const canChangePasswordForTerminal = (row: Instance) => row.state === 'running' && !!row.public_ip && !!row.blueprint_id && !/windows|^win_|freebsd/i.test(row.blueprint_id)
@@ -79,7 +81,6 @@ export default function InstancesPage() {
   const [filterLogin, setFilterLogin] = useState('all')
   const [trafficSort, setTrafficSort] = useState<TrafficSort>('default')
   const [filterCred, setFilterCred] = useState<number | 'all'>('all')
-  const [loadedFilter, setLoadedFilter] = useState<number | 'all'>('all')
   const [loading, setLoading] = useState(false)
   const [acting, setActing] = useState<string | null>(null)
   const [limitModal, setLimitModal] = useState<Instance | null>(null)
@@ -108,13 +109,11 @@ export default function InstancesPage() {
     setLoading(true)
     try {
       const params = {
-        ...(filterCred === 'all' ? {} : { credential_id: filterCred }),
         ...(refresh ? { refresh: true } : {}),
       }
       const res = await api.get<Instance[]>('/instances', { params })
       if (sequence === loadSequence.current) {
         setData(res.data)
-        setLoadedFilter(filterCred)
       }
       if (user?.is_admin) {
         void api
@@ -138,7 +137,7 @@ export default function InstancesPage() {
       void loadCreds()
       void load()
     }
-  }, [user?.has_credentials, filterCred])
+  }, [user?.has_credentials])
 
   const runAction = async (
     inst: Instance,
@@ -416,19 +415,31 @@ export default function InstancesPage() {
 
   const folderRoot = folderView && filterCred === 'all'
   const activeFolder = creds.find((credential) => credential.id === filterCred)
-  const credentialData = loadedFilter === filterCred ? data : []
-  const regionOptions = [...new Set(credentialData.map((row) => row.region))].sort()
+  const filters: DeviceFilters = { credential: String(filterCred), region: filterRegion, state: filterState, login: filterLogin, firewall: filterFirewall, monitor: filterMonitor, ip: filterIp, system: filterSystem, search: filterName }
   const nameQuery = filterName.trim().toLowerCase()
-  const visibleData = sortTraffic(credentialData.filter((row) =>
-    (filterRegion === 'all' || row.region === filterRegion) &&
-    (filterState === 'all' || row.state === filterState) &&
-    (filterFirewall === 'all' || (filterFirewall === 'error' ? !!row.firewall_error : filterFirewall === 'open' ? row.firewall_all_open === true && !row.firewall_error : filterFirewall === 'closed' ? row.firewall_all_open === false && !row.firewall_error : row.firewall_all_open == null && !row.firewall_error)) &&
-    (filterMonitor === 'all' || (row.monitor_status || 'disabled') === filterMonitor) &&
-    (filterIp === 'all' || (filterIp === 'none' ? !row.public_ip : filterIp === 'static' ? !!row.public_ip && row.is_static_ip : !!row.public_ip && !row.is_static_ip)) &&
-    (filterSystem === 'all' || (row.blueprint_id || 'unknown') === filterSystem) &&
-    [row.name, row.public_ip, row.note].some((value) => value?.toLowerCase().includes(nameQuery)) &&
-    (filterLogin === 'all' || (row.login_status || 'unchecked') === filterLogin),
-  ), trafficSort)
+  const visibleData = sortTraffic(filterDevices(data, filters), trafficSort)
+  const hasFilters = !!nameQuery || Object.entries(filters).some(([key, value]) => key !== 'search' && value !== 'all')
+  const setters = { credential: (value: string) => setFilterCred(value === 'all' ? 'all' : Number(value)), region: setFilterRegion, state: setFilterState, login: setFilterLogin, firewall: setFilterFirewall, monitor: setFilterMonitor, ip: setFilterIp, system: setFilterSystem }
+  const setFilter = (key: FilterKey, value: string) => { setters[key](value); setPage(1); setSelectedKeys([]) }
+  const setSearch = (value: string) => { setFilterName(value); setPage(1); setSelectedKeys([]) }
+  const labels: Record<FilterKey, Record<string, string>> = {
+    credential: Object.fromEntries(creds.map((c) => [String(c.id), `${c.account_label || '凭证'} #${c.id}`])),
+    region: Object.fromEntries([...new Set(data.map((row) => row.region))].map((value) => [value, formatRegion(value)])),
+    state: { running: '运行中', stopped: '已停机', pending: '处理中', starting: '开机中', stopping: '关机中' },
+    login: Object.fromEntries(Object.entries(loginStatusMeta).map(([key, meta]) => [key, meta.label])),
+    firewall: { open: '全部开放', closed: '未全部开放', unchecked: '未检查', error: '检查失败' },
+    monitor: Object.fromEntries(Object.entries(monitorStatusMeta).map(([key, meta]) => [key, meta.label])),
+    ip: { static: '静态公网 IP', dynamic: '动态公网 IP', none: '无公网 IP' }, system: { unknown: '系统未知' },
+  }
+  const groupNames: Record<FilterKey, string> = { credential: '凭证', region: '地区', state: '设备状态', login: '登录状态', firewall: '防火墙', monitor: '监控状态', ip: 'IP 类型', system: '系统' }
+  const group = (key: FilterKey): FilterGroup => {
+    const counts = facetCounts(data, filters, key)
+    const values = [...new Set([...data.map((row) => filterValue(row, key)), ...(filters[key] !== 'all' ? [filters[key]] : [])])].sort()
+    return { key, label: groupNames[key], value: filters[key], options: values.map((value) => ({ value, label: labels[key][value] || value, count: counts.get(value) || 0 })) }
+  }
+  const header = (title: string, keys: FilterKey[], searchable = false, sortable = false) => <ColumnFilter title={title} groups={keys.map(group)} onChange={setFilter}
+    search={searchable ? filterName : undefined} onSearch={searchable ? setSearch : undefined}
+    sort={sortable ? { value: trafficSort, options: trafficSortOptions, onChange: (value) => { setTrafficSort(value as TrafficSort); setPage(1) } } : undefined} />
   const selectableRows = visibleData.filter((row) => row.credential_id != null)
   const selected = selectableRows.filter((row) => selectedKeys.includes(rowKey(row)))
   const pagination = {
@@ -483,73 +494,10 @@ export default function InstancesPage() {
             changeFilter('all')
           }}
         />
-        {folderView ? (filterCred !== 'all' && <Space wrap>
+        {folderView && filterCred !== 'all' && <Space wrap>
           <Button icon={<ArrowLeftOutlined />} onClick={() => changeFilter('all')}>全部文件夹</Button>
           <Typography.Text strong>{activeFolder?.account_label || '凭证'} #{filterCred}</Typography.Text>
-        </Space>) : <Select
-          style={{ minWidth: 200 }}
-          value={filterCred}
-          onChange={changeFilter}
-          options={[
-            { value: 'all', label: '全部凭证' },
-            ...creds.map((c) => ({
-              value: c.id,
-              label: `${c.account_label || '凭证'} #${c.id}${c.is_default ? ' (默认)' : ''}`,
-            })),
-          ]}
-        />}
-        {!folderRoot && <Select
-          aria-label="地区筛选"
-          style={{ minWidth: 240 }}
-          value={filterRegion}
-          showSearch
-          optionFilterProp="label"
-          onChange={(region) => {
-            setFilterRegion(region)
-            setPage(1)
-            setSelectedKeys([])
-          }}
-          options={[
-            { value: 'all', label: '全部地区' },
-            ...regionOptions.map((region) => ({
-              value: region, label: `${formatRegion(region)} · ${region}`,
-            })),
-          ]}
-        />}
-        {!folderRoot && <Select aria-label="登录状态筛选" value={filterLogin} style={{ minWidth: 150 }}
-          onChange={(value) => { setFilterLogin(value); setPage(1); setSelectedKeys([]) }}
-          options={[{ value: 'all', label: '全部登录状态' },
-            ...Object.entries(loginStatusMeta).map(([value, meta]) => ({ value, label: meta.label }))]} />}
-        {!folderRoot && <Select<TrafficSort>
-          aria-label="流量排序"
-          style={{ minWidth: 240 }}
-          value={trafficSort}
-          options={trafficSortOptions}
-          onChange={(value) => { setTrafficSort(value); setPage(1) }}
-        />}
-        {!folderRoot && (trafficSort === 'remaining_asc' || trafficSort === 'ratio_desc') &&
-          <Typography.Text type="secondary">按自设月流量门限估算；未设置门限或无数据的排在末尾。</Typography.Text>}
-        {!folderRoot && <>
-          <Select aria-label="设备状态筛选" value={filterState} style={{ minWidth: 140 }} onChange={(v) => { setFilterState(v); setPage(1); setSelectedKeys([]) }}
-            options={[{ value: 'all', label: '全部设备状态' }, ...[...new Set(['running', 'stopped', 'pending', 'starting', 'stopping', ...credentialData.map((r) => r.state)])].sort().map((value) => ({ value, label: ({ running: '运行中', stopped: '已停机', pending: '处理中', starting: '开机中', stopping: '关机中' } as Record<string, string>)[value] || value }))]} />
-          <Select aria-label="防火墙筛选" value={filterFirewall} style={{ minWidth: 140 }} onChange={(v) => { setFilterFirewall(v); setPage(1); setSelectedKeys([]) }} options={[{ value: 'all', label: '全部防火墙状态' }, { value: 'open', label: '全部开放' }, { value: 'closed', label: '未全部开放' }, { value: 'unchecked', label: '未检查' }, { value: 'error', label: '检查失败' }]} />
-          <Select aria-label="监控状态筛选" value={filterMonitor} style={{ minWidth: 140 }} onChange={(v) => { setFilterMonitor(v); setPage(1); setSelectedKeys([]) }} options={[{ value: 'all', label: '全部监控状态' }, ...Object.entries(monitorStatusMeta).map(([value, meta]) => ({ value, label: meta.label }))]} />
-          <Select aria-label="IP 类型筛选" value={filterIp} style={{ minWidth: 130 }} onChange={(v) => { setFilterIp(v); setPage(1); setSelectedKeys([]) }} options={[{ value: 'all', label: '全部 IP 类型' }, { value: 'static', label: '静态公网 IP' }, { value: 'dynamic', label: '动态公网 IP' }, { value: 'none', label: '无公网 IP' }]} />
-          <Select aria-label="系统筛选" value={filterSystem} style={{ minWidth: 140 }} onChange={(v) => { setFilterSystem(v); setPage(1); setSelectedKeys([]) }} options={[{ value: 'all', label: '全部系统' }, ...[...new Set(credentialData.map((r) => r.blueprint_id || 'unknown'))].sort().map((value) => ({ value, label: value === 'unknown' ? '系统未知' : value }))]} />
-          <Button onClick={() => { setFilterRegion('all'); setFilterState('all'); setFilterFirewall('all'); setFilterMonitor('all'); setFilterIp('all'); setFilterSystem('all'); setFilterLogin('all'); setFilterName(''); setPage(1); setSelectedKeys([]) }}>清除筛选</Button>
-        </>}
-        {!folderRoot && <Input
-          aria-label="名称筛选"
-          placeholder="搜索名称、IP 或备注"
-          allowClear
-          value={filterName}
-          style={{ width: 260, maxWidth: '100%' }}
-          onChange={(event) => {
-            setFilterName(event.target.value)
-            setPage(1)
-            setSelectedKeys([])
-          }}
-        />}
+        </Space>}
       </FilterBar>
 
       {!folderRoot && <FilterBar>
@@ -558,7 +506,7 @@ export default function InstancesPage() {
             disabled={loading || !selectableRows.length || selected.length === selectableRows.length}
             onClick={() => setSelectedKeys(selectableRows.map(rowKey))}
           >
-            全选{filterRegion !== 'all' || nameQuery || filterLogin !== 'all' ? '筛选结果' : filterCred === 'all' ? '全部凭证' : '当前凭证'}（{selectableRows.length} 台）
+            全选{hasFilters ? '筛选结果' : filterCred === 'all' ? '全部凭证' : '当前凭证'}（{selectableRows.length} 台）
           </Button>
           {user?.is_admin && <Button
             disabled={loading || !selectableRows.some((row) => row.firewall_all_open === false)}
@@ -575,6 +523,20 @@ export default function InstancesPage() {
           />
         </Space>
       </FilterBar>}
+
+      {!folderRoot && <Card size="small">
+        <Space wrap size={[8, 4]}>
+          <Typography.Text strong>当前结果 {visibleData.length} 台 / 总设备 {data.length} 台</Typography.Text>
+          {(Object.keys(groupNames) as FilterKey[]).filter((key) => filters[key] !== 'all').map((key) => <Tag key={key} closable onClose={() => setFilter(key, 'all')}>{groupNames[key]}：{labels[key][filters[key]] || filters[key]}</Tag>)}
+          {!!nameQuery && <Tag closable onClose={() => setSearch('')}>搜索：{filterName}</Tag>}
+          {(hasFilters || trafficSort !== 'default') && <Button size="small" onClick={() => { changeFilter('all'); setTrafficSort('default') }}>清除全部筛选</Button>}
+          <Typography.Text type="secondary">点击表头筛选或搜索；选项台数随其他条件更新。</Typography.Text>
+        </Space>
+        {isMobile && <Space wrap style={{ marginTop: 8 }}>
+          {header('名称', ['credential', 'system'], true)}{header('地区', ['region'])}{header('状态', ['state'])}
+          {header('公网 IP', ['ip'], true)}{header('登录状态', ['login'])}{header('防火墙', ['firewall'])}{header('当月流量', [], false, true)}{header('实例 / 节点联动', ['monitor'])}
+        </Space>}
+      </Card>}
 
       {folderRoot ? (
         <Row gutter={[16, 16]}>
@@ -650,7 +612,7 @@ export default function InstancesPage() {
             scroll={{ x: 'max-content' }}
             columns={[
               {
-                title: '名称',
+                title: header('名称', ['credential', 'system'], true),
                 dataIndex: 'name',
                 width: 170,
                 render: (name: string, row) => (
@@ -663,22 +625,22 @@ export default function InstancesPage() {
                 ),
               },
               {
-                title: '地区',
+                title: header('地区', ['region']),
                 dataIndex: 'region',
                 width: 160,
                 render: (region: string) => formatRegion(region),
               },
               {
-                title: '状态',
+                title: header('状态', ['state']),
                 dataIndex: 'state',
                 width: 100,
                 render: (state: string) => <Tag color={stateColor[state] || 'default'}>{state}</Tag>,
               },
-              { title: '公网 IP', width: 170, render: (_, row) => renderIp(row) },
-              { title: '登录状态', width: 175, render: (_, row) => renderLogin(row) },
-              { title: '防火墙', width: 130, render: (_, row) => renderFirewall(row) },
-              { title: '当月流量', width: 140, render: (_, row) => renderTraffic(row) },
-              { title: '实例 / 节点联动', width: 210, render: (_, row) => renderLinkage(row) },
+              { title: header('公网 IP', ['ip'], true), width: 170, render: (_, row) => renderIp(row) },
+              { title: header('登录状态', ['login']), width: 175, render: (_, row) => renderLogin(row) },
+              { title: header('防火墙', ['firewall']), width: 130, render: (_, row) => renderFirewall(row) },
+              { title: header('当月流量', [], false, true), width: 140, render: (_, row) => renderTraffic(row) },
+              { title: header('实例 / 节点联动', ['monitor']), width: 210, render: (_, row) => renderLinkage(row) },
               { title: '操作', width: 190, render: (_, row) => renderActions(row) },
             ]}
           />
