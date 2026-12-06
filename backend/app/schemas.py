@@ -249,6 +249,9 @@ class InstanceTraffic(BaseModel):
 
 
 class InstanceOut(BaseModel):
+    cpu_count: int | None = None
+    ram_size_gb: float | None = None
+    disks: list[dict] = Field(default_factory=list)
     name: str
     region: str
     availability_zone: str | None = None

@@ -89,3 +89,11 @@ def daily_summary(
     user: User = Depends(get_current_user), db: Session = Depends(get_db),
 ) -> dict:
     return {**daily_traffic.summary(db, user), **collector.collection_status()}
+
+
+@router.get("/performance/{region}/{name}")
+async def performance(region: str, name: str, hours: int = Query(24, ge=1, le=24), credential_id: int | None = Query(None), user: User = Depends(get_current_user)):
+    from app.services import performance as service
+    ak, sk, _ = _keys(user, credential_id)
+    now = datetime.now(timezone.utc)
+    return await asyncio.to_thread(service.series, ak, sk, region, name, now - timedelta(hours=hours), now, 300)

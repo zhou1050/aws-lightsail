@@ -170,7 +170,7 @@ class ExecEndpointTest(unittest.IsolatedAsyncioTestCase):
             get_current_admin(SimpleNamespace(is_admin=False))
         self.assertEqual(ctx.exception.status_code, 403)
 
-    async def test_success_returns_output_and_logs_command_but_not_output(self):
+    async def test_success_returns_output_without_logging_command_or_output(self):
         out, runner = await self._call()
         self.assertEqual(out.stdout, "secret-output\n")
         self.assertEqual(out.exit_status, 0)
@@ -178,7 +178,8 @@ class ExecEndpointTest(unittest.IsolatedAsyncioTestCase):
         (log,) = self._logged()
         self.assertEqual(log.action, "exec_command")
         self.assertEqual(log.status, "success")
-        self.assertIn("$ ls /root", log.message)
+        self.assertNotIn("ls /root", log.message)
+        self.assertIn("不记录正文或输出", log.message)
         self.assertNotIn("secret-output", log.message)
 
     async def test_nonzero_exit_is_logged_as_error_but_still_returned(self):

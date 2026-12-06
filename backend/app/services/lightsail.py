@@ -445,6 +445,9 @@ def get_instance(
             "is_static_ip": bool(inst.get("isStaticIp") or sip),
             "static_ip_name": sip.get("name") if sip else None,
             "created_at": created,
+            "cpu_count": (inst.get("hardware") or {}).get("cpuCount"),
+            "ram_size_gb": (inst.get("hardware") or {}).get("ramSizeInGb"),
+            "disks": [{"name": d.get("name"), "size_gb": d.get("sizeInGb"), "is_system": bool(d.get("isSystemDisk"))} for d in (inst.get("hardware") or {}).get("disks", [])],
         }
     except Exception as exc:  # noqa: BLE001
         _raise_from_aws(exc)

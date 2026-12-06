@@ -308,6 +308,9 @@ def _to_out(
         is_static_ip=bool(raw.get("is_static_ip")),
         static_ip_name=raw.get("static_ip_name"),
         created_at=raw.get("created_at"),
+        cpu_count=raw.get("cpu_count"),
+        ram_size_gb=raw.get("ram_size_gb"),
+        disks=raw.get("disks") or [],
         traffic=InstanceTraffic(**traffic) if traffic else None,
         monthly_limit_gb=setting.monthly_limit_gb if setting else None,
         auto_stop_on_limit=effective_auto_stop(user, setting),
@@ -542,7 +545,6 @@ def get_instance_credentials(
 
 
 _exec_running: set[tuple[int, int, str, str]] = set()
-_EXEC_LOG_COMMAND_CHARS = 500
 
 
 @router.post("/{region}/{name}/exec", response_model=InstanceExecOut)
@@ -582,15 +584,12 @@ async def exec_command(
     if key in _exec_running:
         raise HTTPException(status_code=409, detail="该实例上已有命令在执行，请等它结束")
     _exec_running.add(key)
-    shown = body.command.strip()
-    if len(shown) > _EXEC_LOG_COMMAND_CHARS:
-        shown = shown[:_EXEC_LOG_COMMAND_CHARS] + "…"
     try:
         result = await remote_exec.run_command(
             host, password, body.command, timeout=body.timeout_seconds
         )
     except remote_exec.RemoteExecError as exc:
-        _log(db, user.id, "exec_command", region, name, "error", f"$ {shown}\n{exc.message}")
+        _log(db, user.id, "exec_command", region, name, "error", "远程脚本 / 命令连接失败（不记录命令正文）")
         db.commit()
         raise HTTPException(status_code=400, detail=exc.message)
     finally:
@@ -603,7 +602,7 @@ async def exec_command(
     _log(
         db, user.id, "exec_command", region, name,
         "success" if not result.timed_out and result.exit_status == 0 else "error",
-        f"$ {shown}\n{outcome}",
+        f"远程脚本 / 命令已执行（不记录正文或输出）；{outcome}",
     )
     db.commit()
     return InstanceExecOut(
