@@ -36,7 +36,10 @@ import { monitorStatusMeta, loginStatusMeta } from '../utils/status'
 import { sortTraffic, trafficMetrics, trafficSortOptions, type TrafficSort } from '../utils/trafficSort'
 import StatusDot from '../components/StatusDot'
 import BatchInstanceActions from '../components/BatchInstanceActions'
+import SshTerminal from '../components/SshTerminal'
 import SystemReset from '../components/SystemReset'
+
+const canChangePasswordForTerminal = (row: Instance) => row.state === 'running' && !!row.public_ip && !!row.blueprint_id && !/windows|^win_|freebsd/i.test(row.blueprint_id)
 
 const stateColor: Record<string, string> = {
   running: 'green',
@@ -66,6 +69,12 @@ export default function InstancesPage() {
   const [selectedKeys, setSelectedKeys] = useState<React.Key[]>([])
   const [folderView, setFolderView] = useState(false)
   const [filterRegion, setFilterRegion] = useState('all')
+  const [terminal, setTerminal] = useState<Instance | null>(null)
+  const [filterState, setFilterState] = useState('all')
+  const [filterFirewall, setFilterFirewall] = useState('all')
+  const [filterMonitor, setFilterMonitor] = useState('all')
+  const [filterIp, setFilterIp] = useState('all')
+  const [filterSystem, setFilterSystem] = useState('all')
   const [filterName, setFilterName] = useState('')
   const [filterLogin, setFilterLogin] = useState('all')
   const [trafficSort, setTrafficSort] = useState<TrafficSort>('default')
@@ -330,6 +339,7 @@ export default function InstancesPage() {
     const stopped = row.state === 'stopped'
     const canReplace = row.xiaov2board_node_type === 'v2node' && Boolean(row.xiaov2board_node_id)
     const moreItems: MenuProps['items'] = [
+      { key: 'reboot', label: '重启', disabled: !running },
       { key: 'change-ip', label: '换 IP' },
       { key: 'replace', label: canReplace ? '换机' : '换机（需绑定 v2node）', disabled: !canReplace },
       ...(user?.is_admin ? [{ key: 'reset-system', label: '重置系统' }] : []),
@@ -338,7 +348,9 @@ export default function InstancesPage() {
       { key: 'delete', label: '删除实例', danger: true },
     ]
     const onMore: MenuProps['onClick'] = ({ key }) => {
-      if (key === 'change-ip') {
+      if (key === 'reboot') {
+        Modal.confirm({ title: `确认重启 ${row.name}？`, content: '重启可能中断运行中的服务。', onOk: () => runAction(row, 'reboot') })
+      } else if (key === 'change-ip') {
         Modal.confirm({
           title: `确认给 ${row.name} 更换静态 IP？`,
           content: '将分配新静态 IP，并释放旧静态 IP。',
@@ -381,6 +393,7 @@ export default function InstancesPage() {
           </Button>
         )}
         <Button size="small" onClick={() => navigate(detailPath(row))}>详情</Button>
+        {user?.is_admin && <Button size="small" disabled={!canChangePasswordForTerminal(row)} onClick={() => setTerminal(row)}>登录</Button>}
         <Dropdown menu={{ items: moreItems, onClick: onMore }} trigger={['click']}>
           <Button size="small" loading={busy('change-ip') || busy('replace') || busy('delete')}>
             更多 <DownOutlined />
@@ -407,7 +420,13 @@ export default function InstancesPage() {
   const regionOptions = [...new Set(credentialData.map((row) => row.region))].sort()
   const nameQuery = filterName.trim().toLowerCase()
   const visibleData = sortTraffic(credentialData.filter((row) =>
-    (filterRegion === 'all' || row.region === filterRegion) && row.name.toLowerCase().includes(nameQuery) &&
+    (filterRegion === 'all' || row.region === filterRegion) &&
+    (filterState === 'all' || row.state === filterState) &&
+    (filterFirewall === 'all' || (filterFirewall === 'error' ? !!row.firewall_error : filterFirewall === 'open' ? row.firewall_all_open === true && !row.firewall_error : filterFirewall === 'closed' ? row.firewall_all_open === false && !row.firewall_error : row.firewall_all_open == null && !row.firewall_error)) &&
+    (filterMonitor === 'all' || (row.monitor_status || 'disabled') === filterMonitor) &&
+    (filterIp === 'all' || (filterIp === 'none' ? !row.public_ip : filterIp === 'static' ? !!row.public_ip && row.is_static_ip : !!row.public_ip && !row.is_static_ip)) &&
+    (filterSystem === 'all' || (row.blueprint_id || 'unknown') === filterSystem) &&
+    [row.name, row.public_ip, row.note].some((value) => value?.toLowerCase().includes(nameQuery)) &&
     (filterLogin === 'all' || (row.login_status || 'unchecked') === filterLogin),
   ), trafficSort)
   const selectableRows = visibleData.filter((row) => row.credential_id != null)
@@ -428,6 +447,7 @@ export default function InstancesPage() {
     setSelectedKeys([])
     setFilterRegion('all')
     setFilterName('')
+    setFilterState('all'); setFilterFirewall('all'); setFilterMonitor('all'); setFilterIp('all'); setFilterSystem('all')
     setFilterLogin('all')
     setFilterCred(credential)
   }
@@ -450,6 +470,7 @@ export default function InstancesPage() {
           </Button>
         </>}
       />
+      <SshTerminal instance={terminal} onClose={() => setTerminal(null)} />
       <FilterBar>
         <Segmented
           value={folderView ? 'folders' : 'list'}
@@ -508,9 +529,18 @@ export default function InstancesPage() {
         />}
         {!folderRoot && (trafficSort === 'remaining_asc' || trafficSort === 'ratio_desc') &&
           <Typography.Text type="secondary">按自设月流量门限估算；未设置门限或无数据的排在末尾。</Typography.Text>}
+        {!folderRoot && <>
+          <Select aria-label="设备状态筛选" value={filterState} style={{ minWidth: 140 }} onChange={(v) => { setFilterState(v); setPage(1); setSelectedKeys([]) }}
+            options={[{ value: 'all', label: '全部设备状态' }, ...[...new Set(['running', 'stopped', 'pending', 'starting', 'stopping', ...credentialData.map((r) => r.state)])].sort().map((value) => ({ value, label: ({ running: '运行中', stopped: '已停机', pending: '处理中', starting: '开机中', stopping: '关机中' } as Record<string, string>)[value] || value }))]} />
+          <Select aria-label="防火墙筛选" value={filterFirewall} style={{ minWidth: 140 }} onChange={(v) => { setFilterFirewall(v); setPage(1); setSelectedKeys([]) }} options={[{ value: 'all', label: '全部防火墙状态' }, { value: 'open', label: '全部开放' }, { value: 'closed', label: '未全部开放' }, { value: 'unchecked', label: '未检查' }, { value: 'error', label: '检查失败' }]} />
+          <Select aria-label="监控状态筛选" value={filterMonitor} style={{ minWidth: 140 }} onChange={(v) => { setFilterMonitor(v); setPage(1); setSelectedKeys([]) }} options={[{ value: 'all', label: '全部监控状态' }, ...Object.entries(monitorStatusMeta).map(([value, meta]) => ({ value, label: meta.label }))]} />
+          <Select aria-label="IP 类型筛选" value={filterIp} style={{ minWidth: 130 }} onChange={(v) => { setFilterIp(v); setPage(1); setSelectedKeys([]) }} options={[{ value: 'all', label: '全部 IP 类型' }, { value: 'static', label: '静态公网 IP' }, { value: 'dynamic', label: '动态公网 IP' }, { value: 'none', label: '无公网 IP' }]} />
+          <Select aria-label="系统筛选" value={filterSystem} style={{ minWidth: 140 }} onChange={(v) => { setFilterSystem(v); setPage(1); setSelectedKeys([]) }} options={[{ value: 'all', label: '全部系统' }, ...[...new Set(credentialData.map((r) => r.blueprint_id || 'unknown'))].sort().map((value) => ({ value, label: value === 'unknown' ? '系统未知' : value }))]} />
+          <Button onClick={() => { setFilterRegion('all'); setFilterState('all'); setFilterFirewall('all'); setFilterMonitor('all'); setFilterIp('all'); setFilterSystem('all'); setFilterLogin('all'); setFilterName(''); setPage(1); setSelectedKeys([]) }}>清除筛选</Button>
+        </>}
         {!folderRoot && <Input
           aria-label="名称筛选"
-          placeholder="按名称筛选，如 jp1128"
+          placeholder="搜索名称、IP 或备注"
           allowClear
           value={filterName}
           style={{ width: 260, maxWidth: '100%' }}

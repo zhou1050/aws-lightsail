@@ -5,13 +5,15 @@ import { runBatch } from '../utils/batchCreate'
 import { useAuth } from '../auth/AuthContext'
 
 type ExportFormat = 'xlsx' | 'json'
-type Action = 'start' | 'stop' | 'limit' | 'export' | 'check-ports' | 'open-ports' | 'password' | 'login-test'
+type Action = 'start' | 'stop' | 'reboot' | 'exec' | 'limit' | 'export' | 'check-ports' | 'open-ports' | 'password' | 'login-test'
 type Limits = { monthly_limit_gb: number; auto_stop_on_limit: boolean }
-type Result = { verification?: { status: 'success' | 'error' | 'waiting'; detail: string }; status: 'success' | 'warning' | 'error' | 'waiting'; detail: string }
+type Result = { verification?: { status: 'success' | 'error' | 'waiting'; detail: string }; status: 'success' | 'warning' | 'error' | 'waiting'; detail: string; output?: { stdout: string; stderr: string; exit_status: number | null; timed_out: boolean; truncated: boolean; duration_ms: number } }
 
 const actions = {
   start: '批量开机',
   stop: '批量关机',
+  reboot: '批量重启',
+  exec: '批量执行脚本 / 命令',
   limit: '批量设置流量门限',
   export: '导出设备信息',
   'check-ports': '批量检查端口',
@@ -116,6 +118,7 @@ export default function BatchInstanceActions({
 }) {
   const { user } = useAuth()
   const [form] = Form.useForm<Limits>()
+  const [execForm] = Form.useForm<{ command: string; timeout_seconds: number; concurrency: number }>()
   const [passwordForm] = Form.useForm<PasswordValues>()
   const loginMode = Form.useWatch('login_mode', passwordForm)
   const [loginForm] = Form.useForm<{ login_mode: 'saved' | 'current'; password?: string; concurrency: number }>()
@@ -129,7 +132,7 @@ export default function BatchInstanceActions({
   const [running, setRunning] = useState(false)
   const [results, setResults] = useState<(Result & { key: number; label: string })[]>([])
   const targets = selected.filter((row) =>
-    (action === 'password' || action === 'login-test') ? canChangePassword(row) : action === 'start' ? row.state === 'stopped' : action === 'stop' || action === 'open-ports' ? row.state === 'running' : true,
+    (action === 'password' || action === 'login-test' || action === 'exec') ? canChangePassword(row) && (action !== 'exec' || !!row.root_password_saved) : action === 'start' ? row.state === 'stopped' : action === 'stop' || action === 'reboot' || action === 'open-ports' ? row.state === 'running' : true,
   )
 
   useEffect(() => {
@@ -147,6 +150,7 @@ export default function BatchInstanceActions({
     passwordBatch.current = null
     passwordForm.resetFields()
     loginForm.resetFields()
+    execForm.resetFields()
     setAction(null)
     setResults([])
     setExportError(false)
@@ -197,6 +201,8 @@ export default function BatchInstanceActions({
     if (action === 'password' && !passwords) return
     const login = action === 'login-test' ? await loginForm.validateFields().catch(() => null) : null
     if (action === 'login-test' && !login) return
+    const command = action === 'exec' ? await execForm.validateFields().catch(() => null) : null
+    if (action === 'exec' && !command) return
     if (executing.current) return
     executing.current = true
     if (passwords) {
@@ -216,6 +222,14 @@ export default function BatchInstanceActions({
       await runBatch(targets, async (row): Promise<Result> => {
         const params = { credential_id: row.credential_id }
         const url = `/instances/${encodeURIComponent(row.region)}/${encodeURIComponent(row.name)}`
+        if (action === 'exec' && command) {
+          const { data } = await api.post<NonNullable<Result['output']>>(`${url}/exec`,
+            { command: command.command, timeout_seconds: command.timeout_seconds },
+            { params, timeout: (command.timeout_seconds + 30) * 1000 })
+          return { status: !data.timed_out && data.exit_status === 0 ? 'success' : 'error',
+            detail: `${data.timed_out ? '执行超时，已尝试终止' : `退出码 ${data.exit_status}`} · ${data.duration_ms} ms${data.truncated ? ' · 输出已截断' : ''}`,
+            output: data }
+        }
         if (action === 'login-test' && login) {
           const { data } = await api.post<{
             login_status: string; login_message: string; login_checked_at: string; login_checked_ip: string | null
@@ -264,9 +278,9 @@ export default function BatchInstanceActions({
           onUpdate(row, limits)
           return { status: 'success', detail: '流量门限已保存' }
         }
-        if (action === 'start' || action === 'stop') {
+        if (action === 'start' || action === 'stop' || action === 'reboot') {
           const { data } = await api.post<{ message: string }>(`${url}/${action}`, null, { params })
-          onUpdate(row, { state: action === 'start' ? 'starting' : 'stopping' })
+          onUpdate(row, { state: action === 'start' ? 'starting' : action === 'reboot' ? 'pending' : 'stopping' })
           return { status: 'success', detail: data.message }
         }
 
@@ -295,7 +309,7 @@ export default function BatchInstanceActions({
             : login?.password ? getErrorMessage(result.reason).split(login.password).join('***') : getErrorMessage(result.reason),
         }
         setResults((rows) => rows.map((row, key) => key === index ? { ...row, ...outcome } : row))
-      }, passwords?.concurrency ?? login?.concurrency ?? 3)
+      }, command?.concurrency ?? passwords?.concurrency ?? login?.concurrency ?? 3)
       if (passwords?.auto_verify) await verifyBatch()
       if (action === 'export') {
         try {
@@ -313,6 +327,7 @@ export default function BatchInstanceActions({
   return <>
     <Space wrap>
       {user?.is_admin && <>
+        <Button disabled={disabled || !selected.some((row) => canChangePassword(row) && row.root_password_saved)} onClick={() => { execForm.resetFields(); setAction('exec') }}>批量执行脚本 / 命令</Button>
         <Button disabled={disabled || !selected.some(canChangePassword)} onClick={() => {
           loginForm.resetFields()
           setAction('login-test')
@@ -330,6 +345,7 @@ export default function BatchInstanceActions({
       <Button danger disabled={disabled || !selected.some((row) => row.state === 'running')} onClick={() => setAction('stop')}>
         批量关机
       </Button>
+      <Button disabled={disabled || !selected.some((row) => row.state === 'running')} onClick={() => setAction('reboot')}>批量重启</Button>
       <Button disabled={disabled || !selected.length} onClick={() => setAction('limit')}>
         批量设置流量门限
       </Button>
@@ -340,11 +356,11 @@ export default function BatchInstanceActions({
     <Modal
       open={action !== null}
       title={action ? actions[action] : ''}
-      width={results.length ? (action === 'password' ? 950 : 680) : undefined}
+      width={results.length ? (action === 'password' || action === 'exec' ? 1050 : 680) : undefined}
       onCancel={close}
       onOk={results.length ? close : () => void execute()}
       okText={results.length ? '完成' : action === 'export' ? (exportFormat === 'xlsx' ? '导出 Excel' : '导出 JSON') : '确认执行'}
-      okButtonProps={{ danger: (action === 'stop' || action === 'password') && !results.length, disabled: !results.length && (!targets.length || disabled) }}
+      okButtonProps={{ danger: (action === 'stop' || action === 'reboot' || action === 'exec' || action === 'password') && !results.length, disabled: !results.length && (!targets.length || disabled) }}
       cancelText="取消"
       closable={!running}
       maskClosable={false}
@@ -363,7 +379,11 @@ export default function BatchInstanceActions({
         <Table
           size="small"
           pagination={false}
-          scroll={{ y: 330 }}
+          scroll={{ y: 430, x: 650 }}
+          expandable={action === 'exec' ? { expandedRowRender: (row) => <div>
+            <b>标准输出 stdout</b><pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 260, overflow: 'auto' }}>{row.output?.stdout || '（无输出）'}</pre>
+            <b>错误输出 stderr</b><pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 200, overflow: 'auto', color: '#cf1322' }}>{row.output?.stderr || '（无输出）'}</pre>
+          </div>, rowExpandable: (row) => !!row.output } : undefined}
           dataSource={results}
           columns={[
             { title: '实例', dataIndex: 'label' },
@@ -382,6 +402,25 @@ export default function BatchInstanceActions({
       </> : <>
         <p>将处理 {targets.length} 台实例。{targets.length < selected.length
           ? `另有 ${selected.length - targets.length} 台因当前状态或系统不适用而跳过。` : ''}</p>
+        {(action === 'stop' || action === 'reboot') && <Alert type="warning" showIcon message="将对适用的已选设备提交电源操作，可能中断正在运行的服务。" />}
+        {action === 'exec' && <Form form={execForm} preserve={false} layout="vertical" initialValues={{ timeout_seconds: 60, concurrency: 3 }}>
+          <Alert type="warning" showIcon message="以每台设备已保存的 root 密码执行相同脚本 / 命令"
+            description="仅处理运行中、已保存密码且有公网 IP 的 Linux 设备。命令会直接执行；请核对已选设备和脚本。逐台完成后展开结果可查看 stdout / stderr；每路最多保留 64KB。请保持页面打开，网络失败时先核对执行情况，避免重复执行。" />
+          <label style={{ display: 'block', margin: '10px 0' }}>从本地导入脚本：<input aria-label="导入 Shell 脚本" type="file" accept=".sh,.txt" onChange={async (event) => {
+            const file = event.target.files?.[0]; event.target.value = ''
+            if (!file) return
+            if (file.size > 32000) { execForm.setFields([{ name: 'command', errors: ['脚本过大，最多 8000 字符'] }]); return }
+            const text = await file.text()
+            execForm.setFieldsValue({ command: text })
+            void execForm.validateFields(['command']).catch(() => null)
+          }} /></label>
+          <Form.Item name="command" label="脚本 / 命令（多行 Shell）" rules={[{ required: true, whitespace: true, max: 8000, message: '请输入最多 8000 字符的脚本或命令' }]}>
+            <Input.TextArea aria-label="批量脚本命令" rows={9} placeholder="例如：uname -a
+uptime" />
+          </Form.Item>
+          <Form.Item name="timeout_seconds" label="每台执行超时（秒）" rules={[{ required: true, type: 'integer', min: 1, max: 300 }]}><InputNumber min={1} max={300} /></Form.Item>
+          <Form.Item name="concurrency" label="并发数量" rules={[{ required: true, type: 'integer', min: 1, max: 10 }]}><InputNumber min={1} max={10} /></Form.Item>
+        </Form>}
         {action === 'open-ports' && <Alert type="warning" showIcon
           message="将向任意 IPv4/IPv6 地址开放全部协议的 0–65535 端口，完成后读回验证。" />}
         {action === 'check-ports' && <Alert type="info" showIcon

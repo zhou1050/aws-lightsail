@@ -94,6 +94,9 @@ export interface InstanceTraffic {
 }
 
 export interface Instance {
+  cpu_count?: number | null
+  ram_size_gb?: number | null
+  disks?: { name?: string; size_gb?: number; is_system?: boolean }[]
   firewall_all_open?: boolean
   firewall_checked_at?: string
   firewall_error?: string

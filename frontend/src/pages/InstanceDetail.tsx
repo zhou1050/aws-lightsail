@@ -16,8 +16,12 @@ import {
   Typography,
   Statistic,
   message,
+  Modal,
+  Descriptions,
 } from 'antd'
 import PageHeader, { PageContainer } from '../components/PageHeader'
+import SshTerminal from '../components/SshTerminal'
+import InstancePerformance from '../components/InstancePerformance'
 import InstanceMaintenance from '../components/InstanceMaintenance'
 import StartupScriptHints from '../components/StartupScriptHints'
 import VariablesEditor, { rowsToVariables, variablesToRows } from '../components/VariablesEditor'
@@ -76,6 +80,8 @@ export default function InstanceDetailPage() {
   const [search] = useSearchParams()
   const credentialId = search.get('credential_id') || undefined
   const [inst, setInst] = useState<Instance | null>(null)
+  const [terminalOpen, setTerminalOpen] = useState(false)
+  const [powerBusy, setPowerBusy] = useState(false)
   const [loading, setLoading] = useState(true)
   const [period, setPeriod] = useState<'day' | 'week' | 'month'>('day')
   const [points, setPoints] = useState<{ time: string; in_mb: number; out_mb: number }[]>([])
@@ -98,6 +104,17 @@ export default function InstanceDetailPage() {
 
   const params = credentialId ? { credential_id: credentialId } : {}
 
+  const power = (action: 'start' | 'stop' | 'reboot') => {
+    const label = { start: '开机', stop: '关机', reboot: '重启' }[action]
+    Modal.confirm({ title: `确认${label} ${name}？`, content: '电源操作可能中断正在运行的服务。', okText: `确认${label}`, cancelText: '取消', onOk: async () => {
+      setPowerBusy(true)
+      try {
+        const response = await api.post(`/instances/${encodeURIComponent(region)}/${encodeURIComponent(name)}/${action}`, null, { params })
+        message.success(response.data.message)
+        setInst((value) => value ? { ...value, state: action === 'start' ? 'starting' : action === 'stop' ? 'stopping' : 'pending' } : value)
+      } catch (err) { message.error(getErrorMessage(err)) } finally { setPowerBusy(false) }
+    } })
+  }
   const runExec = async () => {
     if (!execCommand.trim()) return
     setExecRunning(true)
@@ -384,6 +401,27 @@ export default function InstanceDetailPage() {
         </>}
       />
 
+      <SshTerminal instance={terminalOpen ? inst : null} onClose={() => setTerminalOpen(false)} />
+      <Card title="快捷操作与配置">
+        <Space wrap style={{ marginBottom: 16 }}>
+          <Button type="primary" disabled={inst.state !== 'stopped' || powerBusy} onClick={() => power('start')}>开机</Button>
+          <Button danger disabled={inst.state !== 'running' || powerBusy} onClick={() => power('stop')}>关机</Button>
+          <Button disabled={inst.state !== 'running' || powerBusy} onClick={() => power('reboot')}>重启</Button>
+          {user?.is_admin && <Button disabled={inst.state !== 'running' || !inst.public_ip || !inst.blueprint_id || /windows|^win_|freebsd/i.test(inst.blueprint_id)} onClick={() => setTerminalOpen(true)}>SSH 登录</Button>}
+          {user?.is_admin && <Button onClick={() => document.getElementById('instance-remote-command')?.scrollIntoView({ behavior: 'smooth' })}>执行脚本 / 命令</Button>}
+        </Space>
+        <Descriptions size="small" bordered column={{ xs: 1, sm: 2, lg: 4 }} items={[
+          { key: 'state', label: '电源状态', children: inst.state },
+          { key: 'system', label: '操作系统', children: inst.blueprint_name || inst.blueprint_id || '未知' },
+          { key: 'cpu', label: 'CPU', children: inst.cpu_count == null ? 'AWS 未返回' : `${inst.cpu_count} vCPU` },
+          { key: 'ram', label: '内存容量', children: inst.ram_size_gb == null ? 'AWS 未返回' : `${inst.ram_size_gb} GB` },
+          { key: 'disk', label: '磁盘配置', children: inst.disks?.length ? inst.disks.map((d) => `${d.is_system ? '系统盘' : '数据盘'} ${d.size_gb ?? '未知'} GB`).join('；') : 'AWS 未返回' },
+          { key: 'zone', label: '可用区', children: inst.availability_zone || '未知' },
+          { key: 'ip', label: '公网 IP', children: inst.public_ip || '无' },
+          { key: 'created', label: '创建时间', children: inst.created_at ? dayjs(inst.created_at).format('YYYY-MM-DD HH:mm') : '未知' },
+        ]} />
+      </Card>
+      <InstancePerformance instance={inst} />
       <Card title="实例与节点联动状态">
         <Row gutter={[16, 16]}>
           <Col xs={24} sm={12} lg={6}>
@@ -756,13 +794,13 @@ export default function InstanceDetailPage() {
       </Card>
 
       {user?.is_admin && (
-        <Card title="远程命令">
+        <Card id="instance-remote-command" title="远程脚本 / 命令">
           <Alert
             type="warning"
             showIcon
             style={{ marginBottom: 16 }}
             message="以 root 身份通过 SSH 在这台机器上执行，等同于登录机器敲命令"
-            description="使用创建时记录的登录密码，需要实例运行中且 22 端口放行；仅支持 Linux。每次执行的命令都会记入操作日志（不记录输出）。"
+            description="使用创建时记录的登录密码，需要实例运行中且 22 端口放行；仅支持 Linux。操作日志仅记录执行结果，不记录命令正文和输出。"
           />
           <Space direction="vertical" style={{ width: '100%' }} size={12}>
             <Input.TextArea
@@ -837,6 +875,7 @@ export default function InstanceDetailPage() {
           rowKey="id"
           size="small"
           dataSource={recentOperations}
+          scroll={{ x: 700 }}
           pagination={false}
           locale={{ emptyText: '暂无操作记录' }}
           columns={[
