@@ -126,3 +126,30 @@ class TerminalBridgeTest(unittest.IsolatedAsyncioTestCase):
         for data in [{"cols": 1}, {"rows": 1000}, {"cols": "80"}, {"rows": True}]:
             with self.assertRaises(ValueError): ssh_terminal.dimensions(data)
         self.assertEqual(ssh_terminal.dimensions({}), (100, 30))
+
+
+class TemporaryCertificateTest(unittest.IsolatedAsyncioTestCase):
+    async def test_pem_ec_key_without_public_component_connects_using_aws_style_certificate(self):
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from cryptography.hazmat.primitives.serialization import Encoding, PrivateFormat, PublicFormat, NoEncryption
+        from app.services.temporary_ssh_keys import keypair
+        private = ec.generate_private_key(ec.SECP256R1())
+        pem = private.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()).decode()
+        public = asyncssh.import_public_key(private.public_key().public_bytes(Encoding.OpenSSH, PublicFormat.OpenSSH))
+        ca = asyncssh.generate_private_key("ssh-ed25519")
+        cert = ca.generate_user_certificate(public, "qa", principals=["admin"])
+        access = {"privateKey": pem, "certKey": cert.export_certificate().decode(), "username": "admin"}
+        key, imported = keypair(access)
+        self.assertEqual(key.public_data, imported.key.public_data)
+        class Server(asyncssh.SSHServer):
+            def public_key_auth_supported(self): return True
+            def validate_ca_key(self, username, key): return username == "admin" and key == ca.convert_to_public()
+        server = await asyncssh.listen("127.0.0.1", 0, server_factory=Server, server_host_keys=[asyncssh.generate_private_key("ssh-ed25519")])
+        try:
+            conn = await asyncssh.connect("127.0.0.1", port=server.sockets[0].getsockname()[1], username="admin", client_keys=[keypair(access)], known_hosts=None)
+            conn.close(); await conn.wait_closed()
+        finally:
+            server.close(); await server.wait_closed()
+        other = ec.generate_private_key(ec.SECP256R1())
+        access["privateKey"] = other.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()).decode()
+        with self.assertRaises(RemoteExecError): keypair(access)

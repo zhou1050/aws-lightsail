@@ -5,6 +5,7 @@ import asyncssh
 from fastapi import WebSocket
 
 from app.services.remote_exec import RemoteExecError
+from app.services.temporary_ssh_keys import keypair
 
 
 def dimensions(message: dict) -> tuple[int, int]:
@@ -19,7 +20,7 @@ async def connect(host: str, *, password: str | None, access: dict | None):
     if access is not None:
         if not access.get("privateKey") or not access.get("certKey") or not access.get("username"):
             raise RemoteExecError("AWS 未返回完整的临时 SSH 密钥")
-        options.update(username=access["username"], client_keys=[(asyncssh.import_private_key(access["privateKey"]), asyncssh.import_certificate(access["certKey"]))])
+        options.update(username=access["username"], client_keys=[keypair(access)])
     else:
         options.update(username="root", password=password, client_keys=None)
     try:

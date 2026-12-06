@@ -3,6 +3,7 @@ import asyncio
 import asyncssh
 
 from app.services import lightsail as ls
+from app.services.temporary_ssh_keys import keypair
 from app.services.remote_exec import CONNECT_TIMEOUT_SECONDS, RemoteExecError
 
 
@@ -67,8 +68,7 @@ async def change_password(
         else:
             if not access or not access.get("privateKey") or not access.get("certKey"):
                 raise RemoteExecError("AWS 未返回可用的临时 SSH 密钥，请填写当前 root 密码")
-            key = asyncssh.import_private_key(access["privateKey"])
-            cert = asyncssh.import_certificate(access["certKey"])
+            key, cert = keypair(access)
             options.update(username=access["username"], client_keys=[(key, cert)])
         conn = await asyncio.wait_for(asyncssh.connect(**options), 20)
         script = ls.build_password_user_data(new_password).replace("set +e", "set -e")

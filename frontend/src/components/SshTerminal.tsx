@@ -28,6 +28,7 @@ export default function SshTerminal({ instance, onClose }: { instance: Instance 
     const size = () => { fit.fit(); return { cols: Math.min(500, Math.max(20, terminal.cols)), rows: Math.min(200, Math.max(5, terminal.rows)) } }
     ws.onopen = () => ws.send(JSON.stringify({ type: 'auth', token: localStorage.getItem('token'), mode, ...size() }))
     ws.onmessage = (event) => {
+      if (disposed) return
       const message = JSON.parse(event.data)
       if (message.type === 'output') terminal.write(message.data)
       if (message.type === 'ready') { ready = true; setStatus(`已连接 · ${message.username}`); terminal.focus() }
