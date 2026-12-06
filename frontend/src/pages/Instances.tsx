@@ -39,6 +39,7 @@ import BatchInstanceActions from '../components/BatchInstanceActions'
 import SshTerminal from '../components/SshTerminal'
 import ColumnFilter, { type FilterGroup } from '../components/ColumnFilter'
 import { facetCounts, filterDevices, filterValue, type DeviceFilters, type FilterKey } from '../utils/instanceFilters'
+import './Instances.css'
 import SystemReset from '../components/SystemReset'
 
 const canChangePasswordForTerminal = (row: Instance) => row.state === 'running' && !!row.public_ip && !!row.blueprint_id && !/windows|^win_|freebsd/i.test(row.blueprint_id)
@@ -248,13 +249,13 @@ export default function InstancesPage() {
 
   const renderLogin = (row: Instance) => {
     const meta = loginStatusMeta[row.login_status || 'unchecked'] || loginStatusMeta.unchecked
-    return <Tooltip title={row.login_message || '尚未执行 SSH root 密码登录测试'}>
-      <div>
+    return <Tooltip title={`${row.login_message || '尚未执行 SSH root 密码登录测试'}${row.login_checked_at ? ` · 检查时间：${new Date(row.login_checked_at).toLocaleString()}` : ''}`}>
+      <span className="instance-inline">
         <Tag color={meta.color}>{meta.label}</Tag>
-        {row.login_checked_at && <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12 }}>
-          {new Date(row.login_checked_at).toLocaleString()}
+        {row.login_checked_at && <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+          {new Date(row.login_checked_at).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })}
         </Typography.Text>}
-      </div>
+      </span>
     </Tooltip>
   }
 
@@ -270,7 +271,7 @@ export default function InstancesPage() {
     const traffic = row.traffic
     const metrics = trafficMetrics(row)
     return (
-      <span>
+      <span className="instance-inline">
         {traffic ? (
           <span style={{ color: traffic.over_limit ? '#cf1322' : undefined }}>
             {traffic.total_gb} GB{traffic.over_limit ? ' 超限' : ''}
@@ -279,9 +280,9 @@ export default function InstancesPage() {
         {metrics.limit !== null && <span> / {metrics.limit} GB</span>}
         {metrics.remaining !== null && metrics.ratio !== null && <Typography.Text
           type={metrics.remaining <= 0 ? 'danger' : metrics.ratio >= 0.9 ? 'warning' : 'secondary'}
-          style={{ display: 'block', fontSize: 12 }}
+          style={{ fontSize: 12 }}
         >
-          {metrics.remaining < 0 ? `已超门限 ${Number((-metrics.remaining).toFixed(2))} GB` : `距门限剩余 ${Number(metrics.remaining.toFixed(2))} GB`}
+          {metrics.remaining < 0 ? `已超门限 ${Number((-metrics.remaining).toFixed(2))} GB` : `余量 ${Number(metrics.remaining.toFixed(2))} GB`}
           {' · '}{Number((metrics.ratio * 100).toFixed(1))}%
         </Typography.Text>}
         <Tag color={row.auto_stop_on_limit ? 'orange' : undefined} style={{ marginLeft: 6 }}>
@@ -301,8 +302,8 @@ export default function InstancesPage() {
     )
     const panelGb = Number(((node?.traffic_bytes || 0) / (1024 ** 3)).toFixed(2))
     return (
-      <div>
-        <Space size={12} wrap>
+      <div className="instance-inline">
+        <Space size={8} wrap={isMobile}>
           <StatusDot color={meta.color} label={meta.label} />
           {node ? (
             <StatusDot
@@ -315,7 +316,7 @@ export default function InstancesPage() {
             <StatusDot color="default" label="未绑节点" />
           )}
         </Space>
-        <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12 }}>
+        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
           {row.monitor_enabled
             ? `TCP ${row.monitor_port || 443}${row.auto_change_ip ? ' · 自动换 IP' : ''}`
             : '尚未配置'}
@@ -323,7 +324,7 @@ export default function InstancesPage() {
         {node ? (
           <Typography.Text
             type={node.host && row.public_ip && node.host !== row.public_ip ? 'danger' : 'secondary'}
-            style={{ display: 'block', fontSize: 12 }}
+            style={{ fontSize: 12 }}
           >
             {node.host === row.public_ip ? 'IP 一致' : `面板 ${node.host || '-'}`} · {panelGb} GB
           </Typography.Text>
@@ -381,7 +382,7 @@ export default function InstancesPage() {
       }
     }
     return (
-      <Space wrap size="small">
+      <Space className="instance-actions" wrap={isMobile} size={4}>
         {stopped ? (
           <Button size="small" type="primary" loading={busy('start')} onClick={() => void runAction(row, 'start')}>
             开机
@@ -565,6 +566,7 @@ export default function InstancesPage() {
         </Row>
       ) : isMobile ? (
         <List
+          className="instance-mobile-list"
           loading={loading}
           dataSource={visibleData}
           pagination={pagination}
@@ -601,8 +603,9 @@ export default function InstancesPage() {
           )}
         />
       ) : (
-        <Card>
+        <Card className="instance-table-compact">
           <Table
+            size="small"
             rowKey={rowKey}
             loading={loading}
             dataSource={visibleData}
@@ -622,12 +625,10 @@ export default function InstancesPage() {
                 dataIndex: 'name',
                 width: 170,
                 render: (name: string, row) => (
-                  <div>
-                    <Link to={detailPath(row)}>{name}</Link>
-                    <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12 }}>
-                      {accountLabel(row)}
-                    </Typography.Text>
-                  </div>
+                  <span className="instance-inline">
+                    <Link to={detailPath(row)} title={name} className="instance-name">{name}</Link>
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }} title={accountLabel(row)}>{accountLabel(row)}</Typography.Text>
+                  </span>
                 ),
               },
               {
@@ -647,7 +648,7 @@ export default function InstancesPage() {
               { title: header('防火墙', ['firewall']), width: 130, render: (_, row) => renderFirewall(row) },
               { title: header('当月流量', [], false, true), width: 140, render: (_, row) => renderTraffic(row) },
               { title: header('实例 / 节点联动', ['monitor']), width: 210, render: (_, row) => renderLinkage(row) },
-              { title: '操作', width: 190, render: (_, row) => renderActions(row) },
+              { title: '操作', width: 235, render: (_, row) => renderActions(row) },
             ]}
           />
         </Card>
