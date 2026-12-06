@@ -494,6 +494,12 @@ export default function InstancesPage() {
             changeFilter('all')
           }}
         />
+        {!folderRoot && <>
+          <Select aria-label="凭证账号筛选" value={String(filterCred)} style={{ minWidth: 200, maxWidth: '100%' }} onChange={(value) => setFilter('credential', value)}
+            options={[{ value: 'all', label: `全部凭证（${group('credential').options.reduce((sum, option) => sum + option.count, 0)} 台）` }, ...group('credential').options.map((option) => ({ value: option.value, label: `${option.label}（${option.count} 台）` }))]} />
+          <Select aria-label="系统筛选" value={filterSystem} style={{ minWidth: 170, maxWidth: '100%' }} onChange={(value) => setFilter('system', value)}
+            options={[{ value: 'all', label: '全部系统' }, ...group('system').options.map((option) => ({ value: option.value, label: `${option.label}（${option.count} 台）` }))]} />
+        </>}
         {folderView && filterCred !== 'all' && <Space wrap>
           <Button icon={<ArrowLeftOutlined />} onClick={() => changeFilter('all')}>全部文件夹</Button>
           <Typography.Text strong>{activeFolder?.account_label || '凭证'} #{filterCred}</Typography.Text>
@@ -530,11 +536,11 @@ export default function InstancesPage() {
           {(Object.keys(groupNames) as FilterKey[]).filter((key) => filters[key] !== 'all').map((key) => <Tag key={key} closable onClose={() => setFilter(key, 'all')}>{groupNames[key]}：{labels[key][filters[key]] || filters[key]}</Tag>)}
           {!!nameQuery && <Tag closable onClose={() => setSearch('')}>搜索：{filterName}</Tag>}
           {(hasFilters || trafficSort !== 'default') && <Button size="small" onClick={() => { changeFilter('all'); setTrafficSort('default') }}>清除全部筛选</Button>}
-          <Typography.Text type="secondary">点击表头筛选或搜索；选项台数随其他条件更新。</Typography.Text>
+          <Typography.Text type="secondary">表头点选即筛选，名称列可搜索。</Typography.Text>
         </Space>
         {isMobile && <Space wrap style={{ marginTop: 8 }}>
-          {header('名称', ['credential', 'system'], true)}{header('地区', ['region'])}{header('状态', ['state'])}
-          {header('公网 IP', ['ip'], true)}{header('登录状态', ['login'])}{header('防火墙', ['firewall'])}{header('当月流量', [], false, true)}{header('实例 / 节点联动', ['monitor'])}
+          {header('名称', [], true)}{header('地区', ['region'])}{header('状态', ['state'])}
+          {header('公网 IP', ['ip'])}{header('登录状态', ['login'])}{header('防火墙', ['firewall'])}{header('当月流量', [], false, true)}{header('实例 / 节点联动', ['monitor'])}
         </Space>}
       </Card>}
 
@@ -612,7 +618,7 @@ export default function InstancesPage() {
             scroll={{ x: 'max-content' }}
             columns={[
               {
-                title: header('名称', ['credential', 'system'], true),
+                title: header('名称', [], true),
                 dataIndex: 'name',
                 width: 170,
                 render: (name: string, row) => (
@@ -636,7 +642,7 @@ export default function InstancesPage() {
                 width: 100,
                 render: (state: string) => <Tag color={stateColor[state] || 'default'}>{state}</Tag>,
               },
-              { title: header('公网 IP', ['ip'], true), width: 170, render: (_, row) => renderIp(row) },
+              { title: header('公网 IP', ['ip']), width: 170, render: (_, row) => renderIp(row) },
               { title: header('登录状态', ['login']), width: 175, render: (_, row) => renderLogin(row) },
               { title: header('防火墙', ['firewall']), width: 130, render: (_, row) => renderFirewall(row) },
               { title: header('当月流量', [], false, true), width: 140, render: (_, row) => renderTraffic(row) },
