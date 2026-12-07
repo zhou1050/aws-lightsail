@@ -1,6 +1,11 @@
 import type { Instance } from '../api/client'
-export type FilterKey = 'credential' | 'region' | 'state' | 'login' | 'firewall' | 'monitor' | 'ip' | 'system'
+export type FilterKey = 'credential' | 'region' | 'state' | 'login' | 'firewall' | 'monitor' | 'ip' | 'system' | 'hardware'
 export type DeviceFilters = Record<FilterKey, string> & { search: string }
+export function hardwareLabel(row: Instance): string {
+  const cpu = row.cpu_count, ram = row.ram_size_gb
+  return typeof cpu === 'number' && Number.isFinite(cpu) && cpu > 0 && typeof ram === 'number' && Number.isFinite(ram) && ram > 0
+    ? `${cpu}C${ram}G` : 'unknown'
+}
 export function filterValue(row: Instance, key: FilterKey): string {
   switch (key) {
     case 'credential': return String(row.credential_id ?? 'unknown')
@@ -10,6 +15,7 @@ export function filterValue(row: Instance, key: FilterKey): string {
     case 'firewall': return row.firewall_error ? 'error' : row.firewall_all_open === true ? 'open' : row.firewall_all_open === false ? 'closed' : 'unchecked'
     case 'monitor': return row.monitor_status || 'disabled'
     case 'ip': return !row.public_ip ? 'none' : row.is_static_ip ? 'static' : 'dynamic'
+    case 'hardware': return hardwareLabel(row)
     case 'system': return row.blueprint_id || 'unknown'
   }
 }

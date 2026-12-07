@@ -38,7 +38,7 @@ import StatusDot from '../components/StatusDot'
 import BatchInstanceActions from '../components/BatchInstanceActions'
 import SshTerminal from '../components/SshTerminal'
 import ColumnFilter, { type FilterGroup } from '../components/ColumnFilter'
-import { facetCounts, filterDevices, filterValue, type DeviceFilters, type FilterKey } from '../utils/instanceFilters'
+import { facetCounts, filterDevices, filterValue, hardwareLabel, type DeviceFilters, type FilterKey } from '../utils/instanceFilters'
 import './Instances.css'
 import SystemReset from '../components/SystemReset'
 
@@ -77,6 +77,7 @@ export default function InstancesPage() {
   const [filterFirewall, setFilterFirewall] = useState('all')
   const [filterMonitor, setFilterMonitor] = useState('all')
   const [filterIp, setFilterIp] = useState('all')
+  const [filterHardware, setFilterHardware] = useState('all')
   const [filterSystem, setFilterSystem] = useState('all')
   const [filterName, setFilterName] = useState('')
   const [filterLogin, setFilterLogin] = useState('all')
@@ -242,9 +243,10 @@ export default function InstancesPage() {
 
   const renderHardware = (row: Instance) => {
     const cpu = row.cpu_count, ram = row.ram_size_gb
-    const known = typeof cpu === 'number' && cpu > 0 && typeof ram === 'number' && ram > 0
+    const config = hardwareLabel(row)
+    const known = config !== 'unknown'
     return <Tooltip title={known ? `${cpu} vCPU · ${ram} GB 内存（AWS 实际配置）` : 'AWS 暂未返回配置，请刷新列表'}>
-      <span>{known ? `${cpu}C${ram}G` : '未知'}</span>
+      <span>{known ? config : '未知'}</span>
     </Tooltip>
   }
 
@@ -424,11 +426,11 @@ export default function InstancesPage() {
 
   const folderRoot = folderView && filterCred === 'all'
   const activeFolder = creds.find((credential) => credential.id === filterCred)
-  const filters: DeviceFilters = { credential: String(filterCred), region: filterRegion, state: filterState, login: filterLogin, firewall: filterFirewall, monitor: filterMonitor, ip: filterIp, system: filterSystem, search: filterName }
+  const filters: DeviceFilters = { credential: String(filterCred), region: filterRegion, state: filterState, login: filterLogin, firewall: filterFirewall, monitor: filterMonitor, ip: filterIp, system: filterSystem, hardware: filterHardware, search: filterName }
   const nameQuery = filterName.trim().toLowerCase()
   const visibleData = sortTraffic(filterDevices(data, filters), trafficSort)
   const hasFilters = !!nameQuery || Object.entries(filters).some(([key, value]) => key !== 'search' && value !== 'all')
-  const setters = { credential: (value: string) => setFilterCred(value === 'all' ? 'all' : Number(value)), region: setFilterRegion, state: setFilterState, login: setFilterLogin, firewall: setFilterFirewall, monitor: setFilterMonitor, ip: setFilterIp, system: setFilterSystem }
+  const setters = { credential: (value: string) => setFilterCred(value === 'all' ? 'all' : Number(value)), region: setFilterRegion, state: setFilterState, login: setFilterLogin, firewall: setFilterFirewall, monitor: setFilterMonitor, ip: setFilterIp, system: setFilterSystem, hardware: setFilterHardware }
   const setFilter = (key: FilterKey, value: string) => { setters[key](value); setPage(1); setSelectedKeys([]) }
   const setSearch = (value: string) => { setFilterName(value); setPage(1); setSelectedKeys([]) }
   const labels: Record<FilterKey, Record<string, string>> = {
@@ -438,9 +440,9 @@ export default function InstancesPage() {
     login: Object.fromEntries(Object.entries(loginStatusMeta).map(([key, meta]) => [key, meta.label])),
     firewall: { open: '全部开放', closed: '未全部开放', unchecked: '未检查', error: '检查失败' },
     monitor: Object.fromEntries(Object.entries(monitorStatusMeta).map(([key, meta]) => [key, meta.label])),
-    ip: { static: '静态公网 IP', dynamic: '动态公网 IP', none: '无公网 IP' }, system: { unknown: '系统未知' },
+    ip: { static: '静态公网 IP', dynamic: '动态公网 IP', none: '无公网 IP' }, system: { unknown: '系统未知' }, hardware: { unknown: '配置未知' },
   }
-  const groupNames: Record<FilterKey, string> = { credential: '凭证', region: '地区', state: '设备状态', login: '登录状态', firewall: '防火墙', monitor: '监控状态', ip: 'IP 类型', system: '系统' }
+  const groupNames: Record<FilterKey, string> = { credential: '凭证', region: '地区', state: '设备状态', login: '登录状态', firewall: '防火墙', monitor: '监控状态', ip: 'IP 类型', system: '系统', hardware: '配置' }
   const group = (key: FilterKey): FilterGroup => {
     const counts = facetCounts(data, filters, key)
     const values = [...new Set([...data.map((row) => filterValue(row, key)), ...(filters[key] !== 'all' ? [filters[key]] : [])])].sort()
@@ -467,7 +469,7 @@ export default function InstancesPage() {
     setSelectedKeys([])
     setFilterRegion('all')
     setFilterName('')
-    setFilterState('all'); setFilterFirewall('all'); setFilterMonitor('all'); setFilterIp('all'); setFilterSystem('all')
+    setFilterState('all'); setFilterFirewall('all'); setFilterMonitor('all'); setFilterIp('all'); setFilterSystem('all'); setFilterHardware('all')
     setFilterLogin('all')
     setFilterCred(credential)
   }
@@ -548,7 +550,7 @@ export default function InstancesPage() {
           <Typography.Text type="secondary">表头点选即筛选，名称列可搜索。</Typography.Text>
         </Space>
         {isMobile && <Space wrap style={{ marginTop: 8 }}>
-          {header('名称', [], true)}{header('地区', ['region'])}{header('状态', ['state'])}
+          {header('名称', [], true)}{header('地区', ['region'])}{header('状态', ['state'])}{header('配置', ['hardware'])}
           {header('公网 IP', ['ip'])}{header('登录状态', ['login'])}{header('防火墙', ['firewall'])}{header('当月流量', [], false, true)}{header('实例 / 节点联动', ['monitor'])}
         </Space>}
       </Card>}
@@ -652,7 +654,7 @@ export default function InstancesPage() {
                 width: 100,
                 render: (state: string) => <Tag color={stateColor[state] || 'default'}>{state}</Tag>,
               },
-              { title: '配置', width: 90, render: (_, row) => renderHardware(row) },
+              { title: header('配置', ['hardware']), width: 90, render: (_, row) => renderHardware(row) },
               { title: header('公网 IP', ['ip']), width: 170, render: (_, row) => renderIp(row) },
               { title: header('登录状态', ['login']), width: 175, render: (_, row) => renderLogin(row) },
               { title: header('防火墙', ['firewall']), width: 130, render: (_, row) => renderFirewall(row) },
