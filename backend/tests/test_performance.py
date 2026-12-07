@@ -30,3 +30,17 @@ class PerformanceTest(unittest.TestCase):
         self.assertEqual(result["cpu_count"], 2)
         self.assertEqual(result["ram_size_gb"], .5)
         self.assertEqual(result["disks"], [{"name": "root", "size_gb": 20, "is_system": True}])
+
+
+    def test_region_list_preserves_actual_cpu_and_fractional_ram(self):
+        client = MagicMock()
+        client.get_instances.return_value = {"instances": [
+            {"name": "small", "hardware": {"cpuCount": 2, "ramSizeInGb": .5}},
+            {"name": "unknown"},
+        ]}
+        client.get_static_ips.return_value = {}
+        with patch.object(lightsail, "make_client", return_value=client):
+            rows = lightsail.list_instances_in_region("ak", "sk", "r")
+        self.assertEqual((rows[0]["cpu_count"], rows[0]["ram_size_gb"]), (2, .5))
+        self.assertIsNone(rows[1]["cpu_count"])
+        self.assertIsNone(rows[1]["ram_size_gb"])

@@ -240,6 +240,14 @@ export default function InstancesPage() {
   const accountLabel = (row: Instance) =>
     row.account_label || (row.credential_id ? `#${row.credential_id}` : '-')
 
+  const renderHardware = (row: Instance) => {
+    const cpu = row.cpu_count, ram = row.ram_size_gb
+    const known = typeof cpu === 'number' && cpu > 0 && typeof ram === 'number' && ram > 0
+    return <Tooltip title={known ? `${cpu} vCPU · ${ram} GB 内存（AWS 实际配置）` : 'AWS 暂未返回配置，请刷新列表'}>
+      <span>{known ? `${cpu}C${ram}G` : '未知'}</span>
+    </Tooltip>
+  }
+
   const renderIp = (row: Instance) => (
     <span>
       {row.public_ip || '-'}
@@ -590,6 +598,7 @@ export default function InstancesPage() {
                 {formatRegion(row.region)} · {accountLabel(row)}
               </Typography.Text>
               <Space direction="vertical" size={4} style={{ width: '100%' }}>
+                <div>配置：{renderHardware(row)}</div>
                 <div>公网 IP：{renderIp(row)}</div>
                 <div>当月流量：{renderTraffic(row)}</div>
                 <div>防火墙：{renderFirewall(row)}</div>
@@ -643,6 +652,7 @@ export default function InstancesPage() {
                 width: 100,
                 render: (state: string) => <Tag color={stateColor[state] || 'default'}>{state}</Tag>,
               },
+              { title: '配置', width: 90, render: (_, row) => renderHardware(row) },
               { title: header('公网 IP', ['ip']), width: 170, render: (_, row) => renderIp(row) },
               { title: header('登录状态', ['login']), width: 175, render: (_, row) => renderLogin(row) },
               { title: header('防火墙', ['firewall']), width: 130, render: (_, row) => renderFirewall(row) },

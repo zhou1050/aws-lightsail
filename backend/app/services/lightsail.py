@@ -408,6 +408,8 @@ def list_instances_in_region(
                     "is_static_ip": bool(inst.get("isStaticIp") or sip),
                     "static_ip_name": sip.get("name") if sip else None,
                     "created_at": created,
+                    "cpu_count": (inst.get("hardware") or {}).get("cpuCount"),
+                    "ram_size_gb": (inst.get("hardware") or {}).get("ramSizeInGb"),
                 }
             )
         return result
