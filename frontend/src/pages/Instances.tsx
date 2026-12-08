@@ -26,6 +26,7 @@ import {
 } from 'antd'
 import type { MenuProps } from 'antd'
 import { DownOutlined, FolderOutlined, ArrowLeftOutlined } from '@ant-design/icons'
+import TrafficCycle from '../components/TrafficCycle'
 import PageHeader, { FilterBar, PageContainer } from '../components/PageHeader'
 import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
@@ -543,6 +544,7 @@ export default function InstancesPage() {
 
       {!folderRoot && <Card size="small">
         <Space wrap size={[8, 4]}>
+          <TrafficCycle />
           <Typography.Text strong>当前结果 {visibleData.length} 台 / 总设备 {data.length} 台</Typography.Text>
           {(Object.keys(groupNames) as FilterKey[]).filter((key) => filters[key] !== 'all').map((key) => <Tag key={key} closable onClose={() => setFilter(key, 'all')}>{groupNames[key]}：{labels[key][filters[key]] || filters[key]}</Tag>)}
           {!!nameQuery && <Tag closable onClose={() => setSearch('')}>搜索：{filterName}</Tag>}

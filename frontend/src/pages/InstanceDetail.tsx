@@ -19,6 +19,7 @@ import {
   Modal,
   Descriptions,
 } from 'antd'
+import TrafficCycle from '../components/TrafficCycle'
 import PageHeader, { PageContainer } from '../components/PageHeader'
 import SshTerminal from '../components/SshTerminal'
 import InstancePerformance from '../components/InstancePerformance'
@@ -549,6 +550,7 @@ export default function InstanceDetailPage() {
                 ? dayjs(inst.traffic.last_synced_at).format('YYYY-MM-DD HH:mm')
                 : '尚未同步'}
             </p>
+            <p><TrafficCycle /></p>
             <p>月限额：{inst.monthly_limit_gb ?? inst.traffic?.limit_gb ?? '未设置'} GB</p>
             <p>
               超限自动关机：
