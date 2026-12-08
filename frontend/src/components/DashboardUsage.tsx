@@ -104,6 +104,8 @@ export default function DashboardUsage({ instances, traffic, refreshToken }: { i
       {Number(c.net) !== Number(c.before_credits) && <Typography.Text type="secondary" className="dashboard-meta">（抵扣前 {money(c.before_credits, c.currency)}）</Typography.Text>}</span>) : '暂无该月数据，请更新账单'
   }
 
+  const instanceByKey = new Map(instances.map((instance) => [key(instance), instance]))
+  const currentIp = (row: { credential_id?: number | null; region: string; name: string }) => instanceByKey.get(key(row))?.public_ip || null
   const existing = new Set(instances.map(key))
   const monthRows = (traffic?.instances || []).filter((r) => existing.has(key(r)))
   const todayMap = new Map((daily?.instances || []).map((r) => [key(r), r]))
@@ -138,6 +140,7 @@ export default function DashboardUsage({ instances, traffic, refreshToken }: { i
       <Link to={href(r)}>{r.name}</Link>
       <Typography.Text type="secondary" className="dashboard-meta">{r.account_label || '凭证'} #{r.credential_id} · {formatRegion(r.region)}</Typography.Text>
     </Space> },
+    { title: '公网 IP', width: 150, render: (_: unknown, r: (typeof top)[number]) => <span style={{ whiteSpace: 'nowrap' }}>{currentIp(r) || '—'}</span> },
     { title: '今日 GB', render: (_: unknown, r: (typeof top)[number]) => r.today_gb ?? '未采集' },
     { title: '本月 GB', render: (_: unknown, r: (typeof top)[number]) => r.total_gb ?? '未采集' },
     { title: '月门限 GB', render: (_: unknown, r: (typeof top)[number]) => r.limit_gb ?? '未设置' },
@@ -157,6 +160,7 @@ export default function DashboardUsage({ instances, traffic, refreshToken }: { i
         </Tag>
       </div>
       <div className="dashboard-inline-details">
+        <span>公网 IP：{currentIp(r) || '—'}</span>
         <span>今日 <b>{r.today_gb ?? '未采集'}</b> GB</span>
         <span>本月 <b>{r.total_gb ?? '未采集'}</b> GB</span>
         <span>门限 {r.limit_gb ?? '未设置'} GB</span>
@@ -192,13 +196,13 @@ export default function DashboardUsage({ instances, traffic, refreshToken }: { i
         <Tag color="error">95% 起高风险</Tag><Tag>未配置 / 无数据</Tag>
       </Space>
       <Typography.Paragraph type="secondary">按平台自设月门限判断，80% 预警、95% 加强提醒；站外通知沿用“面板与集成”中配置的通知渠道。同一月同一级通知不重复发送。</Typography.Paragraph>
-      {mobile ? mobileRanks(warnings, '暂无达到 80% 门限的实例') : <Table size="small" rowKey={key} dataSource={warnings} columns={columns} pagination={{ pageSize: 10, hideOnSinglePage: true }} scroll={{ x: 900 }}
+      {mobile ? mobileRanks(warnings, '暂无达到 80% 门限的实例') : <Table size="small" rowKey={key} dataSource={warnings} columns={columns} pagination={{ pageSize: 10, hideOnSinglePage: true }} scroll={{ x: 1050 }}
         locale={{ emptyText: '暂无已采集且达到 80% 门限的现有实例' }} />}
     </Card>
     <Card title="单服务器流量 Top 10">
       <Segmented block aria-label="Top 10 排序" style={{ marginBottom: 16 }} value={mode} onChange={(v) => setMode(String(v))}
         options={[{ value: 'month', label: '本月用量' }, { value: 'today', label: '今日用量' }, { value: 'ratio', label: '门限占比' }]} />
-      {mobile ? mobileRanks(top, '暂无已采集流量') : <Table size="small" rowKey={key} dataSource={top} columns={columns} pagination={false} scroll={{ x: 900 }}
+      {mobile ? mobileRanks(top, '暂无已采集流量') : <Table size="small" rowKey={key} dataSource={top} columns={columns} pagination={false} scroll={{ x: 1050 }}
         locale={{ emptyText: '暂无已采集流量' }} />}
     </Card>
     <Card title="近 7 天每日流量 · 按凭证（北京时间）">
