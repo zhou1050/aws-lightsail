@@ -12,9 +12,12 @@ interface RequestRow {
 interface Overview { quotas: Quota[]; requests: RequestRow[]; errors: string[] }
 const statuses: Record<string, string> = {
   PENDING: '待审核', CASE_OPENED: '工单已建立', APPROVED: '已批准', DENIED: '已拒绝',
-  NOT_APPROVED: '未批准', CASE_CLOSED: '工单已关闭（请查看处理结果）', INVALID_REQUEST: '申请无效',
+  NOT_APPROVED: '未批准', 'NOT APPROVED': '未批准', CASE_CLOSED: '工单已关闭（请查看处理结果）', INVALID_REQUEST: '申请无效',
 }
 const pending = (row: RequestRow) => ['PENDING', 'CASE_OPENED', 'UNKNOWN'].includes(row.status)
+const caseHref = (row: RequestRow) => row.case_id && /^\d+$/.test(row.case_id)
+  ? `https://support.console.aws.amazon.com/support/home#/case/?displayId=${encodeURIComponent(row.case_id)}`
+  : 'https://support.console.aws.amazon.com/support/home#/case/history'
 const quotaLabel = (code: string, name?: string) => code === 'L-4259AF9B'
   ? 'Instances · 每地区 vCPU 总配额'
   : code === 'L-BBF0F260' ? '静态 IP 数量' : name || code
@@ -34,6 +37,8 @@ export default function QuotaRequests({ credentialId, label, initialRegion }: {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [submitted, setSubmitted] = useState<RequestRow | null>(null)
+  const [closeTarget, setCloseTarget] = useState<RequestRow | null>(null)
+  const [closeError, setCloseError] = useState('')
   const sequence = useRef(0)
   const currentQuota = data.quotas.find((q) => q.code === quotaCode)
   const inProgress = data.requests.find((r) => r.quota_code === quotaCode && pending(r))
@@ -64,6 +69,8 @@ export default function QuotaRequests({ credentialId, label, initialRegion }: {
     if (!open) return
     setData({ quotas: [], requests: [], errors: [] })
     setSubmitted(null)
+    setCloseTarget(null)
+    setCloseError('')
     setNotice('')
     setDesired(null)
     setConfirmed(false)
@@ -92,6 +99,27 @@ export default function QuotaRequests({ credentialId, label, initialRegion }: {
       setNotice(response.data.already_pending ? '已有正在处理的申请，已展示原申请，未重复提交。' : 'AWS 已接收申请。批准后才能使用新增配额。')
     } catch (reason) {
       setError(getErrorMessage(reason) + ' 请先刷新申请记录并在 AWS 核对结果，再决定是否重试。')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const closeCase = async () => {
+    if (!closeTarget?.case_id || saving || !pending(closeTarget)) return
+    setSaving(true)
+    setCloseError('')
+    sequence.current++
+    try {
+      const response = await api.post<{ message: string }>(
+        `/credentials/${credentialId}/quota-requests/${encodeURIComponent(closeTarget.request_id)}/close-case`,
+        { region, confirm_close: true },
+      )
+      setNotice(response.data.message)
+      setCloseTarget(null)
+      // Do not optimistically mark CASE_CLOSED: AWS owns the quota status.
+      await load()
+    } catch (reason) {
+      setCloseError(getErrorMessage(reason))
     } finally {
       setSaving(false)
     }
@@ -142,7 +170,13 @@ export default function QuotaRequests({ credentialId, label, initialRegion }: {
               disabled={loading || saving || !currentQuota?.adjustable} onChange={(value) => { setDesired(value); setConfirmed(false) }} />
           </Space>
         </Space>
-        {inProgress && <Alert type="warning" showIcon message={`该项目已有正在处理的申请：${inProgress.request_id}`} />}
+        {inProgress && <Alert type="warning" showIcon message={`该项目已有正在处理的申请：${inProgress.request_id}`}
+          description={<Space wrap style={{ marginTop: 8 }}>
+            <Button size="small" href={caseHref(inProgress)} target="_blank" rel="noreferrer">查看 / 跟进工单</Button>
+            <Button size="small" disabled={saving || loading} onClick={() => { setCloseTarget(inProgress); setCloseError('') }}>
+              {inProgress.case_id ? '关闭工单 / 撤回指引' : '查看撤回指引'}
+            </Button>
+          </Space>} />}
         {(!currentQuota || !currentQuota.adjustable) && !loading && <Typography.Text type="warning">
           当前项目无法通过接口申请，请使用下方 AWS 支持中心入口。
         </Typography.Text>}
@@ -153,7 +187,7 @@ export default function QuotaRequests({ credentialId, label, initialRegion }: {
           提交配额申请
         </Button>
         <Table<RequestRow> size="small" rowKey="request_id" dataSource={data.requests} loading={loading}
-          pagination={{ pageSize: 10, hideOnSinglePage: true }} scroll={{ x: 950 }}
+          pagination={{ pageSize: 10, hideOnSinglePage: true }} scroll={{ x: 1150 }}
           columns={[
             { title: '配额项目', render: (_, row) => quotaLabel(row.quota_code, row.quota_name) },
             { title: '申请总额', dataIndex: 'desired_value' },
@@ -161,14 +195,41 @@ export default function QuotaRequests({ credentialId, label, initialRegion }: {
             { title: '申请编号', dataIndex: 'request_id', render: (value: string) => <Typography.Text copyable>{value}</Typography.Text> },
             { title: '工单标识（AWS CaseId）', dataIndex: 'case_id', render: (value: string | null) => value ? <Typography.Text copyable>{value}</Typography.Text> : 'AWS 尚未返回' },
             { title: '提交时间', dataIndex: 'created_at', render: (value?: string) => value ? dayjs(value).format('YYYY-MM-DD HH:mm') : '-' },
+            { title: '操作', fixed: 'right', width: 180, render: (_, row) => <Space direction="vertical" size={4}>
+              <Button size="small" href={caseHref(row)} target="_blank" rel="noreferrer">{row.case_id ? '查看 / 跟进工单' : '前往 AWS 支持中心'}</Button>
+              {pending(row) && <Button size="small" danger={!!row.case_id} disabled={saving || loading}
+                onClick={() => { setCloseTarget(row); setCloseError('') }}>
+                {row.case_id ? '关闭工单 / 撤回指引' : '查看撤回指引'}
+              </Button>}
+            </Space> },
           ]} />
         <Space wrap>
           <Typography.Link href={`https://console.aws.amazon.com/servicequotas/home?region=${encodeURIComponent(region)}#!/services/lightsail/quotas`} target="_blank" rel="noreferrer">AWS 配额与申请记录</Typography.Link>
           <Typography.Link href="https://support.console.aws.amazon.com/support/home#/case/create" target="_blank" rel="noreferrer">AWS 支持中心：创建其他工单</Typography.Link>
           <Typography.Link href="https://support.console.aws.amazon.com/support/home#/case/history" target="_blank" rel="noreferrer">AWS 工单记录</Typography.Link>
         </Space>
-        <Typography.Text type="secondary">工单标识按 AWS CaseId 原样显示；支持中心可能另有显示编号。请确认 AWS 控制台登录的是当前凭证对应的账户。</Typography.Text>
+        <Typography.Text type="secondary">关闭支持工单不等于撤回配额申请；旧申请结束且 AWS 状态同步后，才能重新提交同一项目。AWS Support API 受支持计划和权限限制。打开 AWS 页面后，请确认登录的是当前凭证对应的账户。</Typography.Text>
       </Space>
+    </Modal>
+    <Modal title={closeTarget?.case_id ? '关闭支持工单 / 撤回申请指引' : '撤回申请指引'}
+      open={!!closeTarget} width={640} maskClosable={false} closable={!saving} keyboard={!saving}
+      onCancel={() => { if (!saving) setCloseTarget(null) }}
+      footer={<Space wrap>
+        <Button disabled={saving} onClick={() => setCloseTarget(null)}>返回</Button>
+        <Button type="primary" href={closeTarget ? caseHref(closeTarget) : undefined} target="_blank" rel="noreferrer">前往 AWS 工单</Button>
+        {closeTarget?.case_id && <Button danger loading={saving} onClick={() => void closeCase()}>确认通过 API 关闭工单</Button>}
+      </Space>}>
+      {closeTarget && <Space direction="vertical" style={{ width: '100%' }} size={12}>
+        <Alert type="warning" showIcon message="关闭工单不会提高配额，也不保证能立即重新申请"
+          description="Service Quotas 没有直接撤回接口。如需撤回，请先在原 AWS 工单中明确提出撤回请求。关闭工单后，需等待 AWS 配额申请状态同步；页面不会自动重新提交申请。" />
+        <Typography.Text>账户：{label || 'AWS 凭证'} #{credentialId} · 地区：{region}</Typography.Text>
+        <Typography.Text>申请总额：{closeTarget.desired_value} · 申请编号：{closeTarget.request_id}</Typography.Text>
+        <Typography.Text>工单标识：{closeTarget.case_id || 'AWS 尚未建立工单，当前没有可关闭的工单。'}</Typography.Text>
+        <Typography.Text type="secondary">可复制以下说明，在当前账户的 AWS 原工单中回复：</Typography.Text>
+        <Typography.Paragraph copyable>{`请撤回此 Lightsail 配额提升申请（地区 ${region}，申请总额 ${closeTarget.desired_value}，申请编号 ${closeTarget.request_id}），并确认申请结束后是否可以重新提交。`}</Typography.Paragraph>
+        <Typography.Text type="secondary">API 关闭需要当前账户具备 AWS Support API 支持计划及工单查询、关闭权限；不满足时，请使用“前往 AWS 工单”在控制台处理。</Typography.Text>
+        {closeError && <Alert type="error" showIcon message={closeError} />}
+      </Space>}
     </Modal>
   </>
 }

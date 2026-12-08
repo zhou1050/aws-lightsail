@@ -767,6 +767,11 @@ class IpChangePlanOut(BaseModel):
     message: str = ""
 
 
+class QuotaCaseCloseRequest(BaseModel):
+    region: str = Field(pattern=r"^[a-z]{2}(?:-[a-z]+)+-\d+$", max_length=40)
+    confirm_close: bool = False
+
+
 class QuotaIncreaseRequest(BaseModel):
     region: str = Field(pattern=r"^[a-z]{2}(?:-[a-z]+)+-\d+$", max_length=40)
     quota_code: str = Field(pattern=r"^[a-zA-Z][a-zA-Z0-9-]{1,127}$")

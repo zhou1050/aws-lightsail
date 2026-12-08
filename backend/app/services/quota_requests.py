@@ -104,3 +104,67 @@ def submit(access_key: str, secret_key: str, region: str, quota_code: str, desir
         raise _error(exc, "RequestServiceQuotaIncrease") from exc
     except (BotoCoreError, KeyError) as exc:
         raise ls.LightsailError("提交结果未确认，请刷新申请记录并到 AWS 核对，避免重复提交。", code="QuotaRequestUnknown") from exc
+
+
+def support_client_for(access_key: str, secret_key: str):
+    return boto3.client(
+        "support", region_name="us-east-1", aws_access_key_id=access_key,
+        aws_secret_access_key=secret_key, config=READ_CONFIG,
+    )
+
+
+def close_case(access_key: str, secret_key: str, region: str, request_id: str) -> dict:
+    """Resolve only the case AWS associates with this account's Lightsail request.
+
+    Closing a Support case does not imply quota withdrawal or approval. Always
+    leave the quota status to Service Quotas; its synchronization can be delayed.
+    """
+    client = client_for(access_key, secret_key, region)
+    try:
+        raw = client.get_requested_service_quota_change(RequestId=request_id)["RequestedQuota"]
+    except (ClientError, BotoCoreError) as exc:
+        raise _error(exc, "GetRequestedServiceQuotaChange") from exc
+    if raw.get("ServiceCode") != "lightsail":
+        raise ls.LightsailError("该申请不属于 Lightsail，不能从此处关闭工单。")
+    if raw.get("Status") == "CASE_CLOSED":
+        return {"request_id": request_id, "already_closed": True,
+                "message": "AWS 显示工单已关闭，请刷新配额状态确认能否重新申请。"}
+    if raw.get("Status") not in {"PENDING", "CASE_OPENED"}:
+        raise ls.LightsailError("申请已结束或状态未知，请刷新记录后核对，无需关闭工单。")
+    case_id = raw.get("CaseId")
+    if not case_id:
+        raise ls.LightsailError("AWS 尚未建立工单；没有可关闭的工单，请等待或联系 AWS 支持。")
+    support = support_client_for(access_key, secret_key)
+    try:
+        # Service Quotas can return the numeric Support displayId, whereas
+        # ResolveCase expects the opaque caseId. Resolve the mapping first.
+        lookup = {"displayId": case_id} if case_id.isdigit() else {"caseIdList": [case_id]}
+        response = support.describe_cases(
+            **lookup, includeResolvedCases=True, includeCommunications=False,
+        )
+        cases = [row for row in response.get("cases", [])
+                 if case_id in {row.get("caseId"), row.get("displayId")}]
+        if len(cases) != 1 or not cases[0].get("caseId"):
+            raise ls.LightsailError("未能唯一匹配 AWS 工单，未执行关闭；请到 AWS 支持中心核对。")
+        case = cases[0]
+        if case.get("status") == "resolved":
+            return {"request_id": request_id, "already_closed": True,
+                    "message": "支持工单已关闭，但配额申请状态可能尚未同步，请刷新记录。"}
+        result = support.resolve_case(caseId=case["caseId"])
+        if result.get("finalCaseStatus") != "resolved":
+            raise ls.LightsailError("AWS 尚未确认工单已关闭，请先到支持中心核对，不要重复操作。")
+    except (ClientError, BotoCoreError) as exc:
+        code = exc.response.get("Error", {}).get("Code", "") if isinstance(exc, ClientError) else ""
+        if code == "SubscriptionRequiredException":
+            raise ls.LightsailError(
+                "当前账户的支持计划不允许调用 AWS Support API，未通过接口关闭工单。请点击“前往 AWS 工单”，在支持中心回复撤回申请并处理关闭。",
+                code="SupportPlanRequired",
+            ) from exc
+        if code in {"AccessDenied", "AccessDeniedException"}:
+            raise ls.LightsailError(
+                "AWS 工单权限不足，未通过接口关闭工单；需要 support:DescribeCases 和 support:ResolveCase 权限，或前往 AWS 支持中心处理。",
+                code="AccessDenied",
+            ) from exc
+        raise ls.LightsailError("工单关闭结果未确认，请前往 AWS 支持中心核对后再操作。") from exc
+    return {"request_id": request_id, "already_closed": False,
+            "message": "AWS 已确认支持工单关闭。关闭工单不等于配额已撤回；请刷新申请记录，待旧申请结束后再申请。"}

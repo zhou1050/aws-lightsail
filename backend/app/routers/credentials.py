@@ -9,6 +9,7 @@ from app.models import AwsCredential, OperationLog, User
 from app.schemas import (
     AccountPlanUpgradeRequest,
     QuotaIncreaseRequest,
+    QuotaCaseCloseRequest,
     CredentialCreate,
     CredentialItem,
     CredentialOut,
@@ -530,6 +531,39 @@ def submit_quota_request(
         db.add(OperationLog(
             user_id=user.id, action="request_quota_increase", region=body.region,
             status="error", message=f"{exc.message} (credential=#{credential_id})",
+        ))
+        db.commit()
+        raise HTTPException(status_code=403 if exc.code == "AccessDenied" else 400, detail=exc.message) from exc
+    finally:
+        lock.release()
+
+
+@router.post("/{credential_id}/quota-requests/{request_id}/close-case")
+def close_quota_case(
+    credential_id: int, request_id: str, body: QuotaCaseCloseRequest,
+    user: User = Depends(get_current_admin), db: Session = Depends(get_db),
+) -> dict:
+    if not body.confirm_close:
+        raise HTTPException(status_code=400, detail="请确认关闭该申请对应的 AWS 支持工单")
+    if not 1 <= len(request_id) <= 128 or not all(c.isascii() and (c.isalnum() or c == "-") for c in request_id):
+        raise HTTPException(status_code=400, detail="申请编号格式无效")
+    _, ak, sk = _owned_credential(db, user, credential_id)
+    lock = instance_operation_lock(user.id, credential_id, body.region, "quota-case-" + request_id)
+    if not lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="正在处理该工单，请稍后刷新状态")
+    try:
+        result = quota_requests.close_case(ak, sk, body.region, request_id)
+        db.add(OperationLog(
+            user_id=user.id, action="close_quota_case", region=body.region,
+            target=request_id, status="success",
+            message=f"{result['message']} (credential=#{credential_id})",
+        ))
+        db.commit()
+        return result
+    except ls.LightsailError as exc:
+        db.add(OperationLog(
+            user_id=user.id, action="close_quota_case", region=body.region,
+            target=request_id, status="error", message=f"{exc.message} (credential=#{credential_id})",
         ))
         db.commit()
         raise HTTPException(status_code=403 if exc.code == "AccessDenied" else 400, detail=exc.message) from exc

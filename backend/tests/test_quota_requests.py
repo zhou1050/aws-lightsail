@@ -160,3 +160,108 @@ class AwsQuotaSdkContractTests(unittest.TestCase):
             with patch.object(service, "client_for", return_value=client):
                 self.assertEqual(service.submit("ak", "sk", "ap-northeast-1", "L-4259AF9B", 128)["case_id"], "case-one")
             stub.assert_no_pending_responses()
+
+
+class QuotaCaseCloseTests(unittest.TestCase):
+    def setUp(self):
+        quota_patch = patch.object(service, "client_for")
+        support_patch = patch.object(service, "support_client_for")
+        self.quota = quota_patch.start().return_value
+        self.support = support_patch.start().return_value
+        self.addCleanup(quota_patch.stop)
+        self.addCleanup(support_patch.stop)
+        self.raw = {**REQUEST, "ServiceCode": "lightsail", "Status": "CASE_OPENED", "CaseId": "12345"}
+        self.quota.get_requested_service_quota_change.return_value = {"RequestedQuota": self.raw}
+        self.support.describe_cases.return_value = {"cases": [{"caseId": "case-opaque", "displayId": "12345", "status": "pending-amazon"}]}
+        self.support.resolve_case.return_value = {"initialCaseStatus": "pending-amazon", "finalCaseStatus": "resolved"}
+
+    def close(self):
+        return service.close_case("ak", "sk", "ap-northeast-1", "request-123")
+
+    def test_numeric_display_id_resolved_to_opaque_case_id_without_faking_quota_status(self):
+        result = self.close()
+        self.quota.get_requested_service_quota_change.assert_called_once_with(RequestId="request-123")
+        self.support.describe_cases.assert_called_once_with(displayId="12345", includeResolvedCases=True, includeCommunications=False)
+        self.support.resolve_case.assert_called_once_with(caseId="case-opaque")
+        self.assertNotIn("status", result)
+        self.assertFalse(result["already_closed"])
+
+    def test_opaque_case_id_lookup(self):
+        self.raw["CaseId"] = "case-opaque"
+        self.close()
+        self.assertEqual(self.support.describe_cases.call_args.kwargs["caseIdList"], ["case-opaque"])
+
+    def test_unrelated_service_cannot_close(self):
+        self.raw["ServiceCode"] = "ec2"
+        with self.assertRaises(LightsailError): self.close()
+        self.support.describe_cases.assert_not_called()
+        self.support.resolve_case.assert_not_called()
+
+    def test_no_case_and_finished_requests_do_not_close(self):
+        for status, case in [("PENDING", None), ("APPROVED", "12345"), ("UNKNOWN", "12345")]:
+            self.raw.update(Status=status, CaseId=case)
+            with self.assertRaises(LightsailError): self.close()
+        self.support.resolve_case.assert_not_called()
+
+    def test_mismatched_or_ambiguous_support_case_not_closed(self):
+        for cases in [[{"caseId": "unrelated", "displayId": "999"}], [],
+                      [{"caseId": "a", "displayId": "12345"}, {"caseId": "b", "displayId": "12345"}]]:
+            self.support.describe_cases.return_value = {"cases": cases}
+            with self.assertRaises(LightsailError): self.close()
+        self.support.resolve_case.assert_not_called()
+
+    def test_already_closed_case_does_not_resolve_again(self):
+        self.support.describe_cases.return_value["cases"][0]["status"] = "resolved"
+        self.assertTrue(self.close()["already_closed"])
+        self.support.resolve_case.assert_not_called()
+
+    def test_case_closed_quota_needs_no_support_api(self):
+        self.raw["Status"] = "CASE_CLOSED"
+        self.assertTrue(self.close()["already_closed"])
+        self.support.describe_cases.assert_not_called()
+
+    def test_plan_and_permission_errors_explained_without_raw_payload(self):
+        for code, expected in [("SubscriptionRequiredException", "SupportPlanRequired"), ("AccessDeniedException", "AccessDenied")]:
+            self.support.describe_cases.side_effect = ClientError({"Error": {"Code": code, "Message": "secret payload"}}, "DescribeCases")
+            with self.assertRaises(LightsailError) as caught: self.close()
+            self.assertEqual(caught.exception.code, expected)
+            self.assertNotIn("secret payload", caught.exception.message)
+        self.support.resolve_case.assert_not_called()
+
+    def test_resolve_timeout_does_not_repeat_mutation(self):
+        self.support.resolve_case.side_effect = ReadTimeoutError(endpoint_url="https://invalid.example")
+        with self.assertRaises(LightsailError): self.close()
+        self.support.resolve_case.assert_called_once()
+
+    def test_unconfirmed_or_unowned_route_never_calls_aws(self):
+        from app.schemas import QuotaCaseCloseRequest
+        with patch.object(service, "close_case") as close:
+            with self.assertRaises(HTTPException) as caught:
+                credentials.close_quota_case(2, "request-123", QuotaCaseCloseRequest(region="ap-northeast-1"), user=SimpleNamespace(id=1), db=MagicMock())
+            self.assertEqual(caught.exception.status_code, 400)
+            db = MagicMock()
+            db.query.return_value.filter_by.return_value.first.return_value = None
+            with self.assertRaises(HTTPException) as caught:
+                credentials.close_quota_case(2, "request-123", QuotaCaseCloseRequest(region="ap-northeast-1", confirm_close=True), user=SimpleNamespace(id=1), db=db)
+            self.assertEqual(caught.exception.status_code, 404)
+            close.assert_not_called()
+        self.assertIs(inspect.signature(credentials.close_quota_case).parameters["user"].default.dependency, get_current_admin)
+
+    def test_route_audits_success_without_rewriting_quota(self):
+        from app.schemas import QuotaCaseCloseRequest
+        db = MagicMock()
+        with patch.object(credentials, "_owned_credential", return_value=(None, "ak", "sk")), patch.object(service, "close_case", return_value={"message": "closed"}):
+            result = credentials.close_quota_case(2, "request-123", QuotaCaseCloseRequest(region="ap-northeast-1", confirm_close=True), user=SimpleNamespace(id=1), db=db)
+        self.assertEqual(result, {"message": "closed"})
+        self.assertEqual(db.add.call_args.args[0].action, "close_quota_case")
+        db.commit.assert_called_once()
+
+    def test_sdk_contract_for_lookup_and_resolve(self):
+        client = boto3.client("support", region_name="us-east-1", aws_access_key_id="test", aws_secret_access_key="test",
+                              config=Config(retries={"total_max_attempts": 1}))
+        with Stubber(client) as stub:
+            stub.add_response("describe_cases", {"cases": [{"caseId": "case-opaque", "displayId": "12345", "status": "pending-amazon"}]},
+                              {"displayId": "12345", "includeResolvedCases": True, "includeCommunications": False})
+            stub.add_response("resolve_case", {"initialCaseStatus": "pending-amazon", "finalCaseStatus": "resolved"}, {"caseId": "case-opaque"})
+            with patch.object(service, "support_client_for", return_value=client): self.close()
+            stub.assert_no_pending_responses()
