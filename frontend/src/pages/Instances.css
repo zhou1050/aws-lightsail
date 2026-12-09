@@ -10,3 +10,6 @@
 .instance-mobile-list .ant-card { margin-bottom: 8px !important; }
 .instance-mobile-list .ant-card-body { padding: 10px 12px; font-size: 13px; }
 .instance-mobile-list .instance-inline { max-width: 100%; overflow-wrap: anywhere; }
+
+/* Keep wide instance data inside its scroller; actions stay at the visible edge. */
+.instance-table-compact, .instance-table-compact .ant-card-body, .instance-table-compact .ant-table-wrapper { min-width: 0; max-width: 100%; }

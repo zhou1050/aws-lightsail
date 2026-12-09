@@ -662,7 +662,7 @@ export default function InstancesPage() {
               { title: header('防火墙', ['firewall']), width: 130, render: (_, row) => renderFirewall(row) },
               { title: header('当月流量', [], false, true), width: 140, render: (_, row) => renderTraffic(row) },
               { title: header('实例 / 节点联动', ['monitor']), width: 210, render: (_, row) => renderLinkage(row) },
-              { title: '操作', width: 235, render: (_, row) => renderActions(row) },
+              { title: '操作', key: 'actions', fixed: 'right', width: 235, render: (_, row) => renderActions(row) },
             ]}
           />
         </Card>
