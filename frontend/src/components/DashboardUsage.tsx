@@ -1,3 +1,5 @@
+import { usePageCacheState } from '../hooks/usePageCacheState'
+import { useAuth } from '../auth/AuthContext'
 import InstanceIp from './InstanceIp'
 import { Alert, Button, Card, Col, Grid, List, Progress, Modal, Row, Segmented, Select, Space, Statistic, Table, Tag, Typography } from 'antd'
 import { useEffect, useRef, useState } from 'react'
@@ -33,10 +35,11 @@ const href = (r: { name: string; region: string; credential_id?: number | null }
 const time = (value?: string | null, empty = '尚未采集') => value ? new Date(value.endsWith('Z') || /[+-]\d{2}:\d{2}$/.test(value) ? value : value + 'Z').toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false }) : empty
 
 export default function DashboardUsage({ instances, traffic, refreshToken }: { instances: Instance[]; traffic: TrafficSummary | null; refreshToken: number }) {
+  const { user } = useAuth()
   const screens = Grid.useBreakpoint()
   const mobile = !screens.md
-  const [daily, setDaily] = useState<Daily | null>(null)
-  const [credits, setCredits] = useState<(Credit & { credential: CredentialItem })[]>([])
+  const [daily, setDaily] = usePageCacheState<Daily | null>(user?.id, 'daily-traffic', null)
+  const [credits, setCredits, hasCredits] = usePageCacheState<(Credit & { credential: CredentialItem })[]>(user?.id, 'billing-snapshots', [])
   const [billingId, setBillingId] = useState<number | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
@@ -57,7 +60,7 @@ export default function DashboardUsage({ instances, traffic, refreshToken }: { i
               const response = await api.get<Credit>(`/credentials/${credential.id}/credits`)
               return { ...response.data, credential }
             } catch (reason) {
-              return { credential, error: getErrorMessage(reason) }
+              return { ...credits.find((row) => row.credential.id === credential.id), credential, error: getErrorMessage(reason) }
             }
           }))
           setCredits(results)
@@ -70,7 +73,7 @@ export default function DashboardUsage({ instances, traffic, refreshToken }: { i
   }
   useEffect(() => {
     void load()
-    const timer = window.setInterval(() => void load(), 300000)
+    const timer = window.setInterval(() => { if (!document.hidden) void load() }, 300000)
     return () => window.clearInterval(timer)
   }, [refreshToken])
 
@@ -239,12 +242,12 @@ export default function DashboardUsage({ instances, traffic, refreshToken }: { i
     </Card>
     <Card title="AWS 账户账单与余额（含已绑定子账户）">
       <div className="dashboard-billing-tools">
-      <Button size="small" loading={loading} onClick={() => void load()}>读取已保存账单</Button>
+      <Button size="small" loading={loading && !hasCredits} onClick={() => void load()}>读取已保存账单</Button>
       <details className="dashboard-note"><summary>金额仅手动更新 · API 每次 $0.01（含分页） · 查看说明</summary>
       <Alert type="info" showIcon message="金额仅在手动更新账单时向 AWS 查询，结果持久保存；页面刷新和 5 分钟轮询只读保存值。"
         description="Cost Explorer 主账单视图每次请求（含分页）收费 0.01 美元，10 分钟内复用结果。消费有延迟，显示查询月份和时间。Free Tier 与赠送金可能重叠，请勿相加。现金/预付款请到 AWS 付款页查看；子账户通常由组织管理账户结算。" />
       </details></div>
-      {mobile ? <List dataSource={credits} loading={loading} renderItem={(r) => <List.Item key={r.credential.id}>
+      {mobile ? <List dataSource={credits} loading={loading && !hasCredits} renderItem={(r) => <List.Item key={r.credential.id}>
         <Space direction="vertical" size={3} style={{ width: '100%', overflowWrap: 'anywhere' }}>
           <Space wrap><Typography.Text strong>{r.credential.account_label || '凭证'} #{r.credential.id}</Typography.Text>
             <Tag>{({ member: '组织子账户', management: '组织管理账户', standalone: '独立账户', unknown: '未确认' })[r.organization_role || 'unknown']}</Tag></Space>
@@ -259,7 +262,7 @@ export default function DashboardUsage({ instances, traffic, refreshToken }: { i
           <Space wrap><Button size="small" loading={billingId === r.credential.id} disabled={billingId !== null} onClick={() => updateBill(r.credential)}>更新账单</Button>
             <Typography.Link href="https://console.aws.amazon.com/billing/home#/payments" target="_blank" rel="noreferrer">现金余额 / 付款</Typography.Link></Space>
         </Space>
-      </List.Item>} /> : <Table size="small" rowKey={(r) => r.credential.id} dataSource={credits} loading={loading} pagination={false} scroll={{ x: 1350 }} columns={[
+      </List.Item>} /> : <Table size="small" rowKey={(r) => r.credential.id} dataSource={credits} loading={loading && !hasCredits} pagination={false} scroll={{ x: 1350 }} columns={[
         { title: '凭证 / AWS 账户', render: (_, r) => <Typography.Text title={r.account_id}>{r.credential.account_label || '凭证'} #{r.credential.id}</Typography.Text> },
         { title: '账户类型', render: (_, r) => ({ member: '组织子账户', management: '组织管理账户', standalone: '独立账户', unknown: '未确认' }[r.organization_role || 'unknown']) },
         { title: `上月消费（${previousBillingMonth}）`, render: (_, r) => costCell(r, previousBillingMonth) },

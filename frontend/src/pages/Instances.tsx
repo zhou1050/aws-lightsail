@@ -1,3 +1,4 @@
+import { usePageCacheState } from '../hooks/usePageCacheState'
 import InstanceIp from '../components/InstanceIp'
 import {
   Alert,
@@ -67,8 +68,8 @@ interface PanelNode {
 export default function InstancesPage() {
   const { user } = useAuth()
   const navigate = useNavigate()
-  const [data, setData] = useState<Instance[]>([])
-  const [creds, setCreds] = useState<CredentialItem[]>([])
+  const [data, setData, hasData] = usePageCacheState<Instance[]>(user?.id, 'instances', [])
+  const [creds, setCreds] = usePageCacheState<CredentialItem[]>(user?.id, 'credentials', [])
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(50)
   const [selectedKeys, setSelectedKeys] = useState<React.Key[]>([])
@@ -86,16 +87,20 @@ export default function InstancesPage() {
   const [trafficSort, setTrafficSort] = useState<TrafficSort>('default')
   const [filterCred, setFilterCred] = useState<number | 'all'>('all')
   const [loading, setLoading] = useState(false)
+  const [manualRefresh, setManualRefresh] = useState(false)
+  const [refreshError, setRefreshError] = useState('')
+  const initialLoading = loading && !hasData
   const [acting, setActing] = useState<string | null>(null)
   const [limitModal, setLimitModal] = useState<Instance | null>(null)
   const [deleteModal, setDeleteModal] = useState<Instance | null>(null)
   const [resetModal, setResetModal] = useState<Instance | null>(null)
   const [replaceModal, setReplaceModal] = useState<Instance | null>(null)
   const [deletePanelAction, setDeletePanelAction] = useState<'keep' | 'disable' | 'delete'>('keep')
-  const [panelNodes, setPanelNodes] = useState<PanelNode[]>([])
+  const [panelNodes, setPanelNodes] = usePageCacheState<PanelNode[]>(user?.id, 'panel-nodes', [])
   const [limitForm] = Form.useForm()
   const [replaceForm] = Form.useForm()
   const loadSequence = useRef(0)
+  const requestInFlight = useRef(false)
   const screens = Grid.useBreakpoint()
   const isMobile = !screens.md
 
@@ -110,7 +115,9 @@ export default function InstancesPage() {
 
   const load = async (refresh = false) => {
     const sequence = ++loadSequence.current
+    requestInFlight.current = true
     setLoading(true)
+    setManualRefresh(refresh)
     try {
       const params = {
         ...(refresh ? { refresh: true } : {}),
@@ -118,6 +125,7 @@ export default function InstancesPage() {
       const res = await api.get<Instance[]>('/instances', { params })
       if (sequence === loadSequence.current) {
         setData(res.data)
+        setRefreshError('')
       }
       if (user?.is_admin) {
         void api
@@ -126,13 +134,13 @@ export default function InstancesPage() {
             if (sequence === loadSequence.current) setPanelNodes(panelRes.data.nodes || [])
           })
           .catch(() => {
-            if (sequence === loadSequence.current) setPanelNodes([])
+            /* Keep the last node snapshot on transient network failure. */
           })
       }
     } catch (err) {
-      if (sequence === loadSequence.current) message.error(getErrorMessage(err))
+      if (sequence === loadSequence.current) setRefreshError(getErrorMessage(err))
     } finally {
-      if (sequence === loadSequence.current) setLoading(false)
+      if (sequence === loadSequence.current) { requestInFlight.current = false; setLoading(false); setManualRefresh(false) }
     }
   }
 
@@ -140,8 +148,10 @@ export default function InstancesPage() {
     if (user?.has_credentials) {
       void loadCreds()
       void load()
+      const timer = window.setInterval(() => { if (!document.hidden && !requestInFlight.current) void load() }, 300000)
+      return () => { window.clearInterval(timer); loadSequence.current++ }
     }
-  }, [user?.has_credentials])
+  }, [user?.id, user?.has_credentials])
 
   const runAction = async (
     inst: Instance,
@@ -481,6 +491,7 @@ export default function InstancesPage() {
 
   return (
     <PageContainer>
+      {refreshError && <Alert type="warning" showIcon message={hasData ? `更新失败，已保留上次数据：${refreshError}` : refreshError} />}
       <SystemReset instance={resetModal} onClose={() => setResetModal(null)} onDone={() => void load(true)} />
       <PageHeader
         title="实例列表"
@@ -489,7 +500,8 @@ export default function InstancesPage() {
           <Button type="primary" onClick={() => navigate('/create')}>
             开通实例
           </Button>
-          <Button onClick={() => void load(true)} loading={loading}>
+          {loading && hasData && <Typography.Text type="secondary" style={{ fontSize: 12 }}>后台更新中，当前显示上次数据</Typography.Text>}
+          <Button onClick={() => void load(true)} loading={manualRefresh}>
             刷新
           </Button>
         </>}
@@ -522,20 +534,20 @@ export default function InstancesPage() {
       {!folderRoot && <FilterBar>
         <Space wrap>
           <Button
-            disabled={loading || !selectableRows.length || selected.length === selectableRows.length}
+            disabled={initialLoading || !selectableRows.length || selected.length === selectableRows.length}
             onClick={() => setSelectedKeys(selectableRows.map(rowKey))}
           >
             全选{hasFilters ? '筛选结果' : filterCred === 'all' ? '全部凭证' : '当前凭证'}（{selectableRows.length} 台）
           </Button>
           {user?.is_admin && <Button
-            disabled={loading || !selectableRows.some((row) => row.firewall_all_open === false)}
+            disabled={initialLoading || !selectableRows.some((row) => row.firewall_all_open === false)}
             onClick={() => setSelectedKeys(selectableRows.filter((row) => row.firewall_all_open === false).map(rowKey))}
           >选择未全部开放</Button>}
           <Typography.Text>已选 {selected.length} 台</Typography.Text>
           {!!selectedKeys.length && <Button type="link" onClick={() => setSelectedKeys([])}>清除选择</Button>}
           <BatchInstanceActions
             selected={selected}
-            disabled={loading || acting !== null}
+            disabled={initialLoading || acting !== null}
             onUpdate={(instance, updates) => setData((current) => current.map((row) =>
               rowKey(row) === rowKey(instance) ? { ...row, ...updates } : row,
             ))}
@@ -580,7 +592,7 @@ export default function InstancesPage() {
       ) : isMobile ? (
         <List
           className="instance-mobile-list"
-          loading={loading}
+          loading={initialLoading}
           dataSource={visibleData}
           pagination={pagination}
           rowKey={rowKey}
@@ -621,7 +633,7 @@ export default function InstancesPage() {
           <Table
             size="small"
             rowKey={rowKey}
-            loading={loading}
+            loading={initialLoading}
             dataSource={visibleData}
             pagination={pagination}
             rowSelection={{

@@ -1,3 +1,4 @@
+import { clearPageCache } from '../utils/pageCache'
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react'
 import api, { User, getErrorMessage } from '../api/client'
 
@@ -35,6 +36,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       try {
         await refreshMe()
       } catch {
+        clearPageCache()
         localStorage.removeItem('token')
         localStorage.removeItem('user')
         setToken(null)
@@ -48,6 +50,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const login = async (username: string, password: string) => {
     const res = await api.post('/auth/login', { username, password })
+    clearPageCache()
     localStorage.setItem('token', res.data.access_token)
     localStorage.setItem('user', JSON.stringify(res.data.user))
     setToken(res.data.access_token)
@@ -55,6 +58,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }
 
   const logout = () => {
+    clearPageCache()
     localStorage.removeItem('token')
     localStorage.removeItem('user')
     setToken(null)

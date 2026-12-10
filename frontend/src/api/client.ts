@@ -1,3 +1,4 @@
+import { clearPageCache } from '../utils/pageCache'
 import axios, { AxiosError } from 'axios'
 
 const api = axios.create({
@@ -19,6 +20,7 @@ api.interceptors.response.use(
     if (error.response?.status === 401) {
       const path = window.location.pathname
       if (path !== '/login') {
+        clearPageCache()
         localStorage.removeItem('token')
         localStorage.removeItem('user')
         window.location.href = '/login'

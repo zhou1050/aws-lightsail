@@ -1,3 +1,4 @@
+import { usePageCacheState } from '../hooks/usePageCacheState'
 import InstanceIp from '../components/InstanceIp'
 import {
   Alert,
@@ -30,14 +31,18 @@ import './Dashboard.css'
 
 export default function DashboardPage() {
   const { user } = useAuth()
-  const [instances, setInstances] = useState<Instance[]>([])
-  const [traffic, setTraffic] = useState<TrafficSummary | null>(null)
-  const [consistency, setConsistency] = useState<ConsistencyIssueList | null>(null)
+  const [instances, setInstances, hasInstances] = usePageCacheState<Instance[]>(user?.id, 'instances', [])
+  const [traffic, setTraffic, hasTraffic] = usePageCacheState<TrafficSummary | null>(user?.id, 'traffic-summary', null)
+  const [consistency, setConsistency, hasConsistency] = usePageCacheState<ConsistencyIssueList | null>(user?.id, 'consistency', null)
   const [issueView, setIssueView] = useState<'all' | 'login' | 'stopped' | null>(null)
   const [attentionOpen, setAttentionOpen] = useState(false)
-  const [loadingInstances, setLoadingInstances] = useState(true)
-  const [loadingTraffic, setLoadingTraffic] = useState(true)
-  const [loadingConsistency, setLoadingConsistency] = useState(true)
+  const [pendingInstances, setLoadingInstances] = useState(true)
+  const [pendingTraffic, setLoadingTraffic] = useState(true)
+  const [pendingConsistency, setLoadingConsistency] = useState(true)
+  const loadingInstances = pendingInstances && !hasInstances
+  const loadingTraffic = pendingTraffic && !hasTraffic
+  const loadingConsistency = pendingConsistency && !hasConsistency
+  const [manualRefresh, setManualRefresh] = useState(false)
   const [refreshToken, setRefreshToken] = useState(0)
   const busy = useRef(false)
   const [error, setError] = useState<string | null>(null)
@@ -45,6 +50,7 @@ export default function DashboardPage() {
   const load = async (refresh = false) => {
     if (busy.current) return
     busy.current = true
+    setManualRefresh(refresh)
     if (refresh) setRefreshToken((value) => value + 1)
     setLoadingInstances(true)
     setLoadingTraffic(true)
@@ -57,6 +63,7 @@ export default function DashboardPage() {
       setLoadingTraffic(false)
       setLoadingConsistency(false)
       busy.current = false
+      setManualRefresh(false)
       return
     }
 
@@ -81,13 +88,14 @@ export default function DashboardPage() {
     ]
     await Promise.allSettled(requests)
     busy.current = false
+    setManualRefresh(false)
   }
 
   useEffect(() => {
     void load()
-    const timer = window.setInterval(() => void load(), 300000)
+    const timer = window.setInterval(() => { if (!document.hidden) void load() }, 300000)
     return () => window.clearInterval(timer)
-  }, [user?.has_credentials])
+  }, [user?.id, user?.has_credentials])
 
   const abnormalDevices = instances.filter((instance) => deviceIssues(instance).length > 0)
   const stoppedDevices = instances.filter((instance) => instance.state === 'stopped')
@@ -134,7 +142,7 @@ export default function DashboardPage() {
         subtitle="实例、节点自愈、配置一致性与流量的整体状态。"
         extra={<Button
           onClick={() => void load(true)}
-          loading={loadingInstances || loadingTraffic || loadingConsistency}
+          loading={manualRefresh}
         >
           刷新
         </Button>}
