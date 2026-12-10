@@ -1,8 +1,11 @@
 """Last observed public IP, strictly for display while AWS has no current IP."""
+import logging
 from datetime import datetime, timezone
 from ipaddress import ip_address
 
 from sqlalchemy.dialects.sqlite import insert
+from sqlalchemy.exc import SQLAlchemyError
+from app.database import SessionLocal
 from app.models import InstanceKnownIp, InstanceLoginCheck
 from app.services.login_checks import instance_stamp
 
@@ -44,3 +47,17 @@ def fields(db, user_id: int, credential_id: int, raw: dict) -> dict:
     if check and check.instance_stamp == instance_stamp(raw) and check.checked_ip:
         return {"last_known_public_ip": check.checked_ip, "last_known_ip_seen_at": _utc(check.checked_at)}
     return {}
+
+
+def persist_observations(user_id: int, credential_id: int, items: list[dict]) -> None:
+    """Best-effort worker write; never join this work from a display GET."""
+    observations = [raw for raw in items if raw.get("public_ip") and raw.get("created_at")]
+    if not observations:
+        return
+    try:
+        with SessionLocal() as db:
+            for raw in observations:
+                remember(db, user_id, credential_id, raw)
+            db.commit()
+    except SQLAlchemyError:
+        logging.getLogger(__name__).warning("历史 IP 后台保存暂缓，将在后续采集时更新（credential=#%s）", credential_id)

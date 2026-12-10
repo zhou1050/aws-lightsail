@@ -290,7 +290,6 @@ def _to_out(
     region = raw["region"]
     name = raw["name"]
     setting = get_setting(db, user.id, region, name, credential_id)
-    known_ips.remember(db, user.id, credential_id, raw)
     traffic = traffic_for_instance(db, user, region, name, credential_id) or {}
     limit = effective_limit_gb(user, setting)
     if traffic.get("limit_gb") is None:
@@ -390,6 +389,21 @@ async def _scan_credential_instances(
         return instance_cache.store_snapshot(key, region_items), errors
 
 
+_address_saves: set[tuple[int, int]] = set()
+
+
+async def _remember_addresses(user_id: int, credential_id: int, items: list[dict]) -> tuple[None, list[str]]:
+    key = (user_id, credential_id)
+    if key in _address_saves:
+        return None, []
+    _address_saves.add(key)
+    try:
+        await asyncio.to_thread(known_ips.persist_observations, user_id, credential_id, items)
+    finally:
+        _address_saves.discard(key)
+    return None, []
+
+
 def _track_background_scan(task: asyncio.Task) -> None:
     _background_scans.add(task)
 
@@ -479,7 +493,11 @@ async def list_instances(
     instances = [
         _to_out(db, user, raw, cred_id, label) for cred_id, label, raw in raw_items
     ]
-    db.commit()
+    # Keep display reads independent of the collector's SQLite write transaction.
+    for cred in creds:
+        _track_background_scan(asyncio.create_task(_remember_addresses(
+            user.id, cred.id, [raw for cid, _label, raw in raw_items if cid == cred.id],
+        )))
     instances.sort(key=lambda x: (x.region, x.name, x.credential_id or 0))
     if not instances and errors:
         raise HTTPException(status_code=400, detail="获取实例失败: " + "; ".join(errors[:8]))
@@ -502,9 +520,8 @@ async def get_instance(
     except ls.LightsailError as exc:
         raise HTTPException(status_code=400, detail=exc.message)
     instance_cache.upsert_instance((user.id, cred.id), raw)
-    result = _to_out(db, user, raw, cred.id, cred.account_label)
-    db.commit()
-    return result
+    _track_background_scan(asyncio.create_task(_remember_addresses(user.id, cred.id, [raw])))
+    return _to_out(db, user, raw, cred.id, cred.account_label)
 
 
 @router.get("/{region}/{name}/credentials", response_model=InstanceCredentialsOut)

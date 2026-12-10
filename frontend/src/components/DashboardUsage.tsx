@@ -60,10 +60,11 @@ export default function DashboardUsage({ instances, traffic, refreshToken }: { i
               const response = await api.get<Credit>(`/credentials/${credential.id}/credits`)
               return { ...response.data, credential }
             } catch (reason) {
-              return { ...credits.find((row) => row.credential.id === credential.id), credential, error: getErrorMessage(reason) }
+              setError('账单缓存更新失败，已保留上次数据：' + getErrorMessage(reason))
+              return { credential, error: getErrorMessage(reason) }
             }
           }))
-          setCredits(results)
+          setCredits((previous) => results.map((row) => row.error ? previous.find((old) => old.credential.id === row.credential.id) || row : row))
         }).catch((e) => setError(getErrorMessage(e))),
       ])
     } finally {
