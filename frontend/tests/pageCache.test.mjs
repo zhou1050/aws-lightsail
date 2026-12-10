@@ -50,3 +50,20 @@ test('storage denial and quota errors do not prevent normal rendering or updates
   global.window = { sessionStorage: { setItem() { throw new Error('quota') } } }
   assert.doesNotThrow(() => writePageCache(1, 'instances', []))
 })
+
+
+test('display caches exclude boot scripts, custom variables and private panel settings', () => {
+  setup()
+  writePageCache(1, 'instances', [{ name: 'server', startup_script: 'secret command', startup_variables: { TOKEN: 'secret' }, startup_script_source: 'instance' }])
+  assert.deepEqual(readPageCache(1, 'instances').value, [{ name: 'server', startup_script_source: 'instance' }])
+  writePageCache(1, 'panel-nodes', [{ id: 1, name: 'node', host: '192.0.2.1', tls_settings: { private_key: 'secret' }, server_token: 'secret' }])
+  assert.deepEqual(readPageCache(1, 'panel-nodes').value, [{ id: 1, name: 'node', host: '192.0.2.1' }])
+})
+
+test('older cache schemas are cleared when loading a current snapshot', () => {
+  const session = setup()
+  session.setItem('nodekeeper:page-cache:v1:1:instances', 'old snapshot')
+  writePageCache(1, 'instances', [])
+  assert.deepEqual(readPageCache(1, 'instances').value, [])
+  assert.equal(session.getItem('nodekeeper:page-cache:v1:1:instances'), null)
+})
