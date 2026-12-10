@@ -28,6 +28,7 @@ class KnownIpTests(unittest.TestCase):
         known_ips.remember(self.db, 1, 2, stopped)
         self.assertEqual(known_ips.fields(self.db, 1, 2, stopped)["last_known_public_ip"], "192.0.2.18")
         self.assertIsNone(stopped["public_ip"])
+        self.assertEqual(known_ips.fields(self.db, 1, 2, stopped)["last_known_ip_seen_at"].utcoffset(), timedelta(0))
         self.db.close()
         with Session(self.engine) as db:
             self.assertEqual(known_ips.fields(db, 1, 2, stopped)["last_known_public_ip"], "192.0.2.18")

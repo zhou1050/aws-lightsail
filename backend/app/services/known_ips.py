@@ -26,6 +26,10 @@ def remember(db, user_id: int, credential_id: int, raw: dict) -> None:
     ))
 
 
+def _utc(value):
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+
+
 def fields(db, user_id: int, credential_id: int, raw: dict) -> dict:
     # Never replace raw.public_ip: SSH, monitoring and AWS mutations need live IPs.
     if not raw.get("created_at"):
@@ -33,10 +37,10 @@ def fields(db, user_id: int, credential_id: int, raw: dict) -> dict:
     scope = dict(user_id=user_id, credential_id=credential_id, region=raw["region"], instance_name=raw["name"])
     record = db.query(InstanceKnownIp).filter_by(**scope).first()
     if record and record.instance_stamp == instance_stamp(raw):
-        return {"last_known_public_ip": record.public_ip, "last_known_ip_seen_at": record.seen_at}
+        return {"last_known_public_ip": record.public_ip, "last_known_ip_seen_at": _utc(record.seen_at)}
     # Existing installations may already have an authenticated login observation
     # from before this feature. Reuse it only for the very same instance lifetime.
     check = db.query(InstanceLoginCheck).filter_by(**scope).first()
     if check and check.instance_stamp == instance_stamp(raw) and check.checked_ip:
-        return {"last_known_public_ip": check.checked_ip, "last_known_ip_seen_at": check.checked_at}
+        return {"last_known_public_ip": check.checked_ip, "last_known_ip_seen_at": _utc(check.checked_at)}
     return {}
