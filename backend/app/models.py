@@ -365,3 +365,17 @@ class AccountBillingSnapshot(Base):
     credential_stamp: Mapped[str] = mapped_column(String(64), nullable=False)
     payload: Mapped[str] = mapped_column(Text, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class InstanceKnownIp(Base):
+    """Display-only history; never use this address as a connection target."""
+    __tablename__ = "instance_known_ips"
+    __table_args__ = (UniqueConstraint("user_id", "credential_id", "region", "instance_name"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    credential_id: Mapped[int] = mapped_column(ForeignKey("aws_credentials.id", ondelete="CASCADE"), nullable=False)
+    region: Mapped[str] = mapped_column(String(32), nullable=False)
+    instance_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    instance_stamp: Mapped[str] = mapped_column(String(256), nullable=False)
+    public_ip: Mapped[str] = mapped_column(String(64), nullable=False)
+    seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)

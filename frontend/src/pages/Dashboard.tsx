@@ -1,3 +1,4 @@
+import InstanceIp from '../components/InstanceIp'
 import {
   Alert,
   Button,
@@ -206,7 +207,7 @@ export default function DashboardPage() {
           locale={{ emptyText: issueView === 'stopped' ? '暂无已停机设备' : '暂无异常设备' }} columns={[
             { title: '设备名称', width: 150, render: (_, row) => <Link to={instanceHref(row)} onClick={() => setIssueView(null)}>{row.name}</Link> },
             { title: 'AWS 凭证', width: 120, render: (_, row) => `${row.account_label || '凭证'} #${row.credential_id ?? '—'}` },
-            { title: '地区 / 公网 IP', width: 210, render: (_, row) => <>{formatRegion(row.region)}<br />{row.public_ip || '—'}</> },
+            { title: '地区 / 公网 IP', width: 210, render: (_, row) => <>{formatRegion(row.region)}<br /><InstanceIp instance={row} /></> },
             { title: issueView === 'stopped' ? '状态' : '异常原因', render: (_, row) => issueView === 'stopped' ? <Tag>已停机</Tag> : <Space direction="vertical" size={2}>{deviceIssues(row).map((reason) => <Typography.Text key={reason} type="danger" style={{ overflowWrap: 'anywhere' }}>{reason}</Typography.Text>)}</Space> },
             { title: '操作', width: 80, render: (_, row) => <Link to={instanceHref(row)} onClick={() => setIssueView(null)}>详情</Link> },
           ]} />

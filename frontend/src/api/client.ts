@@ -105,6 +105,8 @@ export interface Instance {
   availability_zone?: string | null
   state: string
   public_ip?: string | null
+  last_known_public_ip?: string | null
+  last_known_ip_seen_at?: string | null
   private_ip?: string | null
   blueprint_id?: string | null
   blueprint_name?: string | null

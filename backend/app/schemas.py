@@ -257,6 +257,8 @@ class InstanceOut(BaseModel):
     availability_zone: str | None = None
     state: str
     public_ip: str | None = None
+    last_known_public_ip: str | None = None
+    last_known_ip_seen_at: datetime | None = None
     private_ip: str | None = None
     blueprint_id: str | None = None
     blueprint_name: str | None = None

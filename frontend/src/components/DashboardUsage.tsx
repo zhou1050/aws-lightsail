@@ -1,3 +1,4 @@
+import InstanceIp from './InstanceIp'
 import { Alert, Button, Card, Col, Grid, List, Progress, Modal, Row, Segmented, Select, Space, Statistic, Table, Tag, Typography } from 'antd'
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
@@ -105,7 +106,7 @@ export default function DashboardUsage({ instances, traffic, refreshToken }: { i
   }
 
   const instanceByKey = new Map(instances.map((instance) => [key(instance), instance]))
-  const currentIp = (row: { credential_id?: number | null; region: string; name: string }) => instanceByKey.get(key(row))?.public_ip || null
+  const currentIp = (row: { credential_id?: number | null; region: string; name: string }) => <InstanceIp instance={instanceByKey.get(key(row))} />
   const existing = new Set(instances.map(key))
   const monthRows = (traffic?.instances || []).filter((r) => existing.has(key(r)))
   const todayMap = new Map((daily?.instances || []).map((r) => [key(r), r]))

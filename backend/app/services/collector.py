@@ -15,7 +15,7 @@ from app.config import get_settings
 from app.database import SessionLocal
 from app.models import AwsCredential, InstanceSetting, OperationLog, User
 from app.services import lightsail as ls
-from app.services import notifications, daily_traffic
+from app.services import notifications, daily_traffic, known_ips
 from app.services.consistency import run_consistency_check
 from app.services.ip_monitor import check_all_monitors
 from app.services.sni_library import recheck_all_sni_entries
@@ -149,6 +149,10 @@ def _sync_credential(db: Session, user: User, cred: AwsCredential) -> int:
                 exc.message,
             )
             continue
+
+        for inst in instances:
+            if inst.get("name"):
+                known_ips.remember(db, user.id, cred.id, inst)
 
         # Worker threads only call AWS; all database access remains on this thread.
         with ThreadPoolExecutor(max_workers=5) as pool:

@@ -35,7 +35,7 @@ from app.schemas import (
 )
 from app.security import decrypt_secret, encrypt_secret
 from app.services import lightsail as ls
-from app.services import instance_cache, instance_maintenance, system_reset, login_checks
+from app.services import known_ips, instance_cache, instance_maintenance, system_reset, login_checks
 from app.services import node_endpoint, notifications, remote_exec, startup_script as startup_scripts, xiaov2board
 from app.services.ip_monitor import probe_tcp, wait_until_reachable
 from app.services.operation_locks import instance_operation_lock
@@ -290,6 +290,7 @@ def _to_out(
     region = raw["region"]
     name = raw["name"]
     setting = get_setting(db, user.id, region, name, credential_id)
+    known_ips.remember(db, user.id, credential_id, raw)
     traffic = traffic_for_instance(db, user, region, name, credential_id) or {}
     limit = effective_limit_gb(user, setting)
     if traffic.get("limit_gb") is None:
@@ -301,6 +302,7 @@ def _to_out(
         availability_zone=raw.get("availability_zone"),
         state=raw.get("state") or "unknown",
         public_ip=raw.get("public_ip"),
+        **known_ips.fields(db, user.id, credential_id, raw),
         private_ip=raw.get("private_ip"),
         blueprint_id=raw.get("blueprint_id"),
         blueprint_name=raw.get("blueprint_name"),
@@ -477,6 +479,7 @@ async def list_instances(
     instances = [
         _to_out(db, user, raw, cred_id, label) for cred_id, label, raw in raw_items
     ]
+    db.commit()
     instances.sort(key=lambda x: (x.region, x.name, x.credential_id or 0))
     if not instances and errors:
         raise HTTPException(status_code=400, detail="获取实例失败: " + "; ".join(errors[:8]))
@@ -499,7 +502,9 @@ async def get_instance(
     except ls.LightsailError as exc:
         raise HTTPException(status_code=400, detail=exc.message)
     instance_cache.upsert_instance((user.id, cred.id), raw)
-    return _to_out(db, user, raw, cred.id, cred.account_label)
+    result = _to_out(db, user, raw, cred.id, cred.account_label)
+    db.commit()
+    return result
 
 
 @router.get("/{region}/{name}/credentials", response_model=InstanceCredentialsOut)

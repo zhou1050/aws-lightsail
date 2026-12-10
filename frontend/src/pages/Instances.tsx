@@ -1,3 +1,4 @@
+import InstanceIp from '../components/InstanceIp'
 import {
   Alert,
   Button,
@@ -253,7 +254,7 @@ export default function InstancesPage() {
 
   const renderIp = (row: Instance) => (
     <span>
-      {row.public_ip || '-'}
+      <InstanceIp instance={row} />
       {row.is_static_ip ? <Tag style={{ marginLeft: 6 }}>静态</Tag> : null}
     </span>
   )
