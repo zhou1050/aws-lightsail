@@ -150,10 +150,6 @@ def _sync_credential(db: Session, user: User, cred: AwsCredential) -> int:
             )
             continue
 
-        for inst in instances:
-            if inst.get("name"):
-                known_ips.remember(db, user.id, cred.id, inst)
-
         # Worker threads only call AWS; all database access remains on this thread.
         with ThreadPoolExecutor(max_workers=5) as pool:
             metrics = {
@@ -165,6 +161,8 @@ def _sync_credential(db: Session, user: User, cred: AwsCredential) -> int:
             if not name:
                 continue
             try:
+                # Do not acquire a write lock before the potentially slow AWS metric requests.
+                known_ips.remember(db, user.id, cred.id, inst)
                 inn, out, days = metrics[name].result()
                 if days:
                     daily_traffic.upsert_days(db, user.id, cred.id, region, name, days, now)

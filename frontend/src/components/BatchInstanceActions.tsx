@@ -1,3 +1,4 @@
+import BatchInteractive from './BatchInteractive'
 import { Alert, Button, Form, Input, InputNumber, Checkbox, Modal, Radio, Space, Switch, Table, Tag } from 'antd'
 import { useEffect, useRef, useState } from 'react'
 import api, { getErrorMessage, type Instance } from '../api/client'
@@ -7,7 +8,7 @@ import { useAuth } from '../auth/AuthContext'
 type ExportFormat = 'xlsx' | 'json'
 type Action = 'start' | 'stop' | 'reboot' | 'exec' | 'limit' | 'export' | 'check-ports' | 'open-ports' | 'password' | 'login-test'
 type Limits = { monthly_limit_gb: number; auto_stop_on_limit: boolean }
-type Result = { verification?: { status: 'success' | 'error' | 'waiting'; detail: string }; status: 'success' | 'warning' | 'error' | 'waiting'; detail: string; output?: { stdout: string; stderr: string; exit_status: number | null; timed_out: boolean; truncated: boolean; duration_ms: number } }
+type Result = { verification?: { status: 'success' | 'error' | 'waiting'; detail: string }; status: 'success' | 'warning' | 'error' | 'waiting'; detail: string; output?: { audit_saved?: boolean; stdout: string; stderr: string; exit_status: number | null; timed_out: boolean; truncated: boolean; duration_ms: number } }
 
 const actions = {
   start: '批量开机',
@@ -227,7 +228,7 @@ export default function BatchInstanceActions({
             { command: command.command, timeout_seconds: command.timeout_seconds },
             { params, timeout: (command.timeout_seconds + 30) * 1000 })
           return { status: !data.timed_out && data.exit_status === 0 ? 'success' : 'error',
-            detail: `${data.timed_out ? '执行超时，已尝试终止' : `退出码 ${data.exit_status}`} · ${data.duration_ms} ms${data.truncated ? ' · 输出已截断' : ''}`,
+            detail: `${data.timed_out ? '执行超时，已尝试终止' : `退出码 ${data.exit_status}`} · ${data.duration_ms} ms${data.truncated ? ' · 输出已截断' : ''}${data.audit_saved === false ? ' · 操作日志暂未保存，执行结果以上述退出码为准' : ''}`,
             output: data }
         }
         if (action === 'login-test' && login) {
@@ -327,6 +328,7 @@ export default function BatchInstanceActions({
   return <>
     <Space wrap>
       {user?.is_admin && <>
+        <BatchInteractive selected={selected} disabled={disabled} />
         <Button disabled={disabled || !selected.some((row) => canChangePassword(row) && row.root_password_saved)} onClick={() => { execForm.resetFields(); setAction('exec') }}>批量执行脚本 / 命令</Button>
         <Button disabled={disabled || !selected.some(canChangePassword)} onClick={() => {
           loginForm.resetFields()
@@ -405,7 +407,7 @@ export default function BatchInstanceActions({
         {(action === 'stop' || action === 'reboot') && <Alert type="warning" showIcon message="将对适用的已选设备提交电源操作，可能中断正在运行的服务。" />}
         {action === 'exec' && <Form form={execForm} preserve={false} layout="vertical" initialValues={{ timeout_seconds: 60, concurrency: 3 }}>
           <Alert type="warning" showIcon message="以每台设备已保存的 root 密码执行相同脚本 / 命令"
-            description="仅处理运行中、已保存密码且有公网 IP 的 Linux 设备。命令会直接执行；请核对已选设备和脚本。逐台完成后展开结果可查看 stdout / stderr；每路最多保留 64KB。请保持页面打开，网络失败时先核对执行情况，避免重复执行。" />
+            description="此入口适用于无需输入的脚本；需要回答安装提示请使用“批量交互执行”。仅处理运行中、已保存密码且有公网 IP 的 Linux 设备。命令会直接执行；请核对已选设备和脚本。逐台完成后展开结果可查看 stdout / stderr；每路最多保留 64KB。请保持页面打开，网络失败时先核对执行情况，避免重复执行。" />
           <label style={{ display: 'block', margin: '10px 0' }}>从本地导入脚本：<input aria-label="导入 Shell 脚本" type="file" accept=".sh,.txt" onChange={async (event) => {
             const file = event.target.files?.[0]; event.target.value = ''
             if (!file) return

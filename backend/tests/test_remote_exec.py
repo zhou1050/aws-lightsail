@@ -134,6 +134,9 @@ class ExecEndpointTest(unittest.IsolatedAsyncioTestCase):
         instances._exec_running.clear()
         self.db = MagicMock()
         self.credential = SimpleNamespace(id=2, account_label="test")
+        audit = patch.object(instances.command_audit, "SessionLocal")
+        audit.start().return_value.__enter__.return_value = self.db
+        self.addCleanup(audit.stop)
 
     async def _call(self, *, command="ls /root", raw=None, setting="default", result=None, run_error=None):
         if setting == "default":
@@ -227,6 +230,14 @@ class ExecEndpointTest(unittest.IsolatedAsyncioTestCase):
                     user=_user(), db=self.db,
                 )
         self.assertEqual(ctx.exception.status_code, 400)
+
+    async def test_log_write_failure_keeps_completed_result(self):
+        from sqlalchemy.exc import OperationalError
+        self.db.commit.side_effect = OperationalError("sql", {}, Exception("locked"))
+        out, _ = await self._call()
+        self.assertEqual(out.exit_status, 0)
+        self.assertFalse(out.audit_saved)
+        self.db.rollback.assert_called_once()
 
 
 if __name__ == "__main__":

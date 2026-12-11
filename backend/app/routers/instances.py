@@ -35,7 +35,7 @@ from app.schemas import (
 )
 from app.security import decrypt_secret, encrypt_secret
 from app.services import lightsail as ls
-from app.services import known_ips, instance_cache, instance_maintenance, system_reset, login_checks
+from app.services import command_audit, known_ips, instance_cache, instance_maintenance, system_reset, login_checks
 from app.services import node_endpoint, notifications, remote_exec, startup_script as startup_scripts, xiaov2board
 from app.services.ip_monitor import probe_tcp, wait_until_reachable
 from app.services.operation_locks import instance_operation_lock
@@ -602,17 +602,19 @@ async def exec_command(
     if not host:
         raise HTTPException(status_code=400, detail="实例没有公网 IP，无法执行命令")
 
-    key = (user.id, cred.id, region, name)
+    user_id, cred_id = user.id, cred.id
+    key = (user_id, cred_id, region, name)
     if key in _exec_running:
         raise HTTPException(status_code=409, detail="该实例上已有命令在执行，请等它结束")
+    # Release the read snapshot before a potentially long SSH session.
+    db.rollback()
     _exec_running.add(key)
     try:
         result = await remote_exec.run_command(
             host, password, body.command, timeout=body.timeout_seconds
         )
     except remote_exec.RemoteExecError as exc:
-        _log(db, user.id, "exec_command", region, name, "error", "远程脚本 / 命令连接失败（不记录命令正文）")
-        db.commit()
+        await asyncio.to_thread(command_audit.record, user_id, "exec_command", region, name, "error", "远程脚本 / 命令连接失败（不记录命令正文）")
         raise HTTPException(status_code=400, detail=exc.message)
     finally:
         _exec_running.discard(key)
@@ -621,13 +623,13 @@ async def exec_command(
         outcome = f"执行超过 {body.timeout_seconds} 秒，已尝试终止"
     else:
         outcome = f"退出码 {result.exit_status}"
-    _log(
-        db, user.id, "exec_command", region, name,
+    audit_saved = await asyncio.to_thread(
+        command_audit.record, user_id, "exec_command", region, name,
         "success" if not result.timed_out and result.exit_status == 0 else "error",
         f"远程脚本 / 命令已执行（不记录正文或输出）；{outcome}",
     )
-    db.commit()
     return InstanceExecOut(
+        audit_saved=audit_saved,
         exit_status=result.exit_status,
         stdout=result.stdout,
         stderr=result.stderr,

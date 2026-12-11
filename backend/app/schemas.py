@@ -356,6 +356,7 @@ class InstanceExecRequest(BaseModel):
 
 
 class InstanceExecOut(BaseModel):
+    audit_saved: bool = True
     exit_status: int | None = None
     stdout: str = ""
     stderr: str = ""
@@ -817,3 +818,8 @@ class InstanceLoginTest(BaseModel):
         if value and any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
             raise ValueError("密码不能包含控制字符")
         return value
+
+
+class InteractiveExecRequest(BaseModel):
+    command: str = Field(min_length=1, max_length=8000)
+    timeout_seconds: int = Field(default=600, ge=10, le=1200)
