@@ -109,8 +109,8 @@ export default function BatchInteractive({ selected, disabled }: { selected: Ins
         <Form.Item name="mode" label="登录方式" rules={[{ required: true }]}><Select aria-label="交互登录方式" options={[{ value: 'saved', label: '已保存的 root 密码' }, { value: 'aws', label: 'AWS 临时 SSH 密钥' }]} /></Form.Item>
         <Form.Item name="command" label="脚本 / 命令（Bash，多行）" rules={[{ required: true, whitespace: true, max: 8000, message: '请输入最多 8000 字符的命令' }]}><Input.TextArea aria-label="交互脚本命令" rows={7} placeholder="粘贴原始安装命令。提问会实时显示，可单台输入或选择设备后广播答案。" /></Form.Item>
         <Space wrap>
-          <Form.Item name="timeout_seconds" label="每台总超时（秒，含等待输入）" rules={[{ required: true, type: 'integer', min: 10, max: 1200 }]}><InputNumber min={10} max={1200} /></Form.Item>
-          <Form.Item name="concurrency" label="同时执行台数" rules={[{ required: true, type: 'integer', min: 1, max: 10 }]}><InputNumber min={1} max={10} /></Form.Item>
+          <Form.Item name="timeout_seconds" label="每台总超时（秒，含等待输入）" rules={[{ required: true, type: 'integer', min: 10, max: 1200 }]}><InputNumber aria-label="每台总超时" min={10} max={1200} /></Form.Item>
+          <Form.Item name="concurrency" label="同时执行台数" rules={[{ required: true, type: 'integer', min: 1, max: 10 }]}><InputNumber aria-label="同时执行台数" min={1} max={10} /></Form.Item>
         </Space>
       </Form> : <Space direction="vertical" style={{ width: '100%' }}>
         <Typography.Text>已结束 {jobs.filter((row) => !['queued', 'connecting', 'running'].includes(row.state)).length} / {jobs.length} 台。点击设备名称查看该台实时输出。</Typography.Text>
