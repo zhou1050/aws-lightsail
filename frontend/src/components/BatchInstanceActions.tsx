@@ -1,3 +1,4 @@
+import { suggestsInteractive } from '../utils/commandMode'
 import BatchInteractive from './BatchInteractive'
 import { Alert, Button, Form, Input, InputNumber, Checkbox, Modal, Radio, Space, Switch, Table, Tag } from 'antd'
 import { useEffect, useRef, useState } from 'react'
@@ -119,6 +120,7 @@ export default function BatchInstanceActions({
 }) {
   const { user } = useAuth()
   const [form] = Form.useForm<Limits>()
+  const [interactiveLaunch, setInteractiveLaunch] = useState<{ command: string; timeout_seconds: number; concurrency: number } | null>(null)
   const [execForm] = Form.useForm<{ command: string; timeout_seconds: number; concurrency: number }>()
   const [passwordForm] = Form.useForm<PasswordValues>()
   const loginMode = Form.useWatch('login_mode', passwordForm)
@@ -204,6 +206,15 @@ export default function BatchInstanceActions({
     if (action === 'login-test' && !login) return
     const command = action === 'exec' ? await execForm.validateFields().catch(() => null) : null
     if (action === 'exec' && !command) return
+    if (action === 'exec' && command && suggestsInteractive(command.command)) {
+      Modal.confirm({
+        title: '这类脚本可能等待交互输入',
+        content: '普通批量执行无法回答安装问题，会一直等待到超时。建议转到交互窗口，实时查看提示后发送答案；已填命令和并发数会保留。',
+        okText: '转到交互执行', cancelText: '返回编辑',
+        onOk: () => { setAction(null); setInteractiveLaunch({ ...command }) },
+      })
+      return
+    }
     if (executing.current) return
     executing.current = true
     if (passwords) {
@@ -328,7 +339,7 @@ export default function BatchInstanceActions({
   return <>
     <Space wrap>
       {user?.is_admin && <>
-        <BatchInteractive selected={selected} disabled={disabled} />
+        <BatchInteractive selected={selected} disabled={disabled} launch={interactiveLaunch} />
         <Button disabled={disabled || !selected.some((row) => canChangePassword(row) && row.root_password_saved)} onClick={() => { execForm.resetFields(); setAction('exec') }}>批量执行脚本 / 命令</Button>
         <Button disabled={disabled || !selected.some(canChangePassword)} onClick={() => {
           loginForm.resetFields()

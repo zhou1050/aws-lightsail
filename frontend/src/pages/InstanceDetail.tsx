@@ -536,6 +536,8 @@ export default function InstanceDetailPage() {
             <p>静态 IP：{inst.is_static_ip ? inst.static_ip_name || '是' : '否'}</p>
             <p>镜像：{inst.blueprint_name || inst.blueprint_id || '-'}</p>
             <p>套餐：{inst.bundle_id || '-'}</p>
+            <p>月总流量（AWS 分配）：{inst.monthly_transfer_gb == null ? '未提供' : inst.monthly_transfer_gb + ' GB'}</p>
+            <p>平台月门限：{inst.monthly_limit_gb == null ? '未单独设置' : inst.monthly_limit_gb + ' GB'}（与套餐总量独立）</p>
             <p>
               AWS 当月指标流量：{inst.traffic?.total_gb ?? 0} GB
               {inst.traffic?.over_limit ? (

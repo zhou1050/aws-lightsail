@@ -301,6 +301,7 @@ def _to_out(
         availability_zone=raw.get("availability_zone"),
         state=raw.get("state") or "unknown",
         public_ip=raw.get("public_ip"),
+        monthly_transfer_gb=raw.get("monthly_transfer_gb"),
         **known_ips.fields(db, user.id, credential_id, raw),
         private_ip=raw.get("private_ip"),
         blueprint_id=raw.get("blueprint_id"),

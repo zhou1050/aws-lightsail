@@ -32,7 +32,7 @@ function Console({ output, onInput }: { output: string; onInput: (data: string) 
   return <div ref={element} aria-label="设备实时输出" style={{ height: 'min(38vh, 340px)', minHeight: 220, background: '#101827', padding: 4, overflow: 'hidden' }} />
 }
 
-export default function BatchInteractive({ selected, disabled }: { selected: Instance[]; disabled: boolean }) {
+export default function BatchInteractive({ selected, disabled, launch }: { selected: Instance[]; disabled: boolean; launch?: { command: string; timeout_seconds: number; concurrency: number } | null }) {
   const [open, setOpen] = useState(false), [running, setRunning] = useState(false)
   const [jobs, setJobs] = useState<Job[]>([]), [active, setActive] = useState(''), [answer, setAnswer] = useState('')
   const [receivers, setReceivers] = useState<React.Key[]>([])
@@ -40,6 +40,11 @@ export default function BatchInteractive({ selected, disabled }: { selected: Ins
   const sockets = useRef(new Map<string, WebSocket>()), states = useRef(new Map<string, JobState>())
   const cancelQueued = useRef(false), executing = useRef(false), mounted = useRef(true)
   const activeJob = jobs.find((job) => job.key === active)
+  useEffect(() => {
+    if (!launch || executing.current) return
+    setOpen(true)
+    form.setFieldsValue({ ...launch, timeout_seconds: Math.max(600, launch.timeout_seconds), mode: selected.some((row) => row.root_password_saved) ? 'saved' : 'aws' })
+  }, [launch])
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; cancelQueued.current = true; sockets.current.forEach((socket) => socket.close()) } }, [])
   useEffect(() => {
     if (!running) return
@@ -96,7 +101,7 @@ export default function BatchInteractive({ selected, disabled }: { selected: Ins
   const liveReceivers = receivers.map(String).filter((key) => states.current.get(key) === 'running')
   return <>
     <Button disabled={disabled || !selected.some(interactiveEligible)} onClick={() => { form.resetFields(); setOpen(true) }}>批量交互执行</Button>
-    <Modal open={open} title="批量交互执行脚本 / 命令" width={1150} style={{ top: 20 }} styles={{ body: { maxHeight: 'calc(100dvh - 180px)', overflowY: 'auto' } }} maskClosable={false} keyboard={!running} closable={!running} onCancel={close}
+    <Modal forceRender open={open} title="批量交互执行脚本 / 命令" width={1150} style={{ top: 20 }} styles={{ body: { maxHeight: 'calc(100dvh - 180px)', overflowY: 'auto' } }} maskClosable={false} keyboard={!running} closable={!running} onCancel={close}
       footer={<Space wrap>
         {running && <Button danger onClick={() => Modal.confirm({ title: '请求中断全部任务？', content: '排队任务不再下发；已启动的任务会收到中断请求。脚本自行启动的后台服务可能继续运行。', onOk: () => { cancelQueued.current = true; interrupt([...sockets.current.keys()]) } })}>中断全部任务</Button>}
         {!jobs.length && <Button type="primary" onClick={() => void start()}>确认开始交互执行</Button>}

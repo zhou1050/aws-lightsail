@@ -96,6 +96,7 @@ export interface InstanceTraffic {
 }
 
 export interface Instance {
+  monthly_transfer_gb?: number | null
   cpu_count?: number | null
   ram_size_gb?: number | null
   disks?: { name?: string; size_gb?: number; is_system?: boolean }[]

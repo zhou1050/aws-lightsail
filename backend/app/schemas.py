@@ -249,6 +249,7 @@ class InstanceTraffic(BaseModel):
 
 
 class InstanceOut(BaseModel):
+    monthly_transfer_gb: float | None = None
     cpu_count: int | None = None
     ram_size_gb: float | None = None
     disks: list[dict] = Field(default_factory=list)

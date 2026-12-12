@@ -299,12 +299,14 @@ export default function InstancesPage() {
             {traffic.total_gb} GB{traffic.over_limit ? ' 超限' : ''}
           </span>
         ) : '-'}
-        {metrics.limit !== null && <span> / {metrics.limit} GB</span>}
+        {row.monthly_transfer_gb != null && <Tooltip title="AWS 返回的实例月分配流量；与平台设置的告警/关机门限独立。不是 AWS 实时计费余量。"><span> / 月总量 {row.monthly_transfer_gb} GB</span></Tooltip>}
+        {row.monthly_transfer_gb == null && <Typography.Text type="secondary">月总量未提供</Typography.Text>}
+        {metrics.limit !== null && <span>门限 {metrics.limit} GB</span>}
         {metrics.remaining !== null && metrics.ratio !== null && <Typography.Text
           type={metrics.remaining <= 0 ? 'danger' : metrics.ratio >= 0.9 ? 'warning' : 'secondary'}
           style={{ fontSize: 12 }}
         >
-          {metrics.remaining < 0 ? `已超门限 ${Number((-metrics.remaining).toFixed(2))} GB` : `余量 ${Number(metrics.remaining.toFixed(2))} GB`}
+          {metrics.remaining < 0 ? `已超门限 ${Number((-metrics.remaining).toFixed(2))} GB` : `距门限 ${Number(metrics.remaining.toFixed(2))} GB`}
           {' · '}{Number((metrics.ratio * 100).toFixed(1))}%
         </Typography.Text>}
         <Tag color={row.auto_stop_on_limit ? 'orange' : undefined} style={{ marginLeft: 6 }}>
