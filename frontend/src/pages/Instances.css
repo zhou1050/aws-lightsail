@@ -13,3 +13,9 @@
 
 /* Keep wide instance data inside its scroller; actions stay at the visible edge. */
 .instance-table-compact, .instance-table-compact .ant-card-body, .instance-table-compact .ant-table-wrapper { min-width: 0; max-width: 100%; }
+
+.instance-table-compact .ant-table-thead th { position: relative; padding-inline-end: 14px !important; }
+.column-resize-handle { position: absolute; top: 0; right: 0; width: 9px; height: 100%; cursor: col-resize; touch-action: none; user-select: none; z-index: 5; }
+.column-resize-handle::after { content: ''; position: absolute; right: 3px; top: 20%; bottom: 20%; width: 2px; background: #d9d9d9; }
+.column-resize-handle:hover::after, .column-resize-handle:focus::after { background: #1677ff; width: 3px; }
+.instance-table-compact .ant-table-cell .instance-inline { max-width: 100%; overflow: hidden; vertical-align: middle; }

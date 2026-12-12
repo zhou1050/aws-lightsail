@@ -1,3 +1,4 @@
+import ResizableTable from '../components/ResizableTable'
 import { usePageCacheState } from '../hooks/usePageCacheState'
 import InstanceIp from '../components/InstanceIp'
 import {
@@ -289,31 +290,19 @@ export default function InstancesPage() {
     </Tooltip>
   )
 
-  const renderTraffic = (row: Instance) => {
-    const traffic = row.traffic
+  const renderUsedTraffic = (row: Instance) => row.traffic ? <span style={{ color: row.traffic.over_limit ? '#cf1322' : undefined }}>{row.traffic.total_gb} GB</span> : '未采集'
+  const renderMonthlyTotal = (row: Instance) => <Tooltip title="AWS 分配的月总流量，与平台门限独立；不是实时计费余量。">{row.monthly_transfer_gb == null ? '未提供' : `${row.monthly_transfer_gb} GB`}</Tooltip>
+  const renderTrafficPolicy = (row: Instance) => {
     const metrics = trafficMetrics(row)
-    return (
-      <span className="instance-inline">
-        {traffic ? (
-          <span style={{ color: traffic.over_limit ? '#cf1322' : undefined }}>
-            {traffic.total_gb} GB{traffic.over_limit ? ' 超限' : ''}
-          </span>
-        ) : '-'}
-        {row.monthly_transfer_gb != null && <Tooltip title="AWS 返回的实例月分配流量；与平台设置的告警/关机门限独立。不是 AWS 实时计费余量。"><span> / 月总量 {row.monthly_transfer_gb} GB</span></Tooltip>}
-        {row.monthly_transfer_gb == null && <Typography.Text type="secondary">月总量未提供</Typography.Text>}
-        {metrics.limit !== null && <span>门限 {metrics.limit} GB</span>}
-        {metrics.remaining !== null && metrics.ratio !== null && <Typography.Text
-          type={metrics.remaining <= 0 ? 'danger' : metrics.ratio >= 0.9 ? 'warning' : 'secondary'}
-          style={{ fontSize: 12 }}
-        >
-          {metrics.remaining < 0 ? `已超门限 ${Number((-metrics.remaining).toFixed(2))} GB` : `距门限 ${Number(metrics.remaining.toFixed(2))} GB`}
-          {' · '}{Number((metrics.ratio * 100).toFixed(1))}%
-        </Typography.Text>}
-        <Tag color={row.auto_stop_on_limit ? 'orange' : undefined} style={{ marginLeft: 6 }}>
-          超限{row.auto_stop_on_limit ? '关机' : '仅告警'}
-        </Tag>
-      </span>
-    )
+    return <span className="instance-inline">
+      <span>{metrics.limit == null ? '未设门限' : `${metrics.limit} GB`}</span>
+      {metrics.remaining !== null && metrics.ratio !== null && <Tooltip title={`距平台门限 ${Number(metrics.remaining.toFixed(2))} GB；使用比例 ${Number((metrics.ratio * 100).toFixed(1))}%`}>
+        <Typography.Text type={metrics.remaining <= 0 ? 'danger' : metrics.ratio >= 0.9 ? 'warning' : 'secondary'} style={{ fontSize: 12 }}>
+          {metrics.remaining < 0 ? `已超 ${Number((-metrics.remaining).toFixed(2))}` : `剩 ${Number(metrics.remaining.toFixed(2))}`} GB · {Number((metrics.ratio * 100).toFixed(1))}%
+        </Typography.Text>
+      </Tooltip>}
+      <Tag color={row.auto_stop_on_limit ? 'orange' : undefined}>超限{row.auto_stop_on_limit ? '关机' : '仅告警'}</Tag>
+    </span>
   }
 
   const renderLinkage = (row: Instance) => {
@@ -619,7 +608,9 @@ export default function InstancesPage() {
               <Space direction="vertical" size={4} style={{ width: '100%' }}>
                 <div>配置：{renderHardware(row)}</div>
                 <div>公网 IP：{renderIp(row)}</div>
-                <div>当月流量：{renderTraffic(row)}</div>
+                <div>本月已用：{renderUsedTraffic(row)}</div>
+                <div>月总流量：{renderMonthlyTotal(row)}</div>
+                <div>门限 / 策略：{renderTrafficPolicy(row)}</div>
                 <div>防火墙：{renderFirewall(row)}</div>
                 <div>登录状态：{renderLogin(row)}</div>
                 {renderLinkage(row)}
@@ -632,7 +623,8 @@ export default function InstancesPage() {
         />
       ) : (
         <Card className="instance-table-compact">
-          <Table
+          <ResizableTable<Instance>
+            storageKey={`nodekeeper:instance-column-widths:v1:${user?.id}`}
             size="small"
             rowKey={rowKey}
             loading={initialLoading}
@@ -649,7 +641,7 @@ export default function InstancesPage() {
             scroll={{ x: 'max-content' }}
             columns={[
               {
-                title: header('名称', [], true),
+                key: 'name', title: header('名称', [], true),
                 dataIndex: 'name',
                 width: 170,
                 render: (name: string, row) => (
@@ -660,23 +652,25 @@ export default function InstancesPage() {
                 ),
               },
               {
-                title: header('地区', ['region']),
+                key: 'region', title: header('地区', ['region']),
                 dataIndex: 'region',
                 width: 160,
                 render: (region: string) => formatRegion(region),
               },
               {
-                title: header('状态', ['state']),
+                key: 'state', title: header('状态', ['state']),
                 dataIndex: 'state',
                 width: 100,
                 render: (state: string) => <Tag color={stateColor[state] || 'default'}>{state}</Tag>,
               },
-              { title: header('配置', ['hardware']), width: 90, render: (_, row) => renderHardware(row) },
-              { title: header('公网 IP', ['ip']), width: 170, render: (_, row) => renderIp(row) },
-              { title: header('登录状态', ['login']), width: 175, render: (_, row) => renderLogin(row) },
-              { title: header('防火墙', ['firewall']), width: 130, render: (_, row) => renderFirewall(row) },
-              { title: header('当月流量', [], false, true), width: 140, render: (_, row) => renderTraffic(row) },
-              { title: header('实例 / 节点联动', ['monitor']), width: 210, render: (_, row) => renderLinkage(row) },
+              { key: 'hardware', title: header('配置', ['hardware']), width: 90, render: (_, row) => renderHardware(row) },
+              { key: 'ip', title: header('公网 IP', ['ip']), width: 170, render: (_, row) => renderIp(row) },
+              { key: 'login', title: header('登录状态', ['login']), width: 175, render: (_, row) => renderLogin(row) },
+              { key: 'firewall', title: header('防火墙', ['firewall']), width: 130, render: (_, row) => renderFirewall(row) },
+              { key: 'used', title: header('本月已用', [], false, true), width: 130, render: (_, row) => renderUsedTraffic(row) },
+              { key: 'monthly', title: '月总流量', width: 130, render: (_, row) => renderMonthlyTotal(row) },
+              { key: 'policy', title: '门限 / 策略', width: 330, render: (_, row) => renderTrafficPolicy(row) },
+              { key: 'monitor', title: header('实例 / 节点联动', ['monitor']), width: 210, render: (_, row) => renderLinkage(row) },
               { title: '操作', key: 'actions', fixed: 'right', width: 235, render: (_, row) => renderActions(row) },
             ]}
           />
