@@ -42,7 +42,7 @@ import StatusDot from '../components/StatusDot'
 import BatchInstanceActions from '../components/BatchInstanceActions'
 import SshTerminal from '../components/SshTerminal'
 import ColumnFilter, { type FilterGroup } from '../components/ColumnFilter'
-import { facetCounts, filterDevices, filterValue, hardwareLabel, type DeviceFilters, type FilterKey } from '../utils/instanceFilters'
+import { allocationUsage, facetCounts, filterDevices, filterValue, hardwareLabel, type DeviceFilters, type FilterKey } from '../utils/instanceFilters'
 import './Instances.css'
 import SystemReset from '../components/SystemReset'
 
@@ -84,6 +84,9 @@ export default function InstancesPage() {
   const [filterHardware, setFilterHardware] = useState('all')
   const [filterSystem, setFilterSystem] = useState('all')
   const [filterName, setFilterName] = useState('')
+  const [filterUsed, setFilterUsed] = useState('all')
+  const [filterMonthly, setFilterMonthly] = useState('all')
+  const [filterPolicy, setFilterPolicy] = useState('all')
   const [filterLogin, setFilterLogin] = useState('all')
   const [trafficSort, setTrafficSort] = useState<TrafficSort>('default')
   const [filterCred, setFilterCred] = useState<number | 'all'>('all')
@@ -290,7 +293,16 @@ export default function InstancesPage() {
     </Tooltip>
   )
 
-  const renderUsedTraffic = (row: Instance) => row.traffic ? <span style={{ color: row.traffic.over_limit ? '#cf1322' : undefined }}>{row.traffic.total_gb} GB</span> : '未采集'
+  const renderUsedTraffic = (row: Instance) => {
+    const { ratio, status } = allocationUsage(row)
+    const color = status === 'normal' ? 'green' : status === 'warning' ? 'orange' : 'red'
+    return <span className="instance-inline">
+      <span>{row.traffic?.total_gb == null ? '未采集' : `${row.traffic.total_gb} GB`}</span>
+      <Tooltip title="套餐占比 = 本月已用 ÷ AWS 月总流量。80% 预警、95% 高风险、100% 已达总量；仅作提示，停机按你设置的门限和策略执行。AWS 实际计费以账单为准。">
+        {ratio === null ? <Typography.Text type="secondary">占比未知</Typography.Text> : <Tag color={color}>{Number((ratio * 100).toFixed(1))}%</Tag>}
+      </Tooltip>
+    </span>
+  }
   const renderMonthlyTotal = (row: Instance) => <Tooltip title="AWS 分配的月总流量，与平台门限独立；不是实时计费余量。">{row.monthly_transfer_gb == null ? '未提供' : `${row.monthly_transfer_gb} GB`}</Tooltip>
   const renderTrafficPolicy = (row: Instance) => {
     const metrics = trafficMetrics(row)
@@ -429,14 +441,17 @@ export default function InstancesPage() {
 
   const folderRoot = folderView && filterCred === 'all'
   const activeFolder = creds.find((credential) => credential.id === filterCred)
-  const filters: DeviceFilters = { credential: String(filterCred), region: filterRegion, state: filterState, login: filterLogin, firewall: filterFirewall, monitor: filterMonitor, ip: filterIp, system: filterSystem, hardware: filterHardware, search: filterName }
+  const filters: DeviceFilters = { credential: String(filterCred), region: filterRegion, state: filterState, login: filterLogin, firewall: filterFirewall, monitor: filterMonitor, ip: filterIp, system: filterSystem, hardware: filterHardware, used: filterUsed, monthly: filterMonthly, policy: filterPolicy, search: filterName }
   const nameQuery = filterName.trim().toLowerCase()
   const visibleData = sortTraffic(filterDevices(data, filters), trafficSort)
   const hasFilters = !!nameQuery || Object.entries(filters).some(([key, value]) => key !== 'search' && value !== 'all')
-  const setters = { credential: (value: string) => setFilterCred(value === 'all' ? 'all' : Number(value)), region: setFilterRegion, state: setFilterState, login: setFilterLogin, firewall: setFilterFirewall, monitor: setFilterMonitor, ip: setFilterIp, system: setFilterSystem, hardware: setFilterHardware }
+  const setters = { credential: (value: string) => setFilterCred(value === 'all' ? 'all' : Number(value)), region: setFilterRegion, state: setFilterState, login: setFilterLogin, firewall: setFilterFirewall, monitor: setFilterMonitor, ip: setFilterIp, system: setFilterSystem, hardware: setFilterHardware, used: setFilterUsed, monthly: setFilterMonthly, policy: setFilterPolicy }
   const setFilter = (key: FilterKey, value: string) => { setters[key](value); setPage(1); setSelectedKeys([]) }
   const setSearch = (value: string) => { setFilterName(value); setPage(1); setSelectedKeys([]) }
   const labels: Record<FilterKey, Record<string, string>> = {
+    used: { unknown: '占比未知 / 数据不足', normal: '套餐占比低于 80%', warning: '套餐占比 80%–95%', risk: '套餐占比 95%–100%', exceeded: '套餐占比达到或超过 100%' },
+    monthly: { unknown: '月总流量未提供', ...Object.fromEntries(data.filter((row) => filterValue(row, 'monthly') !== 'unknown').map((row) => [filterValue(row, 'monthly'), `${row.monthly_transfer_gb} GB`])) },
+    policy: { unset: '未设门限', alert: '已设门限 · 仅告警', stop: '已设门限 · 超限关机' },
     credential: Object.fromEntries(creds.map((c) => [String(c.id), `${c.account_label || '凭证'} #${c.id}`])),
     region: Object.fromEntries([...new Set(data.map((row) => row.region))].map((value) => [value, formatRegion(value)])),
     state: { running: '运行中', stopped: '已停机', pending: '处理中', starting: '开机中', stopping: '关机中' },
@@ -445,7 +460,7 @@ export default function InstancesPage() {
     monitor: Object.fromEntries(Object.entries(monitorStatusMeta).map(([key, meta]) => [key, meta.label])),
     ip: { static: '静态公网 IP', dynamic: '动态公网 IP', none: '无公网 IP' }, system: { unknown: '系统未知' }, hardware: { unknown: '配置未知' },
   }
-  const groupNames: Record<FilterKey, string> = { credential: '凭证', region: '地区', state: '设备状态', login: '登录状态', firewall: '防火墙', monitor: '监控状态', ip: 'IP 类型', system: '系统', hardware: '配置' }
+  const groupNames: Record<FilterKey, string> = { credential: '凭证', region: '地区', state: '设备状态', login: '登录状态', firewall: '防火墙', monitor: '监控状态', ip: 'IP 类型', system: '系统', hardware: '配置', used: '套餐使用占比', monthly: '月总流量', policy: '门限 / 策略' }
   const group = (key: FilterKey): FilterGroup => {
     const counts = facetCounts(data, filters, key)
     const values = [...new Set([...data.map((row) => filterValue(row, key)), ...(filters[key] !== 'all' ? [filters[key]] : [])])].sort()
@@ -473,6 +488,7 @@ export default function InstancesPage() {
     setFilterRegion('all')
     setFilterName('')
     setFilterState('all'); setFilterFirewall('all'); setFilterMonitor('all'); setFilterIp('all'); setFilterSystem('all'); setFilterHardware('all')
+    setFilterUsed('all'); setFilterMonthly('all'); setFilterPolicy('all')
     setFilterLogin('all')
     setFilterCred(credential)
   }
@@ -557,7 +573,7 @@ export default function InstancesPage() {
         </Space>
         {isMobile && <Space wrap style={{ marginTop: 8 }}>
           {header('名称', [], true)}{header('地区', ['region'])}{header('状态', ['state'])}{header('配置', ['hardware'])}
-          {header('公网 IP', ['ip'])}{header('登录状态', ['login'])}{header('防火墙', ['firewall'])}{header('当月流量', [], false, true)}{header('实例 / 节点联动', ['monitor'])}
+          {header('公网 IP', ['ip'])}{header('登录状态', ['login'])}{header('防火墙', ['firewall'])}{header('本月已用', ['used'], false, true)}{header('月总流量', ['monthly'])}{header('门限 / 策略', ['policy'])}{header('实例 / 节点联动', ['monitor'])}
         </Space>}
       </Card>}
 
@@ -667,9 +683,9 @@ export default function InstancesPage() {
               { key: 'ip', title: header('公网 IP', ['ip']), width: 170, render: (_, row) => renderIp(row) },
               { key: 'login', title: header('登录状态', ['login']), width: 175, render: (_, row) => renderLogin(row) },
               { key: 'firewall', title: header('防火墙', ['firewall']), width: 130, render: (_, row) => renderFirewall(row) },
-              { key: 'used', title: header('本月已用', [], false, true), width: 130, render: (_, row) => renderUsedTraffic(row) },
-              { key: 'monthly', title: '月总流量', width: 130, render: (_, row) => renderMonthlyTotal(row) },
-              { key: 'policy', title: '门限 / 策略', width: 330, render: (_, row) => renderTrafficPolicy(row) },
+              { key: 'used', title: header('本月已用', ['used'], false, true), width: 185, render: (_, row) => renderUsedTraffic(row) },
+              { key: 'monthly', title: header('月总流量', ['monthly']), width: 130, render: (_, row) => renderMonthlyTotal(row) },
+              { key: 'policy', title: header('门限 / 策略', ['policy']), width: 330, render: (_, row) => renderTrafficPolicy(row) },
               { key: 'monitor', title: header('实例 / 节点联动', ['monitor']), width: 210, render: (_, row) => renderLinkage(row) },
               { title: '操作', key: 'actions', fixed: 'right', width: 235, render: (_, row) => renderActions(row) },
             ]}

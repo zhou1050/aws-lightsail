@@ -1,3 +1,4 @@
+import { limitSettings, type LimitInput } from '../utils/trafficLimit'
 import { suggestsInteractive } from '../utils/commandMode'
 import BatchInteractive from './BatchInteractive'
 import { Alert, Button, Form, Input, InputNumber, Checkbox, Modal, Radio, Space, Switch, Table, Tag } from 'antd'
@@ -8,7 +9,7 @@ import { useAuth } from '../auth/AuthContext'
 
 type ExportFormat = 'xlsx' | 'json'
 type Action = 'start' | 'stop' | 'reboot' | 'exec' | 'limit' | 'export' | 'check-ports' | 'open-ports' | 'password' | 'login-test'
-type Limits = { monthly_limit_gb: number; auto_stop_on_limit: boolean }
+type Limits = LimitInput
 type Result = { verification?: { status: 'success' | 'error' | 'waiting'; detail: string }; status: 'success' | 'warning' | 'error' | 'waiting'; detail: string; output?: { audit_saved?: boolean; stdout: string; stderr: string; exit_status: number | null; timed_out: boolean; truncated: boolean; duration_ms: number } }
 
 const actions = {
@@ -120,6 +121,9 @@ export default function BatchInstanceActions({
 }) {
   const { user } = useAuth()
   const [form] = Form.useForm<Limits>()
+  const limitMode = Form.useWatch('limit_mode', form)
+  const limitPercent = Form.useWatch('limit_percent', form)
+  const limitAutoStop = Form.useWatch('auto_stop_on_limit', form)
   const [interactiveLaunch, setInteractiveLaunch] = useState<{ command: string; timeout_seconds: number; concurrency: number } | null>(null)
   const [execForm] = Form.useForm<{ command: string; timeout_seconds: number; concurrency: number }>()
   const [passwordForm] = Form.useForm<PasswordValues>()
@@ -286,9 +290,10 @@ export default function BatchInstanceActions({
           }
         }
         if (action === 'limit' && limits) {
-          await api.patch(`${url}/settings`, limits, { params })
-          onUpdate(row, limits)
-          return { status: 'success', detail: '流量门限已保存' }
+          const settings = limitSettings(row, limits)
+          await api.patch(`${url}/settings`, settings, { params })
+          onUpdate(row, settings)
+          return { status: 'success', detail: `流量门限已保存：${settings.monthly_limit_gb} GB${limits.limit_mode === 'percent' ? `（月总量的 ${limits.limit_percent}%）` : ''} · ${settings.auto_stop_on_limit ? '超限关机' : '仅告警'}` }
         }
         if (action === 'start' || action === 'stop' || action === 'reboot') {
           const { data } = await api.post<{ message: string }>(`${url}/${action}`, null, { params })
@@ -486,16 +491,30 @@ uptime" />
           <Form.Item name="auto_verify" valuePropName="checked"><Checkbox>全部处理结束后，再用新密码复测一次</Checkbox></Form.Item>
           <Alert type="info" showIcon message="AWS 临时密钥方式需要 lightsail:GetInstanceAccessDetails 权限；已保存密码失效时，可改选此方式。修改及复测结果会逐台展示。" />
         </Form>}
-        {action === 'limit' && <Form form={form} preserve={false} layout="vertical" initialValues={{ auto_stop_on_limit: true }}>
-          <Form.Item name="monthly_limit_gb" label="每台月流量门限（GB）" rules={[
+        {action === 'limit' && <Form form={form} preserve={false} layout="vertical" initialValues={{ limit_mode: 'gb', limit_percent: 90, auto_stop_on_limit: false }}>
+          <Form.Item name="limit_mode" label="门限方式">
+            <Radio.Group><Radio.Button value="gb">固定 GB</Radio.Button><Radio.Button value="percent">月总流量百分比</Radio.Button></Radio.Group>
+          </Form.Item>
+          {limitMode === 'percent' ? <>
+            <Form.Item name="limit_percent" label="每台月总流量占比（%）" rules={[
+              { required: true, type: 'number', min: 1, max: 100, message: '请输入 1–100 的百分比' },
+              { validator: async () => { const missing = targets.filter((row) => !row.monthly_transfer_gb || !Number.isFinite(row.monthly_transfer_gb) || row.monthly_transfer_gb <= 0); if (missing.length) throw new Error(`${missing.length} 台月总流量未知，请取消选择这些设备后再设置：${missing.slice(0, 3).map((row) => row.name).join('、')}`) } },
+            ]}><InputNumber min={1} max={100} precision={2} addonAfter="%" style={{ width: '100%' }} /></Form.Item>
+            <Alert type="info" showIcon message="按各设备当前 AWS 月总流量分别换算为 GB 保存；套餐总量变更后需重新设置。"
+              description={typeof limitPercent === 'number' && Number.isFinite(limitPercent) && limitPercent >= 1 && limitPercent <= 100 ? [...new Set(targets.map((row) => row.monthly_transfer_gb).filter((value) => typeof value === 'number' && value > 0))].map((total) => {
+                const settings = limitSettings({ monthly_transfer_gb: total } as Instance, { limit_mode: 'percent', limit_percent: limitPercent, auto_stop_on_limit: false })
+                return `${total} GB → ${settings.monthly_limit_gb} GB`
+              }).join('；') : '填写百分比后显示换算结果'} style={{ marginBottom: 16 }} />
+          </> : <Form.Item name="monthly_limit_gb" label="每台月流量门限（GB）" rules={[
             { required: true, type: 'number', min: 1, message: '请输入至少 1 GB 的月流量门限' },
           ]}>
             <InputNumber min={1} style={{ width: '100%' }} />
-          </Form.Item>
+          </Form.Item>}
           <Form.Item name="auto_stop_on_limit" label="超限后自动关机" valuePropName="checked"
             extra="开启后，流量采集发现实例已超限且正在运行时会提交关机。关闭后仅告警。">
             <Switch />
           </Form.Item>
+          {limitAutoStop && <Alert type="warning" showIcon message="保存后，已达到门限的运行中设备可能在下一次采集时关机。采集有间隔且 AWS 指标有延迟，不能保证完全避免超额费用。" />}
         </Form>}
         {action === 'export' && <Space direction="vertical" style={{ width: '100%' }}>
           <Radio.Group aria-label="导出格式" value={exportFormat} onChange={(event) => setExportFormat(event.target.value)}>

@@ -54,3 +54,15 @@ test('sorting covers every page rather than only the first 50 rows', () => {
   assert.equal(sortTraffic(rows, 'used_desc')[0].name, '109')
   assert.equal(sortTraffic(rows, 'used_desc').length, 110)
 })
+
+test('allocation ratio sorting uses AWS allocation, preserves zero and puts unknown last', () => {
+  const rows = [
+    { ...row('unknown', 5, 1000), monthly_transfer_gb: 0 },
+    { ...row('over', 120, 1000), monthly_transfer_gb: 100 },
+    { ...row('zero', 0, 1000), monthly_transfer_gb: 512 },
+    { ...row('near', 900, 1000), monthly_transfer_gb: 1024 },
+  ]
+  assert.deepEqual(names(sortTraffic(rows, 'allocation_ratio_desc')), ['over', 'near', 'zero', 'unknown'])
+  assert.equal(trafficMetrics(rows[1]).ratio, .12)
+  assert.equal(trafficMetrics(rows[1]).allocationRatio, 1.2)
+})
