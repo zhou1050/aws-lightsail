@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from app.services import lightsail as ls
 
@@ -10,12 +11,22 @@ METRICS = {
 }
 
 
+_metric_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="performance-read")
+
+
 def series(ak, sk, region, name, start, end, period):
     client = ls.make_client(ak, sk, region)
     points, errors = {}, {}
+    pending = {
+        key: _metric_pool.submit(
+            client.get_instance_metric_data, instanceName=name, metricName=metric,
+            unit=unit, statistics=[statistic], startTime=start, endTime=end, period=period,
+        )
+        for key, (metric, unit, statistic) in METRICS.items()
+    }
     for key, (metric, unit, statistic) in METRICS.items():
         try:
-            response = client.get_instance_metric_data(instanceName=name, metricName=metric, unit=unit, statistics=[statistic], startTime=start, endTime=end, period=period)
+            response = pending[key].result()
             for point in response.get("metricData", []):
                 ts, value = point.get("timestamp"), point.get(statistic.lower())
                 if ts is None or value is None:

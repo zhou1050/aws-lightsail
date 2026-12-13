@@ -171,6 +171,22 @@ class InstanceSettingsUpdate(BaseModel):
     startup_variables: dict[str, str] | None = None
 
 
+class BatchTrafficLimitItem(BaseModel):
+    credential_id: int = Field(gt=0)
+    region: str = Field(min_length=1, max_length=32)
+    name: str = Field(min_length=1, max_length=255)
+    monthly_limit_gb: float = Field(gt=0, allow_inf_nan=False)
+    auto_stop_on_limit: bool
+
+
+class BatchTrafficLimitsUpdate(BaseModel):
+    items: list[BatchTrafficLimitItem] = Field(min_length=1, max_length=500)
+
+
+class BatchTrafficLimitsOut(BaseModel):
+    items: list[BatchTrafficLimitItem]
+
+
 class ExternalNodeCreate(BaseModel):
     name: str = Field(min_length=1, max_length=128)
     region: str = Field(min_length=1, max_length=32)

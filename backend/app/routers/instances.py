@@ -12,8 +12,10 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.config import get_settings
 from app.deps import get_current_admin, get_current_user
-from app.models import InstanceSetting, OperationLog, User
+from app.models import AwsCredential, InstanceSetting, OperationLog, User
 from app.schemas import (
+    BatchTrafficLimitsUpdate,
+    BatchTrafficLimitsOut,
     ChangeIpResponse,
     CreateInstanceResponse,
     InstanceCreate,
@@ -1425,6 +1427,52 @@ async def delete_instance(
         raise HTTPException(status_code=400, detail=exc.message)
     finally:
         lock.release()
+
+
+@router.patch("/batch/traffic-limits", response_model=BatchTrafficLimitsOut)
+def batch_update_traffic_limits(
+    body: BatchTrafficLimitsUpdate,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> BatchTrafficLimitsOut:
+    # Sync route runs in FastAPI's worker pool. No AWS calls and no ORM session
+    # is shared between threads; the whole validated batch uses one transaction.
+    identities = [(item.credential_id, item.region, item.name) for item in body.items]
+    if len(set(identities)) != len(identities):
+        raise HTTPException(status_code=422, detail="批次包含重复设备")
+    credential_ids = {item.credential_id for item in body.items}
+    owned = {
+        row[0] for row in db.query(AwsCredential.id).filter(
+            AwsCredential.user_id == user.id, AwsCredential.id.in_(credential_ids)
+        ).all()
+    }
+    if owned != credential_ids:
+        raise HTTPException(status_code=403, detail="批次包含无权操作的凭证")
+    settings = {
+        (setting.credential_id, setting.region, setting.instance_name): setting
+        for setting in db.query(InstanceSetting).filter(
+            InstanceSetting.user_id == user.id,
+            InstanceSetting.credential_id.in_(credential_ids),
+        ).all()
+    }
+    try:
+        for item, identity in zip(body.items, identities):
+            setting = settings.get(identity)
+            if setting is None:
+                setting = InstanceSetting(
+                    user_id=user.id, credential_id=item.credential_id,
+                    region=item.region, instance_name=item.name,
+                )
+            setting.monthly_limit_gb = item.monthly_limit_gb
+            setting.auto_stop_on_limit = item.auto_stop_on_limit
+            db.add(setting)
+        _log(db, user.id, "batch_update_traffic_limits", None, None,
+             "success", f"批量保存 {len(body.items)} 台设备流量门限")
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    return BatchTrafficLimitsOut(items=body.items)
 
 
 @router.patch("/{region}/{name}/settings", response_model=InstanceOut)

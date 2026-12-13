@@ -136,26 +136,22 @@ def _sync_credential(db: Session, user: User, cred: AwsCredential) -> int:
     ym = current_year_month(now)
     count = 0
 
-    for r in regions:
-        region = r["name"]
-        try:
-            instances = ls.list_instances_in_region(ak, sk, region)
-        except ls.LightsailError as exc:
-            logger.warning(
-                "用户 %s 凭证 #%s 区域 %s 列实例失败: %s",
-                user.username,
-                cred.id,
-                region,
-                exc.message,
-            )
-            continue
-
-        # Worker threads only call AWS; all database access remains on this thread.
-        with ThreadPoolExecutor(max_workers=5) as pool:
-            metrics = {
-                inst["name"]: pool.submit(_fetch_instance_traffic, ak, sk, region, inst["name"], start, now)
-                for inst in instances if inst.get("name")
-            }
+    # Bounded regional discovery, then one shared metric pool across regions.
+    # Finish all network work before any database write can hold a SQLite lock.
+    discovered = []
+    with ThreadPoolExecutor(max_workers=5, thread_name_prefix="traffic-read") as pool:
+        scans = [(r["name"], pool.submit(ls.list_instances_in_region, ak, sk, r["name"])) for r in regions]
+        for region, future in scans:
+            try:
+                discovered.append((region, future.result()))
+            except ls.LightsailError as exc:
+                logger.warning("用户 %s 凭证 #%s 区域 %s 列实例失败: %s",
+                               user.username, cred.id, region, exc.message)
+        metrics = {
+            (region, inst["name"]): pool.submit(_fetch_instance_traffic, ak, sk, region, inst["name"], start, now)
+            for region, instances in discovered for inst in instances if inst.get("name")
+        }
+    for region, instances in discovered:
         for inst in instances:
             name = inst.get("name")
             if not name:
@@ -163,7 +159,7 @@ def _sync_credential(db: Session, user: User, cred: AwsCredential) -> int:
             try:
                 # Do not acquire a write lock before the potentially slow AWS metric requests.
                 known_ips.remember(db, user.id, cred.id, inst)
-                inn, out, days = metrics[name].result()
+                inn, out, days = metrics[(region, name)].result()
                 if days:
                     daily_traffic.upsert_days(db, user.id, cred.id, region, name, days, now)
                 upsert_traffic(db, user.id, cred.id, region, name, ym, inn, out)

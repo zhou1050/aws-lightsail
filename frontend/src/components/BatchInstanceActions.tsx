@@ -113,11 +113,12 @@ async function downloadDevices(devices: ReturnType<typeof deviceInfo>[], format:
 }
 
 export default function BatchInstanceActions({
-  selected, disabled, onUpdate,
+  selected, disabled, onUpdate, onUpdateMany,
 }: {
   selected: Instance[]
   disabled: boolean
   onUpdate: (instance: Instance, updates: Partial<Instance>) => void
+  onUpdateMany: (updates: { instance: Instance; changes: Partial<Instance> }[]) => void
 }) {
   const { user } = useAuth()
   const [form] = Form.useForm<Limits>()
@@ -235,6 +236,27 @@ export default function BatchInstanceActions({
     })))
     setRunning(true)
     try {
+      if (action === 'limit' && limits) {
+        const items = targets.map((row) => ({
+          credential_id: row.credential_id!, region: row.region, name: row.name,
+          ...limitSettings(row, limits),
+        }))
+        // One local transaction per <=500 devices, no per-device AWS lookups.
+        for (let offset = 0; offset < items.length; offset += 500) {
+          const chunk = items.slice(offset, offset + 500)
+          await api.patch('/instances/batch/traffic-limits', { items: chunk })
+          onUpdateMany(chunk.map((item, index) => ({
+            instance: targets[offset + index],
+            changes: { monthly_limit_gb: item.monthly_limit_gb, auto_stop_on_limit: item.auto_stop_on_limit },
+          })))
+          const first = offset
+          setResults((current) => current.map((result, index) => index >= first && index < first + chunk.length ? {
+            ...result, status: 'success',
+            detail: `流量门限已保存：${items[index].monthly_limit_gb} GB${limits.limit_mode === 'percent' ? `（月总量的 ${limits.limit_percent}%）` : ''} · ${items[index].auto_stop_on_limit ? '超限关机' : '仅告警'}`,
+          } : result))
+        }
+        return
+      }
       await runBatch(targets, async (row): Promise<Result> => {
         const params = { credential_id: row.credential_id }
         const url = `/instances/${encodeURIComponent(row.region)}/${encodeURIComponent(row.name)}`
@@ -289,12 +311,6 @@ export default function BatchInstanceActions({
             throw reason
           }
         }
-        if (action === 'limit' && limits) {
-          const settings = limitSettings(row, limits)
-          await api.patch(`${url}/settings`, settings, { params })
-          onUpdate(row, settings)
-          return { status: 'success', detail: `流量门限已保存：${settings.monthly_limit_gb} GB${limits.limit_mode === 'percent' ? `（月总量的 ${limits.limit_percent}%）` : ''} · ${settings.auto_stop_on_limit ? '超限关机' : '仅告警'}` }
-        }
         if (action === 'start' || action === 'stop' || action === 'reboot') {
           const { data } = await api.post<{ message: string }>(`${url}/${action}`, null, { params })
           onUpdate(row, { state: action === 'start' ? 'starting' : action === 'reboot' ? 'pending' : 'stopping' })
@@ -335,6 +351,9 @@ export default function BatchInstanceActions({
           setExportError(true)
         }
       }
+    } catch (error) {
+      const detail = action === 'limit' ? `请求结果未确认：${getErrorMessage(error)}；请刷新核对已保存的设置后再重试。` : '任务未能全部完成，请核对逐台结果后再重试。'
+      setResults((current) => current.map((result) => result.status === 'waiting' ? { ...result, status: 'error', detail } : result))
     } finally {
       executing.current = false
       setRunning(false)
@@ -393,9 +412,10 @@ export default function BatchInstanceActions({
           <Button loading={verifying} disabled={running || !passwordBatch.current} onClick={() => void retest()}>重新复测新密码</Button>
           {results.some((row) => row.verification) && <span>已复测 {results.filter((row) => row.verification && row.verification.status !== 'waiting').length} / {results.length} 台</span>}
         </Space>}
-        <p>已处理 {results.filter((result) => result.status !== 'waiting').length} / {results.length} 台{running ? '，请保持页面打开。' : '。'}</p>
+        <p>已处理 {results.filter((result) => result.status !== 'waiting').length} / {results.length} 台{running ? '，请保持页面打开。' : '。'}{action === 'limit' && <span> 成功 {results.filter((result) => result.status === 'success').length} 台 · 需核对 {results.filter((result) => result.status === 'error').length} 台</span>}</p>
         <Table
           size="small"
+          virtual={action === 'limit' && results.length > 50}
           pagination={false}
           scroll={{ y: 430, x: 650 }}
           expandable={action === 'exec' ? { expandedRowRender: (row) => <div>

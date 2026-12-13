@@ -1,6 +1,7 @@
 export type OperationMeta = { label: string; color: string }
 
 export const operationActionMeta: Record<string, OperationMeta> = {
+  batch_update_traffic_limits: { label: '批量设置流量门限', color: 'blue' },
   open_instance_ports: { label: '开放全部端口', color: 'orange' },
   test_instance_login: { label: '测试 SSH 登录', color: 'cyan' },
   verify_instance_password: { label: '复测登录密码', color: 'geekblue' },

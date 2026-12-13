@@ -558,6 +558,13 @@ export default function InstancesPage() {
             onUpdate={(instance, updates) => setData((current) => current.map((row) =>
               rowKey(row) === rowKey(instance) ? { ...row, ...updates } : row,
             ))}
+            onUpdateMany={(updates) => {
+              const byKey = new Map(updates.map(({ instance, changes }) => [rowKey(instance), changes]))
+              setData((current) => current.map((row) => {
+                const changes = byKey.get(rowKey(row))
+                return changes ? { ...row, ...changes } : row
+              }))
+            }}
           />
         </Space>
       </FilterBar>}
