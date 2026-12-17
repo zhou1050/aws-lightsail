@@ -840,3 +840,9 @@ class InstanceLoginTest(BaseModel):
 class InteractiveExecRequest(BaseModel):
     command: str = Field(min_length=1, max_length=8000)
     timeout_seconds: int = Field(default=600, ge=10, le=1200)
+
+
+class QuotaCaseMessageRequest(BaseModel):
+    region: str = Field(pattern=r"^[a-z]{2}(?:-[a-z]+)+-\d+$", max_length=40)
+    message: str = Field(min_length=1, max_length=8000)
+    confirm_send: bool = False

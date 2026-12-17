@@ -1,3 +1,4 @@
+import QuotaCaseMessages from './QuotaCaseMessages'
 import { Alert, Button, Checkbox, Descriptions, InputNumber, Modal, Select, Space, Table, Tag, Typography } from 'antd'
 import { useEffect, useRef, useState } from 'react'
 import dayjs from 'dayjs'
@@ -37,6 +38,7 @@ export default function QuotaRequests({ credentialId, label, initialRegion }: {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [submitted, setSubmitted] = useState<RequestRow | null>(null)
+  const [caseTarget, setCaseTarget] = useState<RequestRow | null>(null)
   const [closeTarget, setCloseTarget] = useState<RequestRow | null>(null)
   const [closeError, setCloseError] = useState('')
   const sequence = useRef(0)
@@ -66,10 +68,11 @@ export default function QuotaRequests({ credentialId, label, initialRegion }: {
   }
 
   useEffect(() => {
-    if (!open) return
+    if (!open) { setCaseTarget(null); return }
     setData({ quotas: [], requests: [], errors: [] })
     setSubmitted(null)
     setCloseTarget(null)
+    setCaseTarget(null)
     setCloseError('')
     setNotice('')
     setDesired(null)
@@ -126,6 +129,8 @@ export default function QuotaRequests({ credentialId, label, initialRegion }: {
   }
 
   return <>
+    {caseTarget && <QuotaCaseMessages key={`${credentialId}/${region}/${caseTarget.request_id}`} credentialId={credentialId}
+      requestId={caseTarget.request_id} region={region} label={label || 'AWS 凭证'} href={caseHref(caseTarget)} onClose={() => setCaseTarget(null)} />}
     <Button size="small" onClick={() => {
       setRegion(initialRegion || 'ap-northeast-1')
       setOpen(true)
@@ -144,7 +149,7 @@ export default function QuotaRequests({ credentialId, label, initialRegion }: {
           description="填写新的总配额（不是增加量）。Instances 配额单位为 vCPU，不是服务器台数。申请受理不代表已批准，处理中每 15 秒刷新。AWS 可能稍后建立工单；自动处理的申请可能没有工单号。" />
         <Space wrap>
           <Typography.Text>申请地区</Typography.Text>
-          <Select aria-label="申请地区" value={region} disabled={saving} style={{ width: 320 }}
+          <Select aria-label="申请地区" value={region} disabled={saving} style={{ width: 320, maxWidth: 'calc(100vw - 80px)' }}
             onChange={setRegion} showSearch optionFilterProp="label"
             options={(regions.some((r) => r.name === region) ? regions : [{ name: region }, ...regions])
               .map((r) => ({ value: r.name, label: formatRegionOption(r.name, r.display_name) }))} />
@@ -160,7 +165,7 @@ export default function QuotaRequests({ credentialId, label, initialRegion }: {
         <Space wrap align="start">
           <Space direction="vertical">
             <Typography.Text>配额项目</Typography.Text>
-            <Select aria-label="配额项目" value={quotaCode} style={{ width: 320 }} disabled={loading || saving}
+            <Select aria-label="配额项目" value={quotaCode} style={{ width: 320, maxWidth: 'calc(100vw - 80px)' }} disabled={loading || saving}
               onChange={(value) => { setQuotaCode(value); setDesired(null); setConfirmed(false) }}
               options={data.quotas.map((q) => ({ value: q.code, label: quotaLabel(q.code, q.name) }))} />
           </Space>
@@ -172,6 +177,7 @@ export default function QuotaRequests({ credentialId, label, initialRegion }: {
         </Space>
         {inProgress && <Alert type="warning" showIcon message={`该项目已有正在处理的申请：${inProgress.request_id}`}
           description={<Space wrap style={{ marginTop: 8 }}>
+            {inProgress.case_id && <Button size="small" onClick={() => setCaseTarget(inProgress)}>工单消息 / 回复</Button>}
             <Button size="small" href={caseHref(inProgress)} target="_blank" rel="noreferrer">查看 / 跟进工单</Button>
             <Button size="small" disabled={saving || loading} onClick={() => { setCloseTarget(inProgress); setCloseError('') }}>
               {inProgress.case_id ? '关闭工单 / 撤回指引' : '查看撤回指引'}
@@ -196,6 +202,7 @@ export default function QuotaRequests({ credentialId, label, initialRegion }: {
             { title: '工单标识（AWS CaseId）', dataIndex: 'case_id', render: (value: string | null) => value ? <Typography.Text copyable>{value}</Typography.Text> : 'AWS 尚未返回' },
             { title: '提交时间', dataIndex: 'created_at', render: (value?: string) => value ? dayjs(value).format('YYYY-MM-DD HH:mm') : '-' },
             { title: '操作', fixed: 'right', width: 180, render: (_, row) => <Space direction="vertical" size={4}>
+              {row.case_id && <Button size="small" onClick={() => setCaseTarget(row)}>工单消息 / 回复</Button>}
               <Button size="small" href={caseHref(row)} target="_blank" rel="noreferrer">{row.case_id ? '查看 / 跟进工单' : '前往 AWS 支持中心'}</Button>
               {pending(row) && <Button size="small" danger={!!row.case_id} disabled={saving || loading}
                 onClick={() => { setCloseTarget(row); setCloseError('') }}>

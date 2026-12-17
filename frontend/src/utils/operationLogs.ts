@@ -29,6 +29,7 @@ export const operationActionMeta: Record<string, OperationMeta> = {
   add_credentials: { label: '新增 AWS 凭证', color: 'blue' },
   delete_credentials: { label: '删除 AWS 凭证', color: 'red' },
   interactive_exec: { label: '交互执行命令', color: 'blue' },
+  reply_quota_case: { label: '回复配额工单', color: 'blue' },
   close_quota_case: { label: '关闭配额支持工单', color: 'orange' },
   request_quota_increase: { label: '提交配额申请', color: 'blue' },
   refresh_quotas: { label: '刷新配额', color: 'green' },

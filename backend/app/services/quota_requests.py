@@ -168,3 +168,80 @@ def close_case(access_key: str, secret_key: str, region: str, request_id: str) -
         raise ls.LightsailError("工单关闭结果未确认，请前往 AWS 支持中心核对后再操作。") from exc
     return {"request_id": request_id, "already_closed": False,
             "message": "AWS 已确认支持工单关闭。关闭工单不等于配额已撤回；请刷新申请记录，待旧申请结束后再申请。"}
+
+
+def _communication_error(exc: Exception, sending: bool = False) -> ls.LightsailError:
+    code = exc.response.get("Error", {}).get("Code", "") if isinstance(exc, ClientError) else ""
+    if code == "SubscriptionRequiredException":
+        return ls.LightsailError(
+            "当前账户的支持计划不支持 AWS Support API。控制台可用不代表 API 可用；请前往 AWS 工单查看和回复。",
+            code="SupportPlanRequired",
+        )
+    if code in {"AccessDenied", "AccessDeniedException"}:
+        permission = "support:DescribeCases、support:AddCommunicationToCase" if sending else "support:DescribeCases、support:DescribeCommunications"
+        return ls.LightsailError(f"AWS 工单权限不足，需要 {permission} 权限。", code="AccessDenied")
+    if code == "CaseIdNotFound":
+        return ls.LightsailError("AWS 未找到该工单，请刷新配额记录或前往支持中心核对。", code="CaseNotFound")
+    if sending:
+        return ls.LightsailError("发送结果未确认，请先刷新消息并在 AWS 核对，避免重复发送。", code="CommunicationUnknown")
+    return ls.LightsailError("工单消息暂时无法读取，请重试或前往 AWS 支持中心查看。", code="SupportReadFailed")
+
+
+def _communication_case(access_key: str, secret_key: str, region: str, request_id: str):
+    # Resolve only the case bound by AWS to this account's Lightsail request.
+    client = client_for(access_key, secret_key, region)
+    try:
+        raw = client.get_requested_service_quota_change(RequestId=request_id)["RequestedQuota"]
+    except (ClientError, BotoCoreError) as exc:
+        raise _error(exc, "GetRequestedServiceQuotaChange") from exc
+    if raw.get("ServiceCode") != "lightsail":
+        raise ls.LightsailError("该申请不属于 Lightsail，不能从此处访问工单。")
+    identifier = raw.get("CaseId")
+    if not identifier:
+        raise ls.LightsailError("AWS 尚未建立该申请的工单，请刷新申请记录。")
+    support = support_client_for(access_key, secret_key)
+    try:
+        lookup = {"displayId": identifier} if identifier.isdigit() else {"caseIdList": [identifier]}
+        response = support.describe_cases(**lookup, includeResolvedCases=True, includeCommunications=False)
+        cases = [case for case in response.get("cases", []) if identifier in {case.get("caseId"), case.get("displayId")}]
+        if len(cases) != 1 or not cases[0].get("caseId"):
+            raise ls.LightsailError("未能唯一匹配该申请对应的 AWS 工单，请前往支持中心核对。")
+    except (ClientError, BotoCoreError) as exc:
+        raise _communication_error(exc) from exc
+    return support, cases[0]
+
+
+def communications(access_key: str, secret_key: str, region: str, request_id: str, next_token: str | None = None) -> dict:
+    support, case = _communication_case(access_key, secret_key, region, request_id)
+    try:
+        page = support.describe_communications(
+            caseId=case["caseId"], maxResults=50,
+            **({"nextToken": next_token} if next_token else {}),
+        )
+    except (ClientError, BotoCoreError) as exc:
+        raise _communication_error(exc) from exc
+    return {
+        "case": {"display_id": case.get("displayId"), "subject": case.get("subject"), "status": case.get("status")},
+        "communications": [{
+            "body": row.get("body", ""), "submitted_by": row.get("submittedBy", ""),
+            "created_at": row.get("timeCreated", ""),
+            "attachments": [item.get("fileName", "") for item in (row.get("attachments") or row.get("attachmentSet") or [])],
+        } for row in page.get("communications", [])],
+        "next_token": page.get("nextToken") or None,
+    }
+
+
+def send_communication(access_key: str, secret_key: str, region: str, request_id: str, message: str) -> dict:
+    if not message.strip() or len(message) > 8000:
+        raise ls.LightsailError("请输入 1–8000 字符的消息。")
+    support, case = _communication_case(access_key, secret_key, region, request_id)
+    if case.get("status") == "resolved":
+        raise ls.LightsailError("工单已解决，当前仅支持查看；如需重新打开，请前往 AWS 支持中心。")
+    # READ_CONFIG also disables SDK retries: never replay a possibly delivered message.
+    try:
+        result = support.add_communication_to_case(caseId=case["caseId"], communicationBody=message)
+    except (ClientError, BotoCoreError) as exc:
+        raise _communication_error(exc, sending=True) from exc
+    if result.get("result") is not True:
+        raise ls.LightsailError("AWS 未确认发送成功，请刷新消息并核对后再操作。", code="CommunicationUnknown")
+    return {"message": "AWS 已确认消息发送成功。"}

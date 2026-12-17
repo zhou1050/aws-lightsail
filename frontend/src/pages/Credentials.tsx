@@ -93,6 +93,7 @@ export default function CredentialsPage() {
       <Card title={`已绑定（${items.length}）`} loading={loading}>
         <Table
           rowKey="id"
+          scroll={{ x: 850 }}
           dataSource={items}
           pagination={false}
           columns={[

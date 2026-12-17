@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -10,6 +10,7 @@ from app.schemas import (
     AccountPlanUpgradeRequest,
     QuotaIncreaseRequest,
     QuotaCaseCloseRequest,
+    QuotaCaseMessageRequest,
     CredentialCreate,
     CredentialItem,
     CredentialOut,
@@ -579,3 +580,46 @@ def credit_balance(
     cred, _, _ = _owned_credential(db, user, credential_id)
     response.headers["Cache-Control"] = "no-store"
     return billing_snapshots.read(db, user.id, cred)
+
+
+@router.get("/{credential_id}/quota-requests/{request_id}/communications")
+def get_quota_communications(
+    credential_id: int, request_id: str, response: Response,
+    region: str = Query(pattern=r"^[a-z]{2}(?:-[a-z]+)+-\d+$", max_length=40),
+    next_token: str | None = Query(default=None, max_length=16384),
+    user: User = Depends(get_current_admin), db: Session = Depends(get_db),
+) -> dict:
+    _, ak, sk = _owned_credential(db, user, credential_id)
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return quota_requests.communications(ak, sk, region, request_id, next_token)
+    except ls.LightsailError as exc:
+        raise HTTPException(status_code=403 if exc.code in {"AccessDenied", "SupportPlanRequired"} else 400, detail=exc.message) from exc
+
+
+@router.post("/{credential_id}/quota-requests/{request_id}/communications")
+def send_quota_communication(
+    credential_id: int, request_id: str, body: QuotaCaseMessageRequest,
+    user: User = Depends(get_current_admin), db: Session = Depends(get_db),
+) -> dict:
+    if not body.confirm_send:
+        raise HTTPException(status_code=400, detail="请确认向当前凭证对应的 AWS 工单发送消息")
+    _, ak, sk = _owned_credential(db, user, credential_id)
+    lock = instance_operation_lock(user.id, credential_id, body.region, "quota-case-" + request_id)
+    if not lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="该工单正在处理，请稍后刷新消息")
+    try:
+        result = quota_requests.send_communication(ak, sk, body.region, request_id, body.message)
+        # Never log correspondence text, which can contain account details or secrets.
+        try:
+            db.add(OperationLog(user_id=user.id, action="reply_quota_case", region=body.region,
+                                target=request_id, status="success", message=f"已发送工单消息 (credential=#{credential_id})"))
+            db.commit()
+        except Exception:
+            db.rollback()
+            result["message"] += " 操作日志暂未保存，发送结果以上述 AWS 确认为准。"
+        return result
+    except ls.LightsailError as exc:
+        raise HTTPException(status_code=403 if exc.code in {"AccessDenied", "SupportPlanRequired"} else 400, detail=exc.message) from exc
+    finally:
+        lock.release()
