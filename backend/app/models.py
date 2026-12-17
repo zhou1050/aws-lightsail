@@ -379,3 +379,14 @@ class InstanceKnownIp(Base):
     instance_stamp: Mapped[str] = mapped_column(String(256), nullable=False)
     public_ip: Mapped[str] = mapped_column(String(64), nullable=False)
     seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class SavedBatchScript(Base):
+    __tablename__ = "saved_batch_scripts"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(60), nullable=False)
+    # Keep the initial physical column name for existing installations. Content is plain text.
+    command: Mapped[str] = mapped_column("command_enc", Text, nullable=False)
+    timeout_seconds: Mapped[int] = mapped_column(Integer, default=60)
+    concurrency: Mapped[int] = mapped_column(Integer, default=3)

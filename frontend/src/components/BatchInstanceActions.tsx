@@ -1,5 +1,6 @@
 import { limitSettings, type LimitInput } from '../utils/trafficLimit'
 import { suggestsInteractive } from '../utils/commandMode'
+import SavedScripts, { type SavedScript } from './SavedScripts'
 import BatchInteractive from './BatchInteractive'
 import { Alert, Button, Form, Input, InputNumber, Checkbox, Modal, Radio, Space, Switch, Table, Tag } from 'antd'
 import { useEffect, useRef, useState } from 'react'
@@ -361,6 +362,9 @@ export default function BatchInstanceActions({
   }
 
   return <>
+    {user?.is_admin && <SavedScripts disabled={disabled || running || !selected.some((row) => canChangePassword(row) && row.root_password_saved)}
+      onUse={(script: SavedScript) => { setResults([]); setAction('exec'); execForm.resetFields(); execForm.setFieldsValue(script) }}
+      />}
     <Space wrap>
       {user?.is_admin && <>
         <BatchInteractive selected={selected} disabled={disabled} launch={interactiveLaunch} />
@@ -441,6 +445,7 @@ export default function BatchInstanceActions({
         <p>将处理 {targets.length} 台实例。{targets.length < selected.length
           ? `另有 ${selected.length - targets.length} 台因当前状态或系统不适用而跳过。` : ''}</p>
         {(action === 'stop' || action === 'reboot') && <Alert type="warning" showIcon message="将对适用的已选设备提交电源操作，可能中断正在运行的服务。" />}
+        {action === 'exec' && <SavedScripts onUse={(script) => execForm.setFieldsValue(script)} current={() => execForm.getFieldsValue()} />}
         {action === 'exec' && <Form form={execForm} preserve={false} layout="vertical" initialValues={{ timeout_seconds: 60, concurrency: 3 }}>
           <Alert type="warning" showIcon message="以每台设备已保存的 root 密码执行相同脚本 / 命令"
             description="此入口适用于无需输入的脚本；需要回答安装提示请使用“批量交互执行”。仅处理运行中、已保存密码且有公网 IP 的 Linux 设备。命令会直接执行；请核对已选设备和脚本。逐台完成后展开结果可查看 stdout / stderr；每路最多保留 64KB。请保持页面打开，网络失败时先核对执行情况，避免重复执行。" />

@@ -22,6 +22,7 @@ from app.routers import (
     organization,
     sni,
     startup_script,
+    saved_scripts,
     users,
     terminal,
 )
@@ -95,6 +96,7 @@ app.include_router(logs.router, prefix="/api")
 app.include_router(sni.router, prefix="/api")
 app.include_router(consistency.router, prefix="/api")
 app.include_router(startup_script.router, prefix="/api")
+app.include_router(saved_scripts.router, prefix="/api")
 
 
 @app.get("/api/health")

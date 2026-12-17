@@ -1,7 +1,7 @@
 import { usePageCacheState } from '../hooks/usePageCacheState'
 import { useAuth } from '../auth/AuthContext'
 import InstanceIp from './InstanceIp'
-import { Alert, Button, Card, Col, Grid, List, Progress, Modal, Row, Segmented, Select, Space, Statistic, Table, Tag, Typography } from 'antd'
+import { Alert, Button, Card, Col, Collapse, Grid, List, Progress, Modal, Row, Segmented, Select, Space, Statistic, Table, Tag, Typography } from 'antd'
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, Legend, XAxis, YAxis } from 'recharts'
@@ -109,6 +109,7 @@ export default function DashboardUsage({ instances, traffic, refreshToken }: { i
       {Number(c.net) !== Number(c.before_credits) && <Typography.Text type="secondary" className="dashboard-meta">（抵扣前 {money(c.before_credits, c.currency)}）</Typography.Text>}</span>) : '暂无该月数据，请更新账单'
   }
 
+  const [showStopped, setShowStopped] = useState(false)
   const instanceByKey = new Map(instances.map((instance) => [key(instance), instance]))
   const currentIp = (row: { credential_id?: number | null; region: string; name: string }) => <InstanceIp instance={instanceByKey.get(key(row))} />
   const existing = new Set(instances.map(key))
@@ -126,7 +127,8 @@ export default function DashboardUsage({ instances, traffic, refreshToken }: { i
       today_gb: r.total_gb, total_gb: null, limit_gb: null, ratio: null, remaining: null }))
   const allRank = mode === 'today' ? [...rankRows, ...onlyDaily] : rankRows
   const score = (r: (typeof allRank)[number]) => mode === 'today' ? r.today_gb : mode === 'ratio' ? r.ratio : r.total_gb
-  const top = [...allRank].filter((r) => score(r) !== null).sort((a, b) => (score(b) || 0) - (score(a) || 0)).slice(0, 10)
+  const stoppedAtLimit = (row: { name: string; region: string; credential_id?: number | null; ratio: number | null }) => row.ratio !== null && row.ratio >= 1 && instanceByKey.get(key(row))?.state === 'stopped'
+  const top = [...allRank].filter((r) => score(r) !== null && (showStopped || !stoppedAtLimit(r))).sort((a, b) => (score(b) || 0) - (score(a) || 0)).slice(0, 10)
   const warnings = rankRows.filter((r) => r.ratio !== null && r.ratio >= 0.8).sort((a, b) => (b.ratio || 0) - (a.ratio || 0))
   const monthTotal = (traffic?.instances || []).reduce((sum, r) => sum + r.total_gb, 0)
   const todayRow = daily?.days.find((r) => r.day === daily.today)
@@ -140,6 +142,8 @@ export default function DashboardUsage({ instances, traffic, refreshToken }: { i
     chartMap.set(row.day, point)
   }
   const chartRows = [...chartMap.values()].sort((a, b) => String(a.day).localeCompare(String(b.day)))
+  const stoppedWarnings = warnings.filter(stoppedAtLimit)
+  const activeWarnings = warnings.filter((row) => !stoppedAtLimit(row))
   const columns = [
     { title: '服务器', render: (_: unknown, r: (typeof top)[number]) => <Space wrap size={[8, 0]}>
       <Link to={href(r)}>{r.name}</Link>
@@ -201,10 +205,13 @@ export default function DashboardUsage({ instances, traffic, refreshToken }: { i
         <Tag color="error">95% 起高风险</Tag><Tag>未配置 / 无数据</Tag>
       </Space>
       <Typography.Paragraph type="secondary">按平台自设月门限判断，80% 预警、95% 加强提醒；站外通知沿用“面板与集成”中配置的通知渠道。同一月同一级通知不重复发送。</Typography.Paragraph>
-      {mobile ? mobileRanks(warnings, '暂无达到 80% 门限的实例') : <Table size="small" rowKey={key} dataSource={warnings} columns={columns} pagination={{ pageSize: 10, hideOnSinglePage: true }} scroll={{ x: 1050 }}
+      {mobile ? mobileRanks(activeWarnings, '暂无达到 80% 门限的实例') : <Table size="small" rowKey={key} dataSource={activeWarnings} columns={columns} pagination={{ pageSize: 10, hideOnSinglePage: true }} scroll={{ x: 1050 }}
         locale={{ emptyText: '暂无已采集且达到 80% 门限的现有实例' }} />}
+      {!!stoppedWarnings.length && <Collapse size="small" ghost style={{ marginTop: 4 }}
+        items={[{ key: 'stopped', label: `已达门限且已停机（${stoppedWarnings.length} 台）`,
+          children: mobile ? mobileRanks(stoppedWarnings, '暂无') : <Table size="small" rowKey={key} dataSource={stoppedWarnings} columns={columns} pagination={{ pageSize: 10, hideOnSinglePage: true }} scroll={{ x: 1050 }} /> }]} />}
     </Card>
-    <Card title="单服务器流量 Top 10">
+    <Card title="单服务器流量 Top 10" extra={<Button size="small" type="link" onClick={() => setShowStopped(!showStopped)}>{showStopped ? '隐藏已达门限停机设备' : '包含已达门限停机设备'}</Button>}>
       <Segmented block aria-label="Top 10 排序" style={{ marginBottom: 16 }} value={mode} onChange={(v) => setMode(String(v))}
         options={[{ value: 'month', label: '本月用量' }, { value: 'today', label: '今日用量' }, { value: 'ratio', label: '门限占比' }]} />
       {mobile ? mobileRanks(top, '暂无已采集流量') : <Table size="small" rowKey={key} dataSource={top} columns={columns} pagination={false} scroll={{ x: 1050 }}
