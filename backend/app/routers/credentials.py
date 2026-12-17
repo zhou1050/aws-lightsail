@@ -554,12 +554,16 @@ def close_quota_case(
         raise HTTPException(status_code=409, detail="正在处理该工单，请稍后刷新状态")
     try:
         result = quota_requests.close_case(ak, sk, body.region, request_id)
-        db.add(OperationLog(
-            user_id=user.id, action="close_quota_case", region=body.region,
-            target=request_id, status="success",
-            message=f"{result['message']} (credential=#{credential_id})",
-        ))
-        db.commit()
+        try:
+            db.add(OperationLog(
+                user_id=user.id, action="close_quota_case", region=body.region,
+                target=request_id, status="success",
+                message=f"{result['message']} (credential=#{credential_id})",
+            ))
+            db.commit()
+        except Exception:
+            db.rollback()
+            result["message"] += " 操作日志暂未保存，工单关闭结果以 AWS 确认为准。"
         return result
     except ls.LightsailError as exc:
         db.add(OperationLog(
@@ -567,7 +571,7 @@ def close_quota_case(
             target=request_id, status="error", message=f"{exc.message} (credential=#{credential_id})",
         ))
         db.commit()
-        raise HTTPException(status_code=403 if exc.code == "AccessDenied" else 400, detail=exc.message) from exc
+        raise HTTPException(status_code=403 if exc.code in {"AccessDenied", "SupportPlanRequired"} else 400, detail=exc.message) from exc
     finally:
         lock.release()
 

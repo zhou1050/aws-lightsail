@@ -198,7 +198,7 @@ class QuotaCaseCloseTests(unittest.TestCase):
         self.support.resolve_case.assert_not_called()
 
     def test_no_case_and_finished_requests_do_not_close(self):
-        for status, case in [("PENDING", None), ("APPROVED", "12345"), ("UNKNOWN", "12345")]:
+        for status, case in [("PENDING", None), ("APPROVED", None), ("UNKNOWN", None)]:
             self.raw.update(Status=status, CaseId=case)
             with self.assertRaises(LightsailError): self.close()
         self.support.resolve_case.assert_not_called()
@@ -265,3 +265,21 @@ class QuotaCaseCloseTests(unittest.TestCase):
             stub.add_response("resolve_case", {"initialCaseStatus": "pending-amazon", "finalCaseStatus": "resolved"}, {"caseId": "case-opaque"})
             with patch.object(service, "support_client_for", return_value=client): self.close()
             stub.assert_no_pending_responses()
+
+
+class CloseCaseAfterQuotaFinishedTests(unittest.TestCase):
+    setUp = QuotaCaseCloseTests.setUp
+    close = QuotaCaseCloseTests.close
+    def test_approved_quota_does_not_prevent_closing_open_support_case(self):
+        self.raw["Status"] = "APPROVED"
+        result = self.close()
+        self.assertEqual(result["case_status"], "resolved")
+        self.support.resolve_case.assert_called_once_with(caseId="case-opaque")
+
+    def test_unknown_quota_state_uses_actual_support_case_state(self):
+        self.raw["Status"] = "UNKNOWN"
+        self.support.describe_cases.return_value["cases"][0]["status"] = "resolved"
+        result = self.close()
+        self.assertTrue(result["already_closed"])
+        self.assertEqual(result["case_status"], "resolved")
+        self.support.resolve_case.assert_not_called()

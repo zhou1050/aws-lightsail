@@ -3,15 +3,15 @@ import { useEffect, useRef, useState } from 'react'
 import api, { getErrorMessage } from '../api/client'
 import { copyTerminalLog as copyText } from '../utils/terminalLogs'
 
-const statusLabels: Record<string, string> = { 'pending-amazon': '等待 AWS 回复', 'pending-customer': '等待客户补充', 'work-in-progress': '处理中', unassigned: '待受理', resolved: '已解决', reopened: '已重新打开' }
+const statusLabels: Record<string, string> = { 'pending-amazon': '等待 AWS 回复', 'pending-customer': '等待客户补充', 'work-in-progress': '处理中', unassigned: '待受理', resolved: '已关闭（已解决）', reopened: '已重新打开' }
 interface Communication { body: string; submitted_by: string; created_at: string; attachments: string[] }
 interface Conversation {
   case: { display_id?: string; subject?: string; status?: string }
   communications: Communication[]
   next_token: string | null
 }
-export default function QuotaCaseMessages({ credentialId, requestId, region, label, href, onClose }: {
-  credentialId: number; requestId: string; region: string; label: string; href: string; onClose: () => void
+export default function QuotaCaseMessages({ credentialId, requestId, region, label, href, closed, onRequestClose, onClose }: {
+  credentialId: number; requestId: string; region: string; label: string; href: string; closed: boolean; onRequestClose: () => void; onClose: () => void
 }) {
   const [data, setData] = useState<Conversation | null>(null)
   const [draft, setDraft] = useState('')
@@ -23,6 +23,7 @@ export default function QuotaCaseMessages({ credentialId, requestId, region, lab
   const sequence = useRef(0)
   const reading = useRef(false)
   const writing = useRef(false)
+  const isResolved = closed || data?.case.status === 'resolved'
   const url = `/credentials/${credentialId}/quota-requests/${encodeURIComponent(requestId)}/communications`
   const load = async (token?: string) => {
     if (reading.current) return
@@ -41,7 +42,7 @@ export default function QuotaCaseMessages({ credentialId, requestId, region, lab
   }
   useEffect(() => { void load(); return () => { sequence.current++ } }, [])
   const send = async () => {
-    if (writing.current || !confirmed || !draft.trim() || !data || data.case.status === 'resolved') return
+    if (writing.current || !confirmed || !draft.trim() || !data || isResolved) return
     writing.current = true; setSending(true); setError(''); setNotice('')
     try {
       const result = await api.post<{ message: string }>(url, { region, message: draft, confirm_send: true })
@@ -62,8 +63,9 @@ export default function QuotaCaseMessages({ credentialId, requestId, region, lab
     <Space wrap size={[6, 4]} style={{ marginBottom: 8 }}>
       <Typography.Text strong>{data?.case.subject || 'AWS 配额支持工单'}</Typography.Text>
       {data?.case.display_id && <Typography.Text copyable>{data.case.display_id}</Typography.Text>}
-      {data?.case.status && <Tag>{statusLabels[data.case.status] || data.case.status}</Tag>}
+      {(data?.case.status || closed) && <Tag color={isResolved ? 'default' : 'blue'}>{isResolved ? '已关闭（已解决）' : statusLabels[data!.case.status!] || data!.case.status}</Tag>}
       <Button size="small" loading={loading} disabled={sending} onClick={() => void load()}>刷新消息</Button>
+      <Button size="small" danger disabled={sending || isResolved} onClick={onRequestClose}>{isResolved ? '工单已关闭' : '关闭工单'}</Button>
       <Button size="small" href={href} target="_blank" rel="noreferrer">前往 AWS 工单</Button>
     </Space>
     {error && <Alert type="warning" showIcon message={error} style={{ marginBottom: 8 }} />}
@@ -81,12 +83,12 @@ export default function QuotaCaseMessages({ credentialId, requestId, region, lab
         </div></List.Item>} />
     </div>
     {data?.next_token && <Button size="small" loading={loading} disabled={sending} onClick={() => void load(data.next_token!)}>加载更早消息</Button>}
-    {data?.case.status === 'resolved' && <Typography.Paragraph type="secondary">工单已解决，当前仅查看消息；重新打开请前往 AWS 支持中心。</Typography.Paragraph>}
+    {isResolved && <Typography.Paragraph type="secondary">工单已解决，当前仅查看消息；重新打开请前往 AWS 支持中心。</Typography.Paragraph>}
     <Input.TextArea aria-label="工单补充说明" value={draft} maxLength={8000} showCount autoSize={{ minRows: 3, maxRows: 8 }} disabled={sending}
       placeholder="填写给 AWS 的补充说明，最多 8000 字符" onChange={(event) => { setDraft(event.target.value); setConfirmed(false); setNotice('') }} />
     <Space wrap size={[8, 4]} style={{ marginTop: 24 }}>
-      <Checkbox checked={confirmed} disabled={sending || !data || data.case.status === 'resolved'} onChange={(event) => setConfirmed(event.target.checked)}>确认发送至当前凭证的工单</Checkbox>
-      <Button size="small" type="primary" loading={sending} disabled={!confirmed || !draft.trim() || !data || loading || data.case.status === 'resolved'} onClick={() => void send()}>发送消息</Button>
+      <Checkbox checked={confirmed} disabled={sending || !data || isResolved} onChange={(event) => setConfirmed(event.target.checked)}>确认发送至当前凭证的工单</Checkbox>
+      <Button size="small" type="primary" loading={sending} disabled={!confirmed || !draft.trim() || !data || loading || isResolved} onClick={() => void send()}>发送消息</Button>
       <Button size="small" disabled={!draft.trim() || sending} onClick={() => void copy()}>复制待发送内容</Button>
     </Space>
   </Modal>

@@ -127,10 +127,8 @@ def close_case(access_key: str, secret_key: str, region: str, request_id: str) -
     if raw.get("ServiceCode") != "lightsail":
         raise ls.LightsailError("该申请不属于 Lightsail，不能从此处关闭工单。")
     if raw.get("Status") == "CASE_CLOSED":
-        return {"request_id": request_id, "already_closed": True,
+        return {"request_id": request_id, "already_closed": True, "case_status": "resolved",
                 "message": "AWS 显示工单已关闭，请刷新配额状态确认能否重新申请。"}
-    if raw.get("Status") not in {"PENDING", "CASE_OPENED"}:
-        raise ls.LightsailError("申请已结束或状态未知，请刷新记录后核对，无需关闭工单。")
     case_id = raw.get("CaseId")
     if not case_id:
         raise ls.LightsailError("AWS 尚未建立工单；没有可关闭的工单，请等待或联系 AWS 支持。")
@@ -148,7 +146,7 @@ def close_case(access_key: str, secret_key: str, region: str, request_id: str) -
             raise ls.LightsailError("未能唯一匹配 AWS 工单，未执行关闭；请到 AWS 支持中心核对。")
         case = cases[0]
         if case.get("status") == "resolved":
-            return {"request_id": request_id, "already_closed": True,
+            return {"request_id": request_id, "already_closed": True, "case_status": "resolved",
                     "message": "支持工单已关闭，但配额申请状态可能尚未同步，请刷新记录。"}
         result = support.resolve_case(caseId=case["caseId"])
         if result.get("finalCaseStatus") != "resolved":
@@ -157,7 +155,7 @@ def close_case(access_key: str, secret_key: str, region: str, request_id: str) -
         code = exc.response.get("Error", {}).get("Code", "") if isinstance(exc, ClientError) else ""
         if code == "SubscriptionRequiredException":
             raise ls.LightsailError(
-                "当前账户的支持计划不允许调用 AWS Support API，未通过接口关闭工单。请点击“前往 AWS 工单”，在支持中心回复撤回申请并处理关闭。",
+                "当前账户的支持计划不允许调用 AWS Support API，未通过接口关闭工单。请点击“前往 AWS 工单”，在支持中心点击“解决工单”关闭。",
                 code="SupportPlanRequired",
             ) from exc
         if code in {"AccessDenied", "AccessDeniedException"}:
@@ -166,7 +164,7 @@ def close_case(access_key: str, secret_key: str, region: str, request_id: str) -
                 code="AccessDenied",
             ) from exc
         raise ls.LightsailError("工单关闭结果未确认，请前往 AWS 支持中心核对后再操作。") from exc
-    return {"request_id": request_id, "already_closed": False,
+    return {"request_id": request_id, "already_closed": False, "case_status": "resolved",
             "message": "AWS 已确认支持工单关闭。关闭工单不等于配额已撤回；请刷新申请记录，待旧申请结束后再申请。"}
 
 
