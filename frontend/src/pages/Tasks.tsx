@@ -3,7 +3,7 @@ import { Alert, Button, Pagination, Select, Space, Table, Tag, message } from 'a
 import { useSearchParams } from 'react-router-dom'
 import api, { getErrorMessage } from '../api/client'
 
-const kinds = { diagnose: 'SSH 巡检', asset_report: '资产核对报表', asset_sync: '同步资产档案', komari_refresh: '刷新 Komari 指标' }
+const kinds = { diagnose: 'SSH 巡检', program_scan: '程序识别', asset_report: '资产核对报表', asset_sync: '同步资产档案', komari_refresh: '刷新 Komari 指标' }
 const states: Record<string, string> = {
   queued: '排队', running: '运行中', succeeded: '成功', failed: '失败', cancelled: '已取消', unknown: '结果未知',
 }
@@ -42,15 +42,15 @@ export default function TasksPage() {
     setOptions([])
     setTargets([])
     if (kind !== 'asset_sync') {
-      const path = kind === 'diagnose' ? '/server-ops' : '/assets'
+      const path = ['diagnose', 'program_scan'].includes(kind) ? '/server-ops' : '/assets'
       const requestOptions = { signal: controller.signal }
       void Promise.all([api.get(path, requestOptions),
         kind === 'komari_refresh' ? api.get('/komari/bindings', requestOptions) : undefined])
         .then(([{ data }, bindings]) => {
-        const rows = kind === 'diagnose' ? data : bindings ? data.assets.filter(
+        const rows = ['diagnose', 'program_scan'].includes(kind) ? data : bindings ? data.assets.filter(
           (row: { asset_id: number }) => row.asset_id in bindings.data) : data.assets
         setOptions(rows.map((row: { id: number; asset_id: number; name: string; region: string }) =>
-          ({ label: row.name + ' · ' + row.region, value: kind === 'diagnose' ? row.id : row.asset_id })))
+          ({ label: row.name + ' · ' + row.region, value: ['diagnose', 'program_scan'].includes(kind) ? row.id : row.asset_id })))
       }).catch(error => { if (!controller.signal.aborted) message.error(getErrorMessage(error)) })
     }
     return () => controller.abort()

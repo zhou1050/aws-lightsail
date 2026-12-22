@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     database_url: str = "sqlite:////data/app.db"
     komari_url: str = ""
     komari_api_key: SecretStr = SecretStr("")
+    program_scan_enabled: bool = True
     task_worker_enabled: bool = True
     task_parallelism: int = Field(default=4, ge=1, le=16)
     collect_interval_minutes: int = 5

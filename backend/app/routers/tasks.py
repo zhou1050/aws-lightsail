@@ -10,7 +10,7 @@ from app.asset_models import Asset
 from app.database import SessionLocal, get_db
 from app.deps import get_current_admin
 from app.models import InstanceSetting, ServerOpsProfile, User, utcnow
-from app.routers import assets, komari, server_ops
+from app.routers import assets, komari, program_inventory, server_ops
 from app.komari_models import KomariBinding
 from app.services.task_queue import write_lock
 from app.task_models import TaskItem, TaskJob
@@ -20,7 +20,7 @@ router = APIRouter(prefix="/tasks", tags=["tasks"])
 
 class Submission(BaseModel):
     request_key: str = Field(min_length=8, max_length=80, pattern=r"^[a-zA-Z0-9_-]+$")
-    kind: Literal["diagnose", "asset_report", "asset_sync", "komari_refresh"]
+    kind: Literal["diagnose", "asset_report", "asset_sync", "komari_refresh", "program_scan"]
     target_ids: list[int] = Field(default_factory=list, max_length=500)
 
 
@@ -56,7 +56,7 @@ def create_job(db, user, body, retry_of=None):
         if (existing.kind, existing.snapshot, existing.retry_of) != (body.kind, ids, retry_of):
             raise HTTPException(409, "此提交编号已用于另一任务")
         return {"id": existing.id}
-    if body.kind == "diagnose":
+    if body.kind in ("diagnose", "program_scan"):
         targets = dict(db.execute(select(ServerOpsProfile.id, ServerOpsProfile.setting_id).join(InstanceSetting)
                                   .where(InstanceSetting.user_id == user.id, ServerOpsProfile.id.in_(ids))).all())
     elif body.kind == "komari_refresh":
@@ -183,6 +183,13 @@ def execute_job(claim):
                 InstanceSetting.id == asset.setting_id, InstanceSetting.user_id == user.id,
                 InstanceSetting.created_at == asset.setting_created_at))
             return "succeeded", None, {"legacy_present": live is not None, "aws": asset.source == "aws"}, False
+        if claim.kind == "program_scan":
+            try:
+                return program_inventory.scan_job(db, user, claim.target_id)
+            except HTTPException as exc:
+                if exc.status_code == 404:
+                    return "failed", "target_missing", None, False
+                raise
         if claim.kind == "diagnose":
             try:
                 report = server_ops.execute(db, user, claim.target_id, notify=False)

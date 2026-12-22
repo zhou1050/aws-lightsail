@@ -41,12 +41,29 @@ function Diagnosis({ report, compact = false }: { report: Report; compact?: bool
   </Space>
 }
 type Profile = { id: number; source: string; name: string; region: string; node_id?: number; checked_at?: string; scheduled: boolean; summary?: Report }
+type ProgramRevision = { id: number; observed_at: string; metadata: Record<string, unknown>; changes: Record<string, unknown> }
+
 export default function ServerOpsPage() {
   const [rows, setRows] = useState<Profile[]>([])
   const [instances, setInstances] = useState<Instance[]>([])
   const [external, setExternal] = useState<ExternalNode[]>([])
   const [nodes, setNodes] = useState<V2Node[]>([])
   const [terminal, setTerminal] = useState<Profile>()
+  const [programs, setPrograms] = useState<ProgramRevision[]>()
+  const [scanTask, setScanTask] = useState<number>()
+  async function inspectPrograms(id: number) {
+    try {
+      const { data } = await api.get<{ history: ProgramRevision[] }>('/program-inventory/' + id)
+      setPrograms(data.history)
+    } catch (error) { message.error(getErrorMessage(error)) }
+  }
+  async function queueProgramScan(id: number) {
+    try {
+      const request_key = Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, '0')).join('')
+      const { data } = await api.post<{ id: number }>('/tasks', { kind: 'program_scan', target_ids: [id], request_key })
+      setScanTask(data.id)
+    } catch (error) { message.error(getErrorMessage(error)) }
+  }
   const [report, setReport] = useState<Report>()
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -110,6 +127,15 @@ export default function ServerOpsPage() {
   }
   return <Space direction="vertical" style={{ width: '100%' }}>
     <SshTerminal profileId={terminal?.id} instance={terminal as Instance | undefined ?? null} onClose={() => setTerminal(undefined)} />
+    {scanTask && <a href={'/tasks?id=' + scanTask}>查看程序识别任务 #{scanTask}</a>}
+    <Modal title="程序与配置档案" open={programs !== undefined} onCancel={() => setPrograms(undefined)} footer={null} width={760}>
+      {!programs?.length && '暂无程序档案，请先提交识别任务。'}
+      {programs?.map((revision, index) => <details key={revision.id} open={index === 0}>
+        <summary>{new Date(revision.observed_at).toLocaleString()} · 版本 #{revision.id}</summary>
+        <pre style={{ overflow: 'auto', maxHeight: 330 }}>{JSON.stringify(index === 0 ? revision.metadata : revision.changes, null, 2)}</pre>
+        {index === 0 && <details><summary>与上版差异</summary><pre style={{ overflow: 'auto', maxHeight: 240 }}>{JSON.stringify(revision.changes, null, 2)}</pre></details>}
+      </details>)}
+    </Modal>
     <h2>服务器运维</h2>
     <Button type="primary" onClick={() => { form.resetFields(); setOpen(true) }}>接入服务器</Button>
     <Table size="small" rowKey="id" dataSource={rows} loading={busy} scroll={{ x: 780 }} columns={[
@@ -118,7 +144,7 @@ export default function ServerOpsPage() {
       { title: '节点', dataIndex: 'node_id' },
       { title: '最近巡检', render: (_, r) => r.checked_at ? new Date(r.checked_at).toLocaleString() : '未检查' },
       { title: '巡检结果', render: (_, r) => <Diagnosis report={r.summary || {}} compact /> },
-      { title: '操作', render: (_, r) => <Space wrap><Button size="small" onClick={() => setTerminal(r)}>SSH 登录</Button><Button size="small" onClick={() => void operate(r.id, 'diagnose')}>一键诊断</Button>
+      { title: '操作', render: (_, r) => <Space wrap><Button size="small" onClick={() => setTerminal(r)}>SSH 登录</Button><Button size="small" onClick={() => void operate(r.id, 'diagnose')}>一键诊断</Button><Button size="small" onClick={() => void queueProgramScan(r.id)}>识别程序</Button><Button size="small" onClick={() => void inspectPrograms(r.id)}>配置档案</Button>
         <Button size="small" onClick={() => Modal.confirm({ title: '为 ' + r.name + ' 启用 BBR？', onOk: () => operate(r.id, 'bbr') })}>启用 BBR</Button></Space> },
     ]} />
     <Modal title="接入服务器" open={open} onCancel={() => !busy && setOpen(false)} onOk={() => form.submit()} confirmLoading={busy}>
