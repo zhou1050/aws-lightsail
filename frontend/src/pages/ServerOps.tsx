@@ -1,6 +1,6 @@
 import SshTerminal from '../components/SshTerminal'
 import { useEffect, useState } from 'react'
-import { Alert, Button, Form, Input, InputNumber, Modal, Select, Space, Switch, Table, Tag, Collapse, message } from 'antd'
+import { Alert, Button, Checkbox, Form, Input, InputNumber, Modal, Select, Space, Switch, Table, Tag, Collapse, message } from 'antd'
 import api, { getErrorMessage, type Instance, type ExternalNode, type V2Node } from '../api/client'
 type Report = {
   ssh?: string; error?: string; service_scan?: string; bbr?: string; listeners?: string
@@ -53,6 +53,35 @@ export default function ServerOpsPage() {
   const [form] = Form.useForm()
   const source = Form.useWatch('source', form)
   const externalId = Form.useWatch('external_id', form)
+  const selectedInstance = instances[Form.useWatch('instance', form)]
+  const host = Form.useWatch('host', form)?.trim()
+  const port = Form.useWatch('port', form) ?? 22
+  const [fingerprintHint, setFingerprintHint] = useState('')
+  useEffect(() => {
+    if (!open) return
+    form.setFieldsValue({ fingerprint: undefined, fingerprintConfirmed: false })
+    const target = source === 'aws'
+      ? selectedInstance && { source, credential_id: selectedInstance.credential_id, region: selectedInstance.region, name: selectedInstance.name }
+      : (externalId || host) && { source: 'external', external_id: externalId, host: externalId ? undefined : host, port }
+    if (!target) {
+      setFingerprintHint('')
+      return
+    }
+    const controller = new AbortController()
+    setFingerprintHint('正在读取 SSH 主机指纹…')
+    const timer = window.setTimeout(async () => {
+      try {
+        const { data } = await api.post<{ fingerprint: string }>('/server-ops/fingerprint', target, { signal: controller.signal })
+        if (controller.signal.aborted) return
+        if (!form.getFieldValue('fingerprint')) form.setFieldValue('fingerprint', data.fingerprint)
+        setFingerprintHint('请与服务商控制台或已有可信记录核对。')
+      } catch (error) {
+        if (!controller.signal.aborted) setFingerprintHint(getErrorMessage(error) + ' 可手动填写已核对的指纹。')
+      }
+    }, 400)
+    return () => { window.clearTimeout(timer); controller.abort() }
+  }, [open, source, externalId, host, port, selectedInstance, form])
+
   const load = () => api.get<Profile[]>('/server-ops').then(r => setRows(r.data)).catch(e => message.error(getErrorMessage(e)))
   useEffect(() => {
     void load()
@@ -104,7 +133,14 @@ export default function ServerOpsPage() {
           <Space wrap><Form.Item name="port" label="SSH 端口"><InputNumber min={1} max={65535} /></Form.Item><Form.Item name="username" label="SSH 用户名"><Input /></Form.Item></Space>
           <Form.Item name="password" label="SSH 密码"><Input.Password autoComplete="new-password" /></Form.Item>
         </>}
-        <Form.Item name="fingerprint" label="经独立核对的 SSH 主机 SHA256 指纹" rules={[{required:true}]}><Input placeholder="SHA256:…" /></Form.Item>
+        <Form.Item name="fingerprint" label="SSH 主机 SHA256 指纹" extra={fingerprintHint} rules={[{ required: true, pattern: /^SHA256:[a-zA-Z0-9+/]{43}$/ }]}>
+          <Input placeholder="自动读取，也可手动填写" onChange={() => form.setFieldValue('fingerprintConfirmed', false)} />
+        </Form.Item>
+        <Form.Item name="fingerprintConfirmed" valuePropName="checked" rules={[{
+          validator: (_, checked) => checked ? Promise.resolve() : Promise.reject(new Error('请先核对 SSH 主机指纹')),
+        }]}>
+          <Checkbox>我已通过可信来源核对指纹</Checkbox>
+        </Form.Item>
         <Form.Item name="node_id" label="关联已有 XiaoV2board v2node"><Select allowClear options={nodes.map(r => ({value:r.id,label:r.name+' #'+r.id}))} /></Form.Item>
         <Space wrap><Form.Item name="tlsName" label="证书域名（可选）"><Input /></Form.Item><Form.Item name="tlsPort" label="TLS 端口"><InputNumber min={1} max={65535} /></Form.Item></Space>
         <Form.Item name="scheduled" valuePropName="checked" label="每 5 分钟巡检"><Switch /></Form.Item>
