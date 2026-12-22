@@ -113,6 +113,8 @@ async def diagnose(conn, host, tls_targets, include_logs):
             "limit": r"\blimited\b|(?:connection|device|ip|rate|traffic).{0,30}\blimit\b|too many requests|限流|限额",
             "auth": r"authentication failed|permission denied|unauthorized|认证失败",
             "tls": r"tls handshake|x509|certificate.{0,40}(?:expired|invalid|failed|error)|证书.{0,30}(?:过期|失败|错误)",
+            "oom": r"(?i)out of memory|oom.kill|oomkiller",
+            "clock": r"(?i)clock skew|time drift|clock offset",
             "other": r"\b(error|fatal|panic|expired|failed)\b",
         }
         counts = dict.fromkeys(groups, 0)

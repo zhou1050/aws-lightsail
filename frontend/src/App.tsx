@@ -20,6 +20,7 @@ const SniPage = lazy(() => import('./pages/Sni'))
 const PanelInventoryPage = lazy(() => import('./pages/PanelInventory'))
 const KomariPage = lazy(() => import('./pages/Komari'))
 const TasksPage = lazy(() => import('./pages/Tasks'))
+const HealthPage = lazy(() => import('./pages/HealthCenter'))
 const AssetsPage = lazy(() => import('./pages/Assets'))
 const ServerOpsPage = lazy(() => import('./pages/ServerOps'))
 const ExternalNodesPage = lazy(() => import('./pages/ExternalNodes'))
@@ -63,6 +64,7 @@ export default function App() {
           <Route path="panel-inventory" element={<PrivateRoute adminOnly><PanelInventoryPage /></PrivateRoute>} />
           <Route path="komari" element={<PrivateRoute adminOnly><KomariPage /></PrivateRoute>} />
           <Route path="tasks" element={<PrivateRoute adminOnly><TasksPage /></PrivateRoute>} />
+          <Route path="health-center" element={<PrivateRoute adminOnly><HealthPage /></PrivateRoute>} />
           <Route path="assets" element={<PrivateRoute adminOnly><AssetsPage /></PrivateRoute>} />
           <Route path="servers" element={<PrivateRoute adminOnly><ServerOpsPage /></PrivateRoute>} />
           <Route path="instances" element={<InstancesPage />} />

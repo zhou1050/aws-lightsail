@@ -383,7 +383,7 @@ def migrate_schema() -> None:
 
 
 def init_db() -> None:
-    from app import asset_models, komari_models, models, panel_inventory_models, program_models, task_models  # noqa: F401
+    from app import asset_models, health_models, komari_models, models, panel_inventory_models, program_models, task_models  # noqa: F401
 
     legacy_tables = [table for table in Base.metadata.sorted_tables
                      if table.info.get("phase") != "inventory"]

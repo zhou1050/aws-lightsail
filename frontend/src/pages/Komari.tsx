@@ -39,7 +39,7 @@ export default function KomariPage() {
   const [data, setData] = useState<Discovery>()
   const [assetId, setAssetId] = useState<number>()
   const [node, setNode] = useState<string>()
-  const [pathId, setPathId] = useState<number>()
+  const [pathId, setPathId] = useState<number | undefined>(() => Number(new URLSearchParams(window.location.search).get('path')) || undefined)
   const [pair, setPair] = useState<string>()
   const [taskId, setTaskId] = useState<number>()
   const [history, setHistory] = useState(false)

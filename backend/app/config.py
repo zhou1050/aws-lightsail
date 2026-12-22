@@ -14,6 +14,8 @@ class Settings(BaseSettings):
     database_url: str = "sqlite:////data/app.db"
     komari_url: str = ""
     komari_api_key: SecretStr = SecretStr("")
+    health_notifications_enabled: bool = False
+    health_rules_enabled: bool = True
     program_scan_enabled: bool = True
     task_worker_enabled: bool = True
     task_parallelism: int = Field(default=4, ge=1, le=16)

@@ -10,6 +10,7 @@ from app.config import get_settings
 from app.database import SessionLocal, init_db
 from app.routers import (
     assets,
+    health_center,
     auth,
     catalog,
     consistency,
@@ -53,7 +54,9 @@ async def lifespan(_: FastAPI):
         seed_admin(db)
     finally:
         db.close()
-    start_scheduler()
+    scheduler = start_scheduler()
+    scheduler.add_job(health_center.evaluate_scheduled, 'interval', minutes=5, id='health_rules',
+                      replace_existing=True, coalesce=True, max_instances=1)
     logger.info("Lightsail Manager API 已启动")
     settings = get_settings()
     worker = TaskWorker(SessionLocal, tasks.execute_job, settings.task_parallelism)
@@ -97,6 +100,7 @@ async def log_slow_requests(request: Request, call_next):
 
 app.include_router(auth.router, prefix="/api")
 app.include_router(assets.router, prefix="/api")
+app.include_router(health_center.router, prefix="/api")
 app.include_router(tasks.router, prefix="/api")
 app.include_router(komari.router, prefix="/api")
 app.include_router(panel_inventory.router, prefix="/api")
