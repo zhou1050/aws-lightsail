@@ -109,10 +109,22 @@ async def diagnose(conn, host, tls_targets, include_logs):
         info = dict(line.split("=", 1) for line in data.splitlines() if "=" in line)
         log_code, sample = await read(conn, "LC_ALL=C journalctl --quiet --no-pager -o short-iso -u " + name + " --since '15 min ago' -n 80")
         # An empty unprivileged journal is not proof of zero errors.
-        issues = [line for line in sample.splitlines() if re.search(r"(?i)\b(error|fatal|panic|expired|failed|limited)\b|handshake.*EOF", line)]
+        groups = {
+            "limit": r"\blimited\b|(?:connection|device|ip|rate|traffic).{0,30}\blimit\b|too many requests|限流|限额",
+            "auth": r"authentication failed|permission denied|unauthorized|认证失败",
+            "tls": r"tls handshake|x509|certificate.{0,40}(?:expired|invalid|failed|error)|证书.{0,30}(?:过期|失败|错误)",
+            "other": r"\b(error|fatal|panic|expired|failed)\b",
+        }
+        counts = dict.fromkeys(groups, 0)
+        for line in sample.splitlines():
+            for kind, pattern in groups.items():
+                if re.search(pattern, line, re.I):
+                    counts[kind] += 1
+                    break
         units.append({"unit": unit, "state": info.get("ActiveState", "unknown") if code == 0 else "unknown",
                       "substate": info.get("SubState"), "restarts": info.get("NRestarts"),
-                      "log_matches": len(issues) if log_code == 0 and sample else None,
+                      "log_categories": counts if log_code == 0 and sample else None,
+                      "log_matches": sum(counts.values()) if log_code == 0 and sample else None,
                       **({"log": clean_log(sample)} if include_logs and log_code == 0 else {})})
     _, bbr = await read(conn, "sysctl -n net.ipv4.tcp_congestion_control")
     _, listeners = await read(conn, "ss -lntu | head -n 81")

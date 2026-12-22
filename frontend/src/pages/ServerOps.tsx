@@ -1,15 +1,53 @@
 import SshTerminal from '../components/SshTerminal'
 import { useEffect, useState } from 'react'
-import { Alert, Button, Form, Input, InputNumber, Modal, Select, Space, Switch, Table, message } from 'antd'
+import { Alert, Button, Form, Input, InputNumber, Modal, Select, Space, Switch, Table, Tag, Collapse, message } from 'antd'
 import api, { getErrorMessage, type Instance, type ExternalNode, type V2Node } from '../api/client'
-type Profile = { id: number; source: string; name: string; region: string; node_id?: number; checked_at?: string; scheduled: boolean; summary?: { alerts?: string[]; bbr?: string } }
+type Report = {
+  ssh?: string; error?: string; service_scan?: string; bbr?: string; listeners?: string
+  units?: { unit: string; state: string; restarts?: string; log_matches?: number | null; log_categories?: Record<string, number>; log?: string }[]
+  certificates?: { port: number; name: string; status: string; expires_at?: string }[]
+}
+const categories: Record<string, string> = { limit: '限额／限流', auth: '认证／权限', tls: 'TLS／证书', other: '其他报错' }
+function Status({ label, level }: { label: string; level: 'good' | 'warn' | 'bad' | 'unknown' }) {
+  return <Tag color={{ good: 'success', warn: 'warning', bad: 'error', unknown: 'default' }[level]}>{label}</Tag>
+}
+function Diagnosis({ report, compact = false }: { report: Report; compact?: boolean }) {
+  const units = report.units || [], certs = report.certificates || []
+  if (!report.ssh) return <Status label={report.bbr === 'bbr' ? 'BBR 已启用' : '等待巡检'} level={report.bbr === 'bbr' ? 'good' : 'unknown'} />
+  const details = <Space wrap>
+    <Status label={report.ssh === 'ok' ? 'SSH 正常' : 'SSH 连接失败'} level={report.ssh === 'ok' ? 'good' : 'bad'} />
+    {report.ssh === 'ok' && <>
+      {!units.length && <Status label={report.service_scan === 'ok' ? '未发现服务' : '服务状态未知'} level={report.service_scan === 'ok' ? 'warn' : 'unknown'} />}
+      {units.map(u => <Status key={u.unit} label={u.unit + (u.state === 'active' ? ' 运行中' : u.state === 'unknown' ? ' 状态未知' : ' 未运行（' + u.state + '）')} level={u.state === 'active' ? 'good' : u.state === 'unknown' ? 'unknown' : 'bad'} />)}
+      {!certs.length && <Status label="证书未配置检查" level="unknown" />}
+      {certs.map(c => <Status key={c.name + c.port} label={c.port + ' ' + ({valid:'证书有效期正常',expired:'证书已过期',expiring:'证书即将过期',unverified:'TLS 检查失败'}[c.status] || '证书状态未知')} level={c.status === 'valid' ? 'good' : c.status === 'expired' ? 'bad' : 'warn'} />)}
+      {units.some(u => (u.log_matches || 0) > 0) && <Status label="近期日志有异常" level="warn" />}
+      {units.some(u => u.log_matches == null) && <Status label="日志样本不足" level="unknown" />}
+    </>}
+  </Space>
+  if (compact) return details
+  return <Space direction="vertical" style={{ width: '100%' }}>
+    {details}
+    {report.error && <Alert type="error" message={report.error} />}
+    {certs.map(c => <div key={c.name + c.port}>{c.name}:{c.port} · {c.expires_at ? '有效期至 ' + new Date(c.expires_at).toLocaleString('zh-CN', {timeZone:'Asia/Shanghai'}) : '未取得证书'}</div>)}
+    {units.map(u => <div key={u.unit}>
+      <strong>{u.unit}</strong> · 重启次数 {u.restarts ?? '未知'} · 日志样本 {u.log_matches == null ? '无可用数据' : '命中 ' + u.log_matches + ' 条'}
+      <div>{Object.entries(u.log_categories || {}).filter(([, n]) => n > 0).map(([key, n]) => <Tag color="warning" key={key}>{categories[key] || key} {n} 条</Tag>)}</div>
+    </div>)}
+    {(units.some(u => u.log) || report.listeners) && <Collapse size="small" items={[
+      ...units.filter(u => u.log).map(u => ({ key: u.unit, label: u.unit + ' 近期日志', children: <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 280, overflow: 'auto' }}>{u.log}</pre> })),
+      ...(report.listeners ? [{ key:'listeners', label:'监听端口', children:<pre style={{overflow:'auto'}}>{report.listeners}</pre> }] : []),
+    ]} />}
+  </Space>
+}
+type Profile = { id: number; source: string; name: string; region: string; node_id?: number; checked_at?: string; scheduled: boolean; summary?: Report }
 export default function ServerOpsPage() {
   const [rows, setRows] = useState<Profile[]>([])
   const [instances, setInstances] = useState<Instance[]>([])
   const [external, setExternal] = useState<ExternalNode[]>([])
   const [nodes, setNodes] = useState<V2Node[]>([])
   const [terminal, setTerminal] = useState<Profile>()
-  const [report, setReport] = useState<object>()
+  const [report, setReport] = useState<Report>()
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [form] = Form.useForm()
@@ -50,7 +88,7 @@ export default function ServerOpsPage() {
       { title: '来源', render: (_, r) => r.source === 'aws' ? 'AWS Lightsail' : '第三方' },
       { title: '节点', dataIndex: 'node_id' },
       { title: '最近巡检', render: (_, r) => r.checked_at ? new Date(r.checked_at).toLocaleString() : '未检查' },
-      { title: '巡检结果', render: (_, r) => r.summary?.alerts?.join('；') || (r.checked_at ? '未发现异常' : '—') },
+      { title: '巡检结果', render: (_, r) => <Diagnosis report={r.summary || {}} compact /> },
       { title: '操作', render: (_, r) => <Space wrap><Button size="small" onClick={() => setTerminal(r)}>SSH 登录</Button><Button size="small" onClick={() => void operate(r.id, 'diagnose')}>一键诊断</Button>
         <Button size="small" onClick={() => Modal.confirm({ title: '为 ' + r.name + ' 启用 BBR？', onOk: () => operate(r.id, 'bbr') })}>启用 BBR</Button></Space> },
     ]} />
@@ -73,8 +111,7 @@ export default function ServerOpsPage() {
       </Form>
     </Modal>
     <Modal title="诊断结果" open={!!report} onCancel={() => setReport(undefined)} footer={null} width={850}>
-      <Alert message="日志为近期样本，证书检查显示实际提供的证书有效期。" />
-      <pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',maxHeight:'60vh',overflow:'auto'}}>{JSON.stringify(report,null,2)}</pre>
+      {report && <Diagnosis report={report} />}
     </Modal>
   </Space>
 }
