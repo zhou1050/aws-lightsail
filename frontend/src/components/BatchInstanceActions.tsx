@@ -202,7 +202,7 @@ export default function BatchInstanceActions({
     }
   }
 
-  const execute = async () => {
+  const execute = async (allowOrdinaryExecution = false) => {
     if (!action || running || executing.current || !targets.length) return
     const limits = action === 'limit' ? await form.validateFields().catch(() => null) : null
     if (action === 'limit' && !limits) return
@@ -212,12 +212,17 @@ export default function BatchInstanceActions({
     if (action === 'login-test' && !login) return
     const command = action === 'exec' ? await execForm.validateFields().catch(() => null) : null
     if (action === 'exec' && !command) return
-    if (action === 'exec' && command && suggestsInteractive(command.command)) {
-      Modal.confirm({
+    if (action === 'exec' && command && !allowOrdinaryExecution && suggestsInteractive(command.command)) {
+      const choice = Modal.confirm({
         title: '这类脚本可能等待交互输入',
-        content: '普通批量执行无法回答安装问题，会一直等待到超时。建议转到交互窗口，实时查看提示后发送答案；已填命令和并发数会保留。',
+        content: '这只是根据命令形式给出的提示。若脚本已带齐参数、无需人工输入，可继续普通执行；若实际需要输入，将按所设超时处理。转到交互执行会保留命令和并发数。',
         okText: '转到交互执行', cancelText: '返回编辑',
         onOk: () => { setAction(null); setInteractiveLaunch({ ...command }) },
+        footer: (_, { OkBtn, CancelBtn }) => <Space wrap size={[4, 4]}>
+          <CancelBtn />
+          <Button onClick={() => { choice.destroy(); void execute(true) }}>仍按普通方式执行</Button>
+          <OkBtn />
+        </Space>,
       })
       return
     }
