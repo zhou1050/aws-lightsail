@@ -1,23 +1,17 @@
 # 交接入口
 
-**00 文档审计已完成。下一个任务为 01A，尚未实施任何新数据迁移。**
+**阶段 01 开发与隔离复检已完成。下一个任务为阶段 02 统一资产与线路管理。**
 
-## 新会话直接发送
+完整阅读 AGENTS.md 和 [开发路线](DEVELOPMENT_ROADMAP.md)，再读 [数据模型](DATA_MODEL.md)、[线路与观测](NETWORK_QUALITY.md)、[决策](DECISIONS.md)、[复检](TEST_PLAN.md) 和 [上线](DEPLOYMENT.md)。实际仓库 /root/aws-lightsail，分支 codex/performance-stability-regions。先检查 Git 状态，只执行选定阶段。
 
-> 继续 NodeKeeper。完整阅读根目录 AGENTS.md 和 docs/PROGRESS.md，核对 Git 分支、差异和最新提交。按 docs/DEVELOPMENT_ROADMAP.md 的公共提示与下一未完成阶段开发，按当前进度执行，首次从 01A 开始，完成该阶段、独立复检、更新文档并提交。只做本阶段，生产上线另行安排。特别核对旧绑定兼容、多角色、多中转和 24 小时指标数据模型。
+## 阶段 01
 
-以后只需说「按交接记录继续下一阶段」。如进度已更新，以最新已验收记录为准。
+基线 d9249bd。新增资产、面板节点引用、带历史的节点绑定、角色、线路、版本和跳点。新增显式离线导入、分批续跑、冲突报告和所有者范围只读视图。旧业务 API 与页面沿用原入口。修复旧版 SQLite 重建父表时可能级联删除运维档案的问题。
 
-## 阅读顺序
+- 新建空库、旧非空凭证结构、生产只读备份的隔离副本均验证通过。旧结构保留 SSH 子记录。模拟第二批中断后续跑通过。
+- 隔离快照重跑均得到 284 份资产和 4 条节点绑定，冲突 0。实例设置、SSH 档案、AWS 凭证逐行一致，外键无异常，完整性检查成功。隔离覆盖恢复后读回原记录。
+- 后端 unittest 460 项通过。前端 Node 测试 51 项通过，tsc --noEmit 和生产构建通过。Vite 报有分块超过 500 kB。
+- 本阶段使用本地库、模拟用例及只读快照。真实页面联调、Komari 数据、24 小时采集与负载指标在对应后续阶段验证。生产未上线。
+- 02 使用 read_assets 组装页面并补资产编辑入口。回填是历史基线，旧绑定差异以查询结果显示，阶段 02 处理新增和持续同步。真实 AWS 设备清单仍由既有来源提供。
 
-- [目标](PROJECT_VISION.md) · [现状审计](CURRENT_ARCHITECTURE.md) · [目标架构](TARGET_ARCHITECTURE.md) · [决策](DECISIONS.md)
-- [阶段提示词](DEVELOPMENT_ROADMAP.md) · [数据迁移](DATA_MODEL.md) · [线路和质量](NETWORK_QUALITY.md)
-- [接口](API_INTEGRATIONS.md) · [兼容矩阵](COMPATIBILITY_MATRIX.md) · [复检](TEST_PLAN.md) · [上线](DEPLOYMENT.md)
-
-## 00 记录
-
-2026-12-22。源码起点 37ffb4e。仓库 /root/aws-lightsail，分支 codex/performance-stability-regions。完成源码入口、数据库只读聚合、部署健康核查和规划。01–11 待开发。Komari 设备间历史可用性、线上 API 版本、AWS 测试机、恢复演练待核实。既有 7 台第三方接入记录不能代替新版本实测。
-
-## 每轮追加
-
-日期、阶段及子任务、基线与开发提交、变更文件、数据库/API/UI 影响、测试命令与数字、实测范围、未验证项、部署与回滚状态、下个可执行任务。禁止记录凭证。
+阶段 00 审计见 [审计快照](CURRENT_ARCHITECTURE.md)。每轮追加阶段、基线、变更、测试、限制、部署与下一步。
