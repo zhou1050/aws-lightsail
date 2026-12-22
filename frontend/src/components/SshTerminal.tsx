@@ -6,7 +6,7 @@ import '@xterm/xterm/css/xterm.css'
 import { TERMINAL_LOG_LINES, copyTerminalLog, terminalLogFilename, terminalLogSnapshot } from '../utils/terminalLogs'
 import type { Instance } from '../api/client'
 
-export default function SshTerminal({ instance, onClose }: { instance: Instance | null; onClose: () => void }) {
+export default function SshTerminal({ instance, onClose, profileId }: { instance: Instance | null; profileId?: number; onClose: () => void }) {
   const container = useRef<HTMLDivElement>(null)
   const terminalRef = useRef<Terminal | null>(null)
   const pendingOutput = useRef<Promise<void>>(Promise.resolve())
@@ -28,7 +28,7 @@ export default function SshTerminal({ instance, onClose }: { instance: Instance 
     const terminal = new Terminal({ cursorBlink: true, fontSize: 13, scrollback: TERMINAL_LOG_LINES, theme: { background: '#101827' } })
     terminalRef.current = terminal; pendingOutput.current = Promise.resolve(); setLogReady(true); setLogMessage('')
     const fit = new FitAddon(); terminal.loadAddon(fit); terminal.open(container.current)
-    const path = `/api/instances/${encodeURIComponent(instance.region)}/${encodeURIComponent(instance.name)}/terminal?credential_id=${instance.credential_id}`
+    const path = profileId ? `/api/server-ops/${profileId}/terminal` : `/api/instances/${encodeURIComponent(instance.region)}/${encodeURIComponent(instance.name)}/terminal?credential_id=${instance.credential_id}`
     const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}${path}`)
     socket.current = ws
     let ready = false, failed = false, disposed = false
@@ -52,7 +52,7 @@ export default function SshTerminal({ instance, onClose }: { instance: Instance 
     const observer = new ResizeObserver(() => { if (disposed) return; const dims = size(); if (ready && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'resize', ...dims })) })
     observer.observe(container.current)
     return () => { disposed = true; outputCallbacks.forEach((done) => done()); observer.disconnect(); input.dispose(); ws.close(); socket.current = null; terminalRef.current = null; setLogReady(false); terminal.dispose() }
-  }, [instance, mounted, mode, attempt])
+  }, [instance, mounted, mode, attempt, profileId])
   const saveLog = async (kind: 'copy' | 'download') => {
     const terminal = terminalRef.current
     if (!terminal || logBusy) return
@@ -79,9 +79,9 @@ export default function SshTerminal({ instance, onClose }: { instance: Instance 
     onCancel={onClose} footer={<Button onClick={onClose}>断开并关闭</Button>} destroyOnClose
     afterOpenChange={(open) => setMounted(open)} maskClosable={false}>
     <Space wrap style={{ marginBottom: 8 }}>
-      <Select aria-label="SSH 登录方式" value={mode} style={{ width: 240 }} onChange={setMode} options={[
+      {!profileId && <Select aria-label="SSH 登录方式" value={mode} style={{ width: 240 }} onChange={setMode} options={[
         { value: 'saved', label: '已保存的 root 密码' }, { value: 'aws', label: 'AWS 临时 SSH 密钥' },
-      ]} />
+      ]} />}
       <Button size="small" onClick={() => setAttempt((value) => value + 1)}>重新连接</Button>
       <Button size="small" disabled={!logReady || logBusy} onClick={() => void saveLog('copy')}>复制日志</Button>
       <Button size="small" disabled={!logReady || logBusy} onClick={() => void saveLog('download')}>导出日志</Button>

@@ -370,6 +370,9 @@ def start_scheduler() -> BackgroundScheduler:
         max_instances=1,
         coalesce=True,
     )
+    from app.routers.server_ops import run_scheduled
+    scheduler.add_job(run_scheduled, "interval", minutes=5, id="server_diagnostics",
+                      max_instances=1, coalesce=True)
     scheduler.start()
     _scheduler = scheduler
     logger.info(

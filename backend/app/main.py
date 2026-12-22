@@ -25,6 +25,7 @@ from app.routers import (
     saved_scripts,
     users,
     terminal,
+    server_ops,
 )
 from app.seed import seed_admin
 from app.services.collector import start_scheduler, stop_scheduler
@@ -89,6 +90,7 @@ app.include_router(resources.router, prefix="/api")
 app.include_router(organization.router, prefix="/api")
 app.include_router(instances.router, prefix="/api")
 app.include_router(terminal.router, prefix="/api")
+app.include_router(server_ops.router, prefix="/api")
 app.include_router(external_nodes.router, prefix="/api")
 app.include_router(integrations.router, prefix="/api")
 app.include_router(metrics.router, prefix="/api")

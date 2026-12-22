@@ -53,6 +53,7 @@ export default function AppLayout() {
       link('/traffic', <LineChartOutlined />, '流量监控'),
     ]),
     ...group('节点与伪装', admin ? [
+      link('/servers', <LinkOutlined />, '服务器运维'),
       link('/external', <LinkOutlined />, '外部节点'),
       link('/sni', <SafetyCertificateOutlined />, 'SNI 库'),
     ] : []),

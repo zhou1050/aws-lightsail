@@ -390,3 +390,19 @@ class SavedBatchScript(Base):
     command: Mapped[str] = mapped_column("command_enc", Text, nullable=False)
     timeout_seconds: Mapped[int] = mapped_column(Integer, default=60)
     concurrency: Mapped[int] = mapped_column(Integer, default=3)
+
+
+class ServerOpsProfile(Base):
+    __tablename__ = "server_ops_profiles"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    setting_id: Mapped[int] = mapped_column(ForeignKey("instance_settings.id", ondelete="CASCADE"), unique=True)
+    enrolled_host: Mapped[str] = mapped_column(String(255))
+    ssh_port: Mapped[int]
+    ssh_user: Mapped[str] = mapped_column(String(64))
+    password_enc: Mapped[str | None] = mapped_column(Text)
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    aws_auth: Mapped[str] = mapped_column(String(8))
+    scheduled: Mapped[bool] = mapped_column(default=False)
+    tls_json: Mapped[str] = mapped_column(Text, default="[]")
+    summary_json: Mapped[str | None] = mapped_column(Text)
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
