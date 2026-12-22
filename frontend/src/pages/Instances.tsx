@@ -471,11 +471,18 @@ export default function InstancesPage() {
     sort={sortable ? { value: trafficSort, options: trafficSortOptions, onChange: (value) => { setTrafficSort(value as TrafficSort); setPage(1) } } : undefined} />
   const selectableRows = visibleData.filter((row) => row.credential_id != null)
   const selected = selectableRows.filter((row) => selectedKeys.includes(rowKey(row)))
+  const allResultsPageSize = Number.MAX_SAFE_INTEGER
+  const pageSizes = [50, 100, 200, allResultsPageSize]
   const pagination = {
     current: Math.min(page, Math.max(1, Math.ceil(visibleData.length / pageSize))),
     pageSize,
-    pageSizeOptions: [50, 100, 200],
-    showSizeChanger: true,
+    pageSizeOptions: pageSizes,
+    showSizeChanger: {
+      options: pageSizes.map((value) => ({
+        value,
+        label: value === allResultsPageSize ? '全部' : `${value} 条/页`,
+      })),
+    },
     showTotal: (total: number) => `共 ${total} 台`,
     onChange: (nextPage: number, nextPageSize: number) => {
       setPage(nextPageSize === pageSize ? nextPage : 1)

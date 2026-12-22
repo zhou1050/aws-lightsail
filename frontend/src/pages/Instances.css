@@ -19,3 +19,8 @@
 .column-resize-handle::after { content: ''; position: absolute; right: 3px; top: 20%; bottom: 20%; width: 2px; background: #d9d9d9; }
 .column-resize-handle:hover::after, .column-resize-handle:focus::after { background: #1677ff; width: 3px; }
 .instance-table-compact .ant-table-cell .instance-inline { max-width: 100%; overflow: hidden; vertical-align: middle; }
+
+/* Ant Design hides the size selector on narrow screens. Keep it accessible below the page links. */
+@media (max-width: 576px) {
+  .instance-mobile-list .ant-pagination-options { display: block; margin: 8px 0 0; }
+}
