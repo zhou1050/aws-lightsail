@@ -53,6 +53,7 @@ export default function AppLayout() {
       link('/traffic', <LineChartOutlined />, '流量监控'),
     ]),
     ...group('节点与伪装', admin ? [
+      link('/komari', <LinkOutlined />, '监控与线路质量'),
       link('/tasks', <LinkOutlined />, '任务中心'),
       link('/assets', <LinkOutlined />, '资产与线路'),
       link('/servers', <LinkOutlined />, '服务器运维'),

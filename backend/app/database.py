@@ -383,13 +383,11 @@ def migrate_schema() -> None:
 
 
 def init_db() -> None:
-    from app import models, task_models  # noqa: F401
+    from app import asset_models, komari_models, models, task_models  # noqa: F401
 
     legacy_tables = [table for table in Base.metadata.sorted_tables
                      if table.info.get("phase") != "inventory"]
     Base.metadata.create_all(bind=engine, tables=legacy_tables)
     migrate_schema()
-    from app import asset_models  # noqa: F401
-
     # 迁移后可能新建表，再 create_all 一次补齐
     Base.metadata.create_all(bind=engine)

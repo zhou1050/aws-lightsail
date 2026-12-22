@@ -18,6 +18,7 @@ from app.routers import (
     instances,
     integrations,
     logs,
+    komari,
     metrics,
     resources,
     organization,
@@ -95,6 +96,7 @@ async def log_slow_requests(request: Request, call_next):
 app.include_router(auth.router, prefix="/api")
 app.include_router(assets.router, prefix="/api")
 app.include_router(tasks.router, prefix="/api")
+app.include_router(komari.router, prefix="/api")
 app.include_router(users.router, prefix="/api")
 app.include_router(credentials.router, prefix="/api")
 app.include_router(catalog.router, prefix="/api")

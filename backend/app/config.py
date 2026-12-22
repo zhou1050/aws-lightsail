@@ -1,6 +1,6 @@
 from functools import lru_cache
 
-from pydantic import Field
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -12,6 +12,8 @@ class Settings(BaseSettings):
     admin_username: str = "admin"
     admin_password: str = "change-me-before-first-start"
     database_url: str = "sqlite:////data/app.db"
+    komari_url: str = ""
+    komari_api_key: SecretStr = SecretStr("")
     task_worker_enabled: bool = True
     task_parallelism: int = Field(default=4, ge=1, le=16)
     collect_interval_minutes: int = 5

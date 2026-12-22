@@ -108,7 +108,7 @@ def inventory(user: User = Depends(get_current_admin), db: Session = Depends(get
                                          .join(Hop, Hop.path_revision_id == PathRevision.id)
                                          .where(Line.user_id == user.id)
                                          .order_by(Line.id, PathRevision.path_key, PathRevision.revision.desc(), Hop.position)):
-        path = paths.setdefault(revision.id, dict(line_name=line.name, path_key=revision.path_key,
+        path = paths.setdefault(revision.id, dict(id=revision.id, line_name=line.name, path_key=revision.path_key,
                                 revision=revision.revision, active=revision.ended_at is None,
                                 started_at=revision.started_at, ended_at=revision.ended_at, asset_ids=[]))
         path["asset_ids"].append(hop.asset_id)

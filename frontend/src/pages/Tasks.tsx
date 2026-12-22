@@ -3,7 +3,7 @@ import { Alert, Button, Pagination, Select, Space, Table, Tag, message } from 'a
 import { useSearchParams } from 'react-router-dom'
 import api, { getErrorMessage } from '../api/client'
 
-const kinds = { diagnose: 'SSH 巡检', asset_report: '资产核对报表', asset_sync: '同步资产档案' }
+const kinds = { diagnose: 'SSH 巡检', asset_report: '资产核对报表', asset_sync: '同步资产档案', komari_refresh: '刷新 Komari 指标' }
 const states: Record<string, string> = {
   queued: '排队', running: '运行中', succeeded: '成功', failed: '失败', cancelled: '已取消', unknown: '结果未知',
 }
@@ -13,7 +13,7 @@ const codes: Record<string, string> = {
   execution_unconfirmed: '执行结果未确认',
 }
 const summaries: Record<string, string> = {
-  added: '新增资产', services: '服务数', certificates: '证书数', alerts: '异常数', legacy_present: '旧档案存在', aws: 'AWS',
+  metrics_received: '收到指标', added: '新增资产', services: '服务数', certificates: '证书数', alerts: '异常数', legacy_present: '旧档案存在', aws: 'AWS',
 }
 type Kind = keyof typeof kinds
 type Job = { id: number; kind: Kind; total: number; counts: Record<string, number>; cancelled: boolean; created_at: string; retry_of?: number }
@@ -43,8 +43,12 @@ export default function TasksPage() {
     setTargets([])
     if (kind !== 'asset_sync') {
       const path = kind === 'diagnose' ? '/server-ops' : '/assets'
-      void api.get(path, { signal: controller.signal }).then(({ data }) => {
-        const rows = kind === 'diagnose' ? data : data.assets
+      const requestOptions = { signal: controller.signal }
+      void Promise.all([api.get(path, requestOptions),
+        kind === 'komari_refresh' ? api.get('/komari/bindings', requestOptions) : undefined])
+        .then(([{ data }, bindings]) => {
+        const rows = kind === 'diagnose' ? data : bindings ? data.assets.filter(
+          (row: { asset_id: number }) => row.asset_id in bindings.data) : data.assets
         setOptions(rows.map((row: { id: number; asset_id: number; name: string; region: string }) =>
           ({ label: row.name + ' · ' + row.region, value: kind === 'diagnose' ? row.id : row.asset_id })))
       }).catch(error => { if (!controller.signal.aborted) message.error(getErrorMessage(error)) })

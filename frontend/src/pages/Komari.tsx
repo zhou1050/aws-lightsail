@@ -1,0 +1,165 @@
+import { useEffect, useState } from 'react'
+import { Alert, Button, Checkbox, Select, Space, Table, Tag, message } from 'antd'
+import { Link } from 'react-router-dom'
+import api, { getErrorMessage } from '../api/client'
+
+type Asset = { asset_id: number; name: string; region: string; legacy_present: boolean }
+type Path = { id: number; line_name: string; path_key: string; revision: number; active: boolean; asset_ids: number[] }
+type Metrics = { sample_at: string } & Record<string, number | string | null>
+type Binding = { node_uuid: string; status: string; metrics?: Metrics }
+type Discovery = {
+  version: string; nodes: { uuid: string; name: string }[]
+  tasks: { id: number; name: string; target: string; method: string; interval: number }[]
+  candidates: Record<number, string[]>; task_error?: string
+}
+type Quality = {
+  status: string; reason?: string; trend?: (number | null)[]; failure_buckets?: number[]
+  observed_availability?: number; sample_p95?: number; sample_median?: number; sample_jitter?: number
+  sample_max?: number; covered_buckets?: number; expected_buckets?: number; failed_samples?: number
+  method?: string; interval?: number; start?: string; end?: string; last_sample?: string
+  failure_start?: string; failure_end?: string; failure_observed_seconds?: number; last_recovery?: string
+}
+const reasons: Record<string, string> = {
+  unmapped: '尚未绑定探测任务', mapping_changed: '源绑定、目标地址或探测任务已变化',
+  no_samples: '时间窗口内无可用样本', access_denied: 'Komari 拒绝访问',
+  upstream_unavailable: 'Komari 暂不可用', upstream_rejected: 'Komari 拒绝请求',
+}
+const fmt = (value: number | undefined | null, unit = '') => value == null ? '—' : value.toFixed(1) + unit
+const time = (value?: string) => value ? new Date(value).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' }) : '—'
+function usage(used: unknown, total: unknown) {
+  return typeof used === 'number' && typeof total === 'number' && total > 0 ? fmt(100 * used / total, '%') : '—'
+}
+const rate = (value: unknown) => typeof value === 'number' ? fmt(value / 1024, ' KiB/s') : '—'
+const gib = (value: unknown) => typeof value === 'number' ? fmt(value / 1024 ** 3, ' GiB') : '—'
+
+export default function KomariPage() {
+  const [assets, setAssets] = useState<Asset[]>([])
+  const [paths, setPaths] = useState<Path[]>([])
+  const [bindings, setBindings] = useState<Record<number, Binding>>({})
+  const [data, setData] = useState<Discovery>()
+  const [assetId, setAssetId] = useState<number>()
+  const [node, setNode] = useState<string>()
+  const [pathId, setPathId] = useState<number>()
+  const [pair, setPair] = useState<string>()
+  const [taskId, setTaskId] = useState<number>()
+  const [history, setHistory] = useState(false)
+  const [quality, setQuality] = useState<Quality>()
+  const [busy, setBusy] = useState(false)
+  const [warning, setWarning] = useState('')
+  const [jobId, setJobId] = useState<number>()
+  const names = new Map(assets.map(asset => [asset.asset_id, asset.name]))
+  const name = (id: number) => names.get(id) || '#' + id
+  const path = paths.find(item => item.id === pathId)
+  const pairs = path?.asset_ids.slice(1).map((target, index) => [path.asset_ids[index], target]) || []
+  const direct = path && path.asset_ids.length > 2 ? [[path.asset_ids[0], path.asset_ids[path.asset_ids.length - 1]]] : []
+  const options = [...pairs, ...direct].flatMap(([source, target], index) =>
+    [[source, target], [target, source]].map(([a, b]) => ({
+      value: a + ':' + b, label: name(a) + ' → ' + name(b) + (index >= pairs.length ? '（端到端实测）' : ''),
+    })))
+
+  async function run(action: () => Promise<void>) {
+    setBusy(true)
+    setWarning('')
+    try { await action() }
+    catch (error) { setWarning(getErrorMessage(error)) }
+    finally { setBusy(false) }
+  }
+  async function local() {
+    const { data } = await api.get<{ assets: Asset[]; paths: Path[] }>('/assets')
+    setAssets(data.assets)
+    setPaths(data.paths)
+    const result = await api.get<Record<number, Binding>>('/komari/bindings')
+    setBindings(result.data)
+  }
+  useEffect(() => { void run(local) }, [])
+  async function loadQuality() {
+    const [source_id, target_id] = pair!.split(':').map(Number)
+    const { data } = await api.get<Quality>('/komari/paths/' + pathId + '/edge', { params: { source_id, target_id } })
+    setQuality(data)
+  }
+  async function refresh(ids: number[]) {
+    const key = Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, '0')).join('')
+    const { data } = await api.post<{ id: number }>('/tasks', { kind: 'komari_refresh', request_key: key, target_ids: ids })
+    setJobId(data.id)
+  }
+  const selectedCandidates = assetId == null ? [] : data?.candidates[assetId] || []
+  const max = Math.max(1, quality?.sample_max || 0)
+  const failedBuckets = new Set(quality?.failure_buckets)
+  const covered = quality?.expected_buckets ? (quality.covered_buckets || 0) / quality.expected_buckets : undefined
+
+  return <Space direction="vertical" style={{ width: '100%' }}>
+    <h2>监控与线路质量</h2>
+    {warning && <Alert type="warning" message={warning} />}
+    <Space wrap>
+      <Button loading={busy} onClick={() => void run(async () => { setData((await api.get<Discovery>('/komari/discovery')).data) })}>检查 Komari 连接</Button>
+      {data && <Tag>Komari {data.version} · {data.nodes.length} 个可见节点</Tag>}
+      {data?.task_error && <Tag color="warning">探测任务暂不可读</Tag>}
+      <Button loading={busy} onClick={() => void run(local)}>读取已保存指标</Button>
+      {jobId && <Link to={'/tasks?id=' + jobId}>查看刷新进度</Link>}
+    </Space>
+    <Space wrap>
+      <Select disabled={busy} showSearch optionFilterProp="label" placeholder="选择资产" style={{ width: 225 }} value={assetId}
+        onChange={id => { setAssetId(id); setNode(undefined) }}
+        options={assets.filter(asset => asset.legacy_present).map(asset => ({ value: asset.asset_id, label: asset.name + ' · ' + asset.region }))} />
+      <Select disabled={busy} showSearch optionFilterProp="label" placeholder="选择 Komari 节点" style={{ width: 260 }} value={node} onChange={setNode}
+        options={data?.nodes.map(n => ({ value: n.uuid, label: n.name + ' · ' + n.uuid.slice(0, 8) + (selectedCandidates.includes(n.uuid) ? '（同名候选）' : '') })) || []} />
+      <Button disabled={!assetId || !node} loading={busy} onClick={() => void run(async () => {
+        await api.put('/komari/bindings/' + assetId, { node_uuid: node })
+        await local()
+        message.success('关联已保存')
+      })}>确认关联</Button>
+      <Button disabled={!assetId || !bindings[assetId]} loading={busy} onClick={() => void run(() => refresh([assetId!]))}>后台刷新所选主机</Button>
+    </Space>
+    <Table size="small" scroll={{ x: 1210 }} rowKey="asset_id" dataSource={assets.filter(a => bindings[a.asset_id])} columns={[
+      { title: '主机', dataIndex: 'name' },
+      { title: '上报', render: (_, a) => {
+        const binding = bindings[a.asset_id]
+        return <Tag color={binding.status === 'recent' ? 'green' : undefined}>{({ recent: '近期上报', stale: '数据过期', unknown: '无可用上报' })[binding.status]} · {time(binding.metrics?.sample_at)}</Tag>
+      } },
+      { title: 'CPU', render: (_, a) => fmt(bindings[a.asset_id].metrics?.cpu_pct as number | undefined, '%') },
+      { title: '内存', render: (_, a) => { const m = bindings[a.asset_id].metrics; return usage(m?.ram_used, m?.ram_total) } },
+      { title: '磁盘', render: (_, a) => { const m = bindings[a.asset_id].metrics; return usage(m?.disk_used, m?.disk_total) } },
+      { title: '上行 / 下行速率', render: (_, a) => { const m = bindings[a.asset_id].metrics; return rate(m?.upload_rate) + ' / ' + rate(m?.download_rate) } },
+      { title: '累计上行 / 下行', render: (_, a) => { const m = bindings[a.asset_id].metrics; return gib(m?.upload_total) + ' / ' + gib(m?.download_total) } },
+    ]} />
+    <h3>过去 24 小时线路质量</h3>
+    <Space wrap>
+      <Select disabled={busy} placeholder="选择线路路径" style={{ width: 260 }} value={pathId} onChange={id => {
+        setPathId(id); setPair(undefined); setTaskId(undefined); setQuality(undefined)
+      }} options={paths.map(p => ({ value: p.id, label: p.line_name + ' / ' + p.path_key + ' · v' + p.revision + (p.active ? '' : '（历史）') }))} />
+      <Select disabled={busy} placeholder="选择方向或端到端" style={{ width: 260 }} value={pair} onChange={value => {
+        setPair(value); setTaskId(undefined); setQuality(undefined); setHistory(false)
+      }} options={options} />
+      <Button disabled={!pair} loading={busy} onClick={() => void run(loadQuality)}>查询质量</Button>
+    </Space>
+    {pair && <Space wrap>
+      <Select disabled={busy} placeholder="关联已有 Komari 探测任务" style={{ width: 310 }} value={taskId} onChange={setTaskId}
+        options={data?.tasks.map(t => ({ value: t.id, label: '#' + t.id + ' ' + t.name + ' · ' + t.target })) || []} />
+      <Checkbox disabled={busy} checked={history} onChange={e => setHistory(e.target.checked)}>已核对过去 24 小时任务目标一致</Checkbox>
+      <Button disabled={!taskId || !path?.active} loading={busy} onClick={() => void run(async () => {
+        const [source_id, target_id] = pair.split(':').map(Number)
+        await api.put('/komari/paths/' + pathId + '/edge', { source_id, target_id, task_id: taskId, confirmed_history: history })
+        await loadQuality()
+      })}>保存设备对</Button>
+    </Space>}
+    {quality && <Alert type={quality.status === 'sampled' && (covered ?? 0) >= .8 ? 'info' : 'warning'}
+      message={quality.status === 'sampled' ? 'Komari 可见样本 · ' + quality.method : reasons[quality.reason || ''] || '暂无覆盖'}
+      description={quality.trend && <Space direction="vertical" style={{ width: '100%' }}>
+        <span>{time(quality.start)} 至 {time(quality.end)} 北京时间</span>
+        <Space wrap>
+          <span>覆盖 {quality.covered_buckets} / {quality.expected_buckets} 个时段</span>
+          <span>样本 P95 {fmt(quality.sample_p95, ' ms')}</span>
+          <span>中位 {fmt(quality.sample_median, ' ms')}</span>
+          <span>样本抖动 {fmt(quality.sample_jitter, ' ms')}</span>
+          <span>失败样本 {quality.failed_samples}</span>
+          <span>样本可用率 {fmt(quality.observed_availability == null ? null : 100 * quality.observed_availability, '%')}</span>
+          <span>精确丢包率 —</span>
+        </Space>
+        <div aria-label="每五分钟的可见延迟样本" style={{ display: 'flex', alignItems: 'end', height: 48, gap: 1 }}>
+          {quality.trend.map((v, i) => <span key={i} title={v == null ? failedBuckets.has(i) ? '探测失败' : '无数据' : v + ' ms'}
+            style={{ flex: 1, minWidth: 1, height: v == null ? 3 : Math.max(3, 45 * v / max), background: failedBuckets.has(i) ? '#ff4d4f' : v == null ? '#d9d9d9' : '#1677ff' }} />)}
+        </div>
+        <span>最近采样 {time(quality.last_sample)} · 最近异常 {time(quality.failure_start)} 至 {time(quality.failure_end)}（观察跨度 {fmt(quality.failure_observed_seconds, ' 秒')}） · 最近观察到恢复 {time(quality.last_recovery)}</span>
+      </Space>} />}
+  </Space>
+}

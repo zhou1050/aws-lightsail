@@ -10,7 +10,8 @@ from app.asset_models import Asset
 from app.database import SessionLocal, get_db
 from app.deps import get_current_admin
 from app.models import InstanceSetting, ServerOpsProfile, User, utcnow
-from app.routers import assets, server_ops
+from app.routers import assets, komari, server_ops
+from app.komari_models import KomariBinding
 from app.services.task_queue import write_lock
 from app.task_models import TaskItem, TaskJob
 
@@ -19,7 +20,7 @@ router = APIRouter(prefix="/tasks", tags=["tasks"])
 
 class Submission(BaseModel):
     request_key: str = Field(min_length=8, max_length=80, pattern=r"^[a-zA-Z0-9_-]+$")
-    kind: Literal["diagnose", "asset_report", "asset_sync"]
+    kind: Literal["diagnose", "asset_report", "asset_sync", "komari_refresh"]
     target_ids: list[int] = Field(default_factory=list, max_length=500)
 
 
@@ -58,6 +59,10 @@ def create_job(db, user, body, retry_of=None):
     if body.kind == "diagnose":
         targets = dict(db.execute(select(ServerOpsProfile.id, ServerOpsProfile.setting_id).join(InstanceSetting)
                                   .where(InstanceSetting.user_id == user.id, ServerOpsProfile.id.in_(ids))).all())
+    elif body.kind == "komari_refresh":
+        base = komari.configured_site()
+        targets = dict(db.execute(select(Asset.id, Asset.setting_id).join(KomariBinding)
+                                  .where(Asset.user_id == user.id, Asset.id.in_(ids), KomariBinding.site == base)).all())
     elif body.kind == "asset_report":
         targets = dict(db.execute(select(Asset.id, Asset.setting_id)
                                   .where(Asset.user_id == user.id, Asset.id.in_(ids))).all())
@@ -168,6 +173,8 @@ def execute_job(claim):
                     return "failed", "busy", None, True
                 raise
             return "succeeded", None, {"added": result["added"]}, False
+        if claim.kind == "komari_refresh":
+            return komari.refresh_asset(db, user, claim.target_id)
         if claim.kind == "asset_report":
             asset = db.get(Asset, claim.target_id)
             if asset is None or asset.user_id != user.id:
