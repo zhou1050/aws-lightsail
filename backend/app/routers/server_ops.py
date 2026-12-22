@@ -205,7 +205,7 @@ def enroll(body: Enrollment, user: User = Depends(get_current_admin), db: Sessio
         _enrollment_lock.release()
 
 
-def execute(db, user, profile_id, *, include_logs=False, bbr=False):
+def execute(db, user, profile_id, *, include_logs=False, bbr=False, notify=True):
     profile, setting = owned(db, user.id, profile_id)
     lock = instance_operation_lock(user.id, setting.credential_id or 0, setting.region, setting.instance_name)
     if not lock.acquire(blocking=False):
@@ -249,7 +249,7 @@ def execute(db, user, profile_id, *, include_logs=False, bbr=False):
         profile.summary_json = json.dumps(summary)
         profile.checked_at = datetime.now(timezone.utc)
         db.commit()
-        if not include_logs and alerts and alerts != previous:
+        if notify and not include_logs and alerts and alerts != previous:
             notifications.send_notification("server_diagnostics", "服务器巡检异常", setting.instance_name + "：" + "；".join(alerts), {})
         return report
     finally:

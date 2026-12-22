@@ -26,9 +26,11 @@ from app.routers import (
     saved_scripts,
     users,
     terminal,
+    tasks,
     server_ops,
 )
 from app.seed import seed_admin
+from app.services.task_queue import TaskWorker
 from app.services.collector import start_scheduler, stop_scheduler
 
 logging.basicConfig(
@@ -50,8 +52,15 @@ async def lifespan(_: FastAPI):
         db.close()
     start_scheduler()
     logger.info("Lightsail Manager API 已启动")
-    yield
-    stop_scheduler()
+    settings = get_settings()
+    worker = TaskWorker(SessionLocal, tasks.execute_job, settings.task_parallelism)
+    if settings.task_worker_enabled:
+        worker.start()
+    try:
+        yield
+    finally:
+        worker.stop()
+        stop_scheduler()
     logger.info("Lightsail Manager API 已停止")
 
 
@@ -85,6 +94,7 @@ async def log_slow_requests(request: Request, call_next):
 
 app.include_router(auth.router, prefix="/api")
 app.include_router(assets.router, prefix="/api")
+app.include_router(tasks.router, prefix="/api")
 app.include_router(users.router, prefix="/api")
 app.include_router(credentials.router, prefix="/api")
 app.include_router(catalog.router, prefix="/api")

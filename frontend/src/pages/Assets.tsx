@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Alert, Button, Form, Input, InputNumber, Modal, Select, Space, Table, Tag, message } from 'antd'
 import type { TableColumnsType } from 'antd'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import api, { getErrorMessage, type Instance } from '../api/client'
 import { clampWidth, parseWidths } from '../utils/columnWidths'
 
@@ -17,6 +17,7 @@ const widthsKey = 'nodekeeper.asset.column-widths'
 const instanceKey = (id: number | null | undefined, region: string, name: string) => JSON.stringify([id, region, name])
 
 export default function AssetsPage() {
+  const navigate = useNavigate()
   const [inventory, setInventory] = useState<Inventory>({ assets: [], paths: [] })
   const [cloud, setCloud] = useState<Instance[]>([])
   const [warning, setWarning] = useState('')
@@ -32,6 +33,7 @@ export default function AssetsPage() {
   const [widths, setWidths] = useState(() => parseWidths(localStorage.getItem(widthsKey)))
   const [all, setAll] = useState(false)
   const request = useRef<AbortController>()
+  const syncKey = useRef<string>()
   const dragCleanup = useRef<() => void>()
   const [detailsForm] = Form.useForm<Details>()
   const [pathForm] = Form.useForm<Draft>()
@@ -146,7 +148,12 @@ export default function AssetsPage() {
       <Select allowClear placeholder="来源" style={{ width: 115 }} value={source} onChange={setSource} options={[{ value: 'aws', label: 'AWS' }, { value: 'external', label: '第三方' }]} />
       <Select allowClear placeholder="角色" style={{ width: 115 }} value={role} onChange={setRole} options={Object.entries(roleNames).map(([value, label]) => ({ value, label }))} />
       <Select allowClear placeholder="线路" style={{ width: 150 }} value={line} onChange={setLine} options={[...new Set(paths.filter(path => path.active).map(path => path.line_name))].map(value => ({ value, label: value }))} />
-      <Button loading={busy} onClick={() => void write(() => api.post('/assets/sync'))}>同步已有档案</Button>
+      <Button loading={busy} onClick={() => void write(async () => {
+        syncKey.current ??= Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, '0')).join('')
+        const { data } = await api.post<{ id: number }>('/tasks', { kind: 'asset_sync', request_key: syncKey.current })
+        syncKey.current = undefined
+        navigate('/tasks?id=' + data.id)
+      })}>后台同步档案</Button>
       <Button onClick={() => void reload()}>刷新</Button>
       <Button onClick={() => setAll(!all)}>{all ? '分页显示' : '显示全部'}</Button>
     </Space>
