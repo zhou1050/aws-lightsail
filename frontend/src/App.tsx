@@ -17,6 +17,7 @@ const UsersPage = lazy(() => import('./pages/Users'))
 const IntegrationsPage = lazy(() => import('./pages/Integrations'))
 const LogsPage = lazy(() => import('./pages/Logs'))
 const SniPage = lazy(() => import('./pages/Sni'))
+const AssetsPage = lazy(() => import('./pages/Assets'))
 const ServerOpsPage = lazy(() => import('./pages/ServerOps'))
 const ExternalNodesPage = lazy(() => import('./pages/ExternalNodes'))
 const ConsistencyPage = lazy(() => import('./pages/Consistency'))
@@ -56,6 +57,7 @@ export default function App() {
           }
         >
           <Route index element={<DashboardPage />} />
+          <Route path="assets" element={<PrivateRoute adminOnly><AssetsPage /></PrivateRoute>} />
           <Route path="servers" element={<PrivateRoute adminOnly><ServerOpsPage /></PrivateRoute>} />
           <Route path="instances" element={<InstancesPage />} />
           <Route path="resources" element={<ResourcesPage />} />

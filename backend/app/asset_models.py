@@ -1,7 +1,8 @@
 """Local inventory records. Legacy operational bindings retain their own authority."""
-from datetime import datetime
+from datetime import date, datetime
+from decimal import Decimal
 
-from sqlalchemy import CheckConstraint, ForeignKey, Index, UniqueConstraint, text
+from sqlalchemy import JSON, Numeric, CheckConstraint, ForeignKey, Index, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
@@ -112,5 +113,34 @@ class AssetBackfillProgress(Base):
     last_setting_id: Mapped[int]
 
 
+class AssetDetails(Base):
+    __tablename__ = "asset_details"
+    __table_args__ = {"info": {"phase": "inventory"}}
+
+    asset_id: Mapped[int] = mapped_column(ForeignKey("assets.id"), primary_key=True)
+    provider: Mapped[str]
+    country: Mapped[str]
+    expires_on: Mapped[date | None]
+    monthly_cost: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    currency: Mapped[str]
+    reset_day: Mapped[int | None]
+    allowance_gb: Mapped[float | None]
+    tags: Mapped[list[str]] = mapped_column(JSON)
+
+
 for model in (Asset, PanelRef, NodeRef, Binding, AssetRole, Line, PathRevision, Hop, AssetBackfillProgress):
     model.__table__.info["phase"] = "inventory"
+
+
+class AssetAddressHistory(Base):
+    __tablename__ = "asset_address_history"
+    __table_args__ = (
+        UniqueConstraint("asset_id", "source", "observed_at", "address"),
+        {"info": {"phase": "inventory"}},
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    asset_id: Mapped[int] = mapped_column(ForeignKey("assets.id"), index=True)
+    source: Mapped[str]
+    address: Mapped[str]
+    observed_at: Mapped[datetime]

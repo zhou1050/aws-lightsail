@@ -22,3 +22,7 @@ backend/app/models.py:96–152 的 InstanceSetting 唯一键为 user_id、creden
 services/asset_inventory.py 的 read_assets 同时提供本地有效绑定与当前旧绑定。用二者对照核查旧入口新增、改绑、解绑与删除。历史资产持有旧记录 ID 和时间，旧凭证级联删除时资产仍可追溯。record_path 在调用方事务内校验所有权、端点和环路，追加版本并结束前一版本。
 
 阶段 04 的设备对时序表以源和目标资产 ID、方法、目标版本和 UTC 时间或源样本 ID 建键，按设备对、方法、时间建立索引。采集和汇总契约见 NETWORK_QUALITY.md。
+
+## 阶段 02
+
+asset_details 保存管理员填写的信息。asset_address_history 在显式同步时追加可用地址，AWS 采用既有最近 IP 记录，第三方采用本地设置。当前显示最多 10 条，历史地址仅供查阅。路径变更校验所有者、当前资产和实际角色，客户端提交预期版本。有效路径引用的角色需先调整路径再修改。

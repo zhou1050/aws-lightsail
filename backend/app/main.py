@@ -9,6 +9,7 @@ from sqlalchemy import text
 from app.config import get_settings
 from app.database import SessionLocal, init_db
 from app.routers import (
+    assets,
     auth,
     catalog,
     consistency,
@@ -83,6 +84,7 @@ async def log_slow_requests(request: Request, call_next):
     return response
 
 app.include_router(auth.router, prefix="/api")
+app.include_router(assets.router, prefix="/api")
 app.include_router(users.router, prefix="/api")
 app.include_router(credentials.router, prefix="/api")
 app.include_router(catalog.router, prefix="/api")
