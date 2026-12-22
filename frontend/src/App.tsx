@@ -17,6 +17,7 @@ const UsersPage = lazy(() => import('./pages/Users'))
 const IntegrationsPage = lazy(() => import('./pages/Integrations'))
 const LogsPage = lazy(() => import('./pages/Logs'))
 const SniPage = lazy(() => import('./pages/Sni'))
+const PanelInventoryPage = lazy(() => import('./pages/PanelInventory'))
 const KomariPage = lazy(() => import('./pages/Komari'))
 const TasksPage = lazy(() => import('./pages/Tasks'))
 const AssetsPage = lazy(() => import('./pages/Assets'))
@@ -59,6 +60,7 @@ export default function App() {
           }
         >
           <Route index element={<DashboardPage />} />
+          <Route path="panel-inventory" element={<PrivateRoute adminOnly><PanelInventoryPage /></PrivateRoute>} />
           <Route path="komari" element={<PrivateRoute adminOnly><KomariPage /></PrivateRoute>} />
           <Route path="tasks" element={<PrivateRoute adminOnly><TasksPage /></PrivateRoute>} />
           <Route path="assets" element={<PrivateRoute adminOnly><AssetsPage /></PrivateRoute>} />

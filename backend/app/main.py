@@ -19,6 +19,7 @@ from app.routers import (
     integrations,
     logs,
     komari,
+    panel_inventory,
     metrics,
     resources,
     organization,
@@ -97,6 +98,7 @@ app.include_router(auth.router, prefix="/api")
 app.include_router(assets.router, prefix="/api")
 app.include_router(tasks.router, prefix="/api")
 app.include_router(komari.router, prefix="/api")
+app.include_router(panel_inventory.router, prefix="/api")
 app.include_router(users.router, prefix="/api")
 app.include_router(credentials.router, prefix="/api")
 app.include_router(catalog.router, prefix="/api")

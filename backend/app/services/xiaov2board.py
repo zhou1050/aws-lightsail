@@ -379,9 +379,9 @@ def _save_node(
     return body.get("data")
 
 
-def list_nodes() -> list[dict[str, Any]]:
+def list_nodes(*, config: RuntimeConfig | None = None) -> list[dict[str, Any]]:
     """Return only non-sensitive node fields for binding UI and diagnostics."""
-    config = runtime_config()
+    config = config or runtime_config()
     cache_key = _cache_key(config)
     ttl_seconds = get_settings().xiaov2board_node_cache_ttl_seconds
     snapshot = xiaov2board_cache.get_node_snapshot(cache_key)
