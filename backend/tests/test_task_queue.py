@@ -110,3 +110,31 @@ class TaskQueueTest(unittest.TestCase):
             db.get(User, 1).is_admin = False
         with patch.object(tasks, "SessionLocal", self.sessions):
             self.assertEqual(tasks.execute_job(claim), ("failed", "permission_revoked", None, False))
+
+
+    def test_maintenance_window_survives_worker_restart_and_expires(self):
+        now = utcnow()
+        with self.sessions.begin() as db:
+            db.add(InstanceSetting(id=20, user_id=1, instance_name="fixture", region="fixture"))
+            db.flush()
+            db.add(ServerOpsProfile(id=20, setting_id=20, enrolled_host="fixture", ssh_port=22,
+                                    ssh_user="fixture", fingerprint="fixture", aws_auth="saved"))
+        body = {"kind": "maintenance_check", "request_key": "schedule1", "target_ids": [20],
+                "opens_at": (now + timedelta(minutes=1)).isoformat(),
+                "closes_at": (now + timedelta(minutes=2)).isoformat()}
+        response = self.client.post("/tasks", json=body)
+        self.assertEqual(response.status_code, 200, response.text)
+        job = response.json()["id"]
+        self.assertEqual(self.client.post("/tasks", json=body).json()["id"], job)
+        self.assertEqual(self.client.post("/tasks", json=dict(body, opens_at=None)).status_code, 422)
+        self.assertIsNone(claim_next(self.sessions))
+        second = self.client.post("/tasks", json=dict(body, request_key="schedule2")).json()["id"]
+        with patch("app.services.task_queue.utcnow", return_value=now + timedelta(seconds=90)):
+            item = claim_next(sessionmaker(self.engine))
+            self.assertEqual(item.target_id, 20)
+            self.assertIsNone(claim_next(self.sessions))
+        with patch("app.services.task_queue.utcnow", return_value=now + timedelta(seconds=121)):
+            self.assertIsNone(claim_next(self.sessions))
+        result = self.client.get(f"/tasks/{second}").json()
+        self.assertEqual(result["items"][0]["code"], "window_expired")
+        self.assertTrue(result["opens_at"].endswith(("+00:00", "Z")))

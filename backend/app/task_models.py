@@ -37,3 +37,11 @@ class TaskItem(Base):
     code: Mapped[str | None]
     retryable: Mapped[bool] = mapped_column(default=False)
     result: Mapped[dict | None] = mapped_column(JSON, default=None)
+
+
+class TaskWindow(Base):
+    __tablename__ = "task_windows"
+
+    job_id: Mapped[int] = mapped_column(ForeignKey("task_jobs.id", ondelete="CASCADE"), primary_key=True)
+    opens_at: Mapped[datetime]
+    closes_at: Mapped[datetime]

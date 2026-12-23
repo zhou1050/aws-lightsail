@@ -1,7 +1,8 @@
+from datetime import timedelta, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from pydantic import BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
@@ -13,7 +14,7 @@ from app.models import InstanceSetting, ServerOpsProfile, User, utcnow
 from app.routers import assets, komari, maintenance, program_inventory, server_ops
 from app.komari_models import KomariBinding
 from app.services.task_queue import write_lock
-from app.task_models import TaskItem, TaskJob
+from app.task_models import TaskItem, TaskJob, TaskWindow
 
 router = APIRouter(prefix="/tasks", tags=["tasks"])
 
@@ -21,6 +22,8 @@ router = APIRouter(prefix="/tasks", tags=["tasks"])
 class Submission(BaseModel):
     request_key: str = Field(min_length=8, max_length=80, pattern=r"^[a-zA-Z0-9_-]+$")
     kind: Literal["diagnose", "asset_report", "asset_sync", "komari_refresh", "program_scan", "maintenance_check"]
+    opens_at: AwareDatetime | None = None
+    closes_at: AwareDatetime | None = None
     target_ids: list[int] = Field(default_factory=list, max_length=500)
 
 
@@ -51,11 +54,24 @@ def create_job(db, user, body, retry_of=None):
         ids = [0]
     elif not ids or min(ids) < 1:
         raise HTTPException(422, "请选择有效设备")
+    window = None
+    if body.opens_at is not None or body.closes_at is not None:
+        if body.kind != "maintenance_check" or not body.opens_at or not body.closes_at:
+            raise HTTPException(422, "维护预约需要完整的时间窗口")
+        if not timedelta(0) < body.closes_at - body.opens_at <= timedelta(days=1):
+            raise HTTPException(422, "窗口时长须大于零且不超过一天")
+        window = tuple(value.astimezone(timezone.utc).replace(tzinfo=None)
+                       for value in (body.opens_at, body.closes_at))
     existing = db.scalar(select(TaskJob).where(TaskJob.user_id == user.id, TaskJob.request_key == body.request_key))
     if existing:
         if (existing.kind, existing.snapshot, existing.retry_of) != (body.kind, ids, retry_of):
             raise HTTPException(409, "此提交编号已用于另一任务")
+        previous = db.get(TaskWindow, existing.id)
+        if (None if previous is None else (previous.opens_at, previous.closes_at)) != window:
+            raise HTTPException(409, "此提交编号已用于不同时间窗口")
         return {"id": existing.id}
+    if window and body.closes_at <= utcnow():
+        raise HTTPException(422, "窗口已经结束")
     if body.kind in ("diagnose", "program_scan", "maintenance_check"):
         targets = dict(db.execute(select(ServerOpsProfile.id, ServerOpsProfile.setting_id).join(InstanceSetting)
                                   .where(InstanceSetting.user_id == user.id, ServerOpsProfile.id.in_(ids))).all())
@@ -71,14 +87,16 @@ def create_job(db, user, body, retry_of=None):
     if targets.keys() != set(ids):
         raise HTTPException(404, "有设备不存在或无权访问")
     queued = db.scalar(select(func.count()).select_from(TaskItem).join(TaskJob).where(
-        TaskJob.user_id == user.id, TaskItem.state.in_(("queued", "running"))))
+        TaskJob.user_id == user.id, TaskItem.state.in_(("scheduled", "queued", "running"))))
     if queued + len(ids) > 1000:
         raise HTTPException(409, "待处理目标已达到上限")
     job = TaskJob(user_id=user.id, kind=body.kind, request_key=body.request_key, snapshot=ids, retry_of=retry_of)
     db.add(job)
     db.flush()
     job_id = job.id
-    db.add_all(TaskItem(job_id=job_id, target_id=target, resource=(
+    if window:
+        db.add(TaskWindow(job_id=job_id, opens_at=window[0], closes_at=window[1]))
+    db.add_all(TaskItem(job_id=job_id, target_id=target, state="scheduled" if window else "queued", resource=(
         f"asset-sync:{user.id}" if target == 0 else f"setting:{targets[target]}"
     )) for target in ids)
     db.commit()
@@ -91,9 +109,11 @@ def submit(body: Submission, user: User = Depends(get_current_admin), db: Sessio
     return create_job(db, user, body)
 
 
-def public_job(job, counts):
+def public_job(job, counts, window=None):
     return dict(id=job.id, kind=job.kind, created_at=job.created_at, counts=counts,
-                total=len(job.snapshot), cancelled=job.cancelled, retry_of=job.retry_of)
+                total=len(job.snapshot), cancelled=job.cancelled, retry_of=job.retry_of,
+                opens_at=window.opens_at.replace(tzinfo=timezone.utc) if window else None,
+                closes_at=window.closes_at.replace(tzinfo=timezone.utc) if window else None)
 
 
 @router.get("")
@@ -120,7 +140,7 @@ def detail(job_id: int, response: Response, page: int = Query(1, ge=1, le=100),
                              .group_by(TaskItem.state)).all())
     rows = db.scalars(select(TaskItem).where(TaskItem.job_id == job_id)
                       .order_by(TaskItem.id).offset((page - 1) * 50).limit(50)).all()
-    return dict(public_job(job, counts), items=[public_item(row) for row in rows])
+    return dict(public_job(job, counts, db.get(TaskWindow, job_id)), items=[public_item(row) for row in rows])
 
 
 @router.get("/{job_id}/export")
@@ -129,7 +149,7 @@ def export(job_id: int, response: Response, user: User = Depends(get_current_adm
     response.headers["Content-Disposition"] = f'attachment; filename="task-{job_id}.json"'
     response.headers["Cache-Control"] = "no-store"
     items = db.scalars(select(TaskItem).where(TaskItem.job_id == job_id).order_by(TaskItem.id))
-    return dict(public_job(job, {}), items=[public_item(item) for item in items])
+    return dict(public_job(job, {}, db.get(TaskWindow, job_id)), items=[public_item(item) for item in items])
 
 
 @router.post("/{job_id}/cancel")
@@ -137,7 +157,7 @@ def cancel(job_id: int, user: User = Depends(get_current_admin), db: Session = D
     lock(db)
     job = owned(db, user.id, job_id)
     job.cancelled = True
-    db.execute(update(TaskItem).where(TaskItem.job_id == job_id, TaskItem.state == "queued")
+    db.execute(update(TaskItem).where(TaskItem.job_id == job_id, TaskItem.state.in_(("scheduled", "queued")))
                .values(state="cancelled", code="cancelled_before_start", finished_at=utcnow()))
     db.commit()
     return {"id": job_id}
@@ -148,14 +168,17 @@ def retry(job_id: int, body: Retry, user: User = Depends(get_current_admin), db:
     lock(db)
     job = owned(db, user.id, job_id)
     pending = db.scalar(select(TaskItem.id).where(
-        TaskItem.job_id == job_id, TaskItem.state.in_(("queued", "running"))).limit(1))
+        TaskItem.job_id == job_id, TaskItem.state.in_(("scheduled", "queued", "running"))).limit(1))
     if pending is not None:
         raise HTTPException(409, "任务尚未结束")
     ids = list(db.scalars(select(TaskItem.target_id).where(
         TaskItem.job_id == job_id, TaskItem.state == "failed", TaskItem.retryable.is_(True))))
     if not ids:
         raise HTTPException(409, "没有可重试的失败目标")
+    window = db.get(TaskWindow, job_id)
     return create_job(db, user, Submission(kind=job.kind, request_key=body.request_key,
+                      opens_at=window.opens_at.replace(tzinfo=timezone.utc) if window else None,
+                      closes_at=window.closes_at.replace(tzinfo=timezone.utc) if window else None,
                       target_ids=ids if job.kind != "asset_sync" else []), retry_of=job_id)
 
 

@@ -11,7 +11,7 @@ from sqlalchemy import exists, func, select, text, update
 from sqlalchemy.orm import aliased
 
 from app.models import utcnow
-from app.task_models import TaskItem, TaskJob
+from app.task_models import TaskItem, TaskJob, TaskWindow
 
 logger = logging.getLogger(__name__)
 DEFAULT_PARALLELISM = 4
@@ -36,6 +36,8 @@ def claim_next(session_factory, parallelism=DEFAULT_PARALLELISM) -> Claim | None
         now = utcnow()
         available = db.scalar(select(TaskItem.id).where(
             (TaskItem.state == "queued") |
+            ((TaskItem.state == "scheduled") & exists(select(TaskWindow.job_id).where(
+                TaskWindow.job_id == TaskItem.job_id, TaskWindow.opens_at <= now))) |
             ((TaskItem.state == "running") & (TaskItem.lease_until <= now))
         ).limit(1))
         if available is None:
@@ -45,11 +47,17 @@ def claim_next(session_factory, parallelism=DEFAULT_PARALLELISM) -> Claim | None
         db.execute(update(TaskItem).where(TaskItem.state == "running", TaskItem.lease_until <= now).values(
             state="unknown", code="lease_expired", finished_at=now, claim_token=None, lease_until=None,
         ))
+        db.execute(update(TaskItem).where(TaskItem.state == "scheduled", TaskItem.job_id.in_(
+            select(TaskWindow.job_id).where(TaskWindow.closes_at <= now)
+        )).values(state="cancelled", code="window_expired", finished_at=now))
         active = aliased(TaskItem)
         if db.scalar(select(func.count()).select_from(TaskItem).where(TaskItem.state == "running")) >= parallelism:
             return None
         pair = db.execute(select(TaskItem, TaskJob).join(TaskJob).where(
-            TaskItem.state == "queued", TaskJob.cancelled.is_(False),
+            TaskJob.cancelled.is_(False),
+            (TaskItem.state == "queued") | ((TaskItem.state == "scheduled") & exists(
+                select(TaskWindow.job_id).where(TaskWindow.job_id == TaskItem.job_id,
+                                               TaskWindow.opens_at <= now, TaskWindow.closes_at > now))),
             ~exists(select(active.id).where(active.resource == TaskItem.resource, active.state == "running")),
         ).order_by(TaskItem.id).limit(1)).first()
         if pair is None:
