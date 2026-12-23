@@ -8,6 +8,7 @@ const LoginPage = lazy(() => import('./pages/Login'))
 const DashboardPage = lazy(() => import('./pages/Dashboard'))
 const OrganizationPage = lazy(() => import('./pages/Organization'))
 const ResourcesPage = lazy(() => import('./pages/Resources'))
+const Costs = lazy(() => import('./pages/WingReports'))
 const CtyunPage = lazy(() => import('./pages/Ctyun'))
 const InstancesPage = lazy(() => import('./pages/Instances'))
 const CreateInstancePage = lazy(() => import('./pages/CreateInstance'))
@@ -72,6 +73,7 @@ export default function App() {
           <Route path="asset-batches" element={<PrivateRoute adminOnly><AssetBatches /></PrivateRoute>} />
           <Route path="assets" element={<PrivateRoute adminOnly><AssetsPage /></PrivateRoute>} />
           <Route path="servers" element={<PrivateRoute adminOnly><ServerOpsPage /></PrivateRoute>} />
+          <Route path="costs" element={<PrivateRoute adminOnly><Costs /></PrivateRoute>} />
           <Route path="ctyun" element={<PrivateRoute adminOnly><CtyunPage /></PrivateRoute>} />
           <Route path="instances" element={<InstancesPage />} />
           <Route path="resources" element={<ResourcesPage />} />

@@ -48,7 +48,7 @@ export default function AppLayout() {
     link('/', <DashboardOutlined />, '总览'),
     ...group('服务器', [
       link('/instances', <CloudServerOutlined />, '实例列表'),
-      ...(admin && import.meta.env.VITE_CTYUN_ORIGIN ? [link('/ctyun', <CloudServerOutlined />, '天翼云开机')] : []),
+      ...(admin && import.meta.env.VITE_CTYUN_ORIGIN ? [link('/ctyun', <CloudServerOutlined />, '天翼云开机'), link('/costs', <FileSearchOutlined />, '费用管理')] : []),
       link('/resources', <FileSearchOutlined />, 'AWS 资源盘点'),
       link('/create', <PlusOutlined />, '开通实例'),
       link('/traffic', <LineChartOutlined />, '流量监控'),

@@ -1,3 +1,4 @@
+import { WingTasks } from './WingReports'
 import { useEffect, useRef, useState } from 'react'
 import { Alert, Button, Pagination, Select, Space, Table, Tag, message } from 'antd'
 import { useSearchParams } from 'react-router-dom'
@@ -130,6 +131,7 @@ export default function TasksPage() {
   const current = detail?.id === selected ? detail : undefined
   return <Space direction="vertical" style={{ width: '100%' }}>
     <h2>任务中心</h2>
+    {import.meta.env.VITE_CTYUN_ORIGIN === '/wing' && <WingTasks/>}
     <Space wrap>
       <Select value={kind} onChange={setKind} style={{ width: 150 }}
         options={Object.entries(kinds).map(([value, label]) => ({ value, label }))} />

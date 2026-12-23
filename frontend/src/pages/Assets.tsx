@@ -16,7 +16,7 @@ type Row = { key: string; asset?: Asset; cloud?: Instance; name: string; region:
 const widthsKey = 'nodekeeper.asset.column-widths'
 const instanceKey = (id: number | null | undefined, region: string, name: string) => JSON.stringify([id, region, name])
 
-export default function AssetsPage() {
+export default function AssetsPage({unified=false}:{unified?:boolean}) {
   const navigate = useNavigate()
   const location = useLocation()
   useEffect(() => {
@@ -101,7 +101,7 @@ export default function AssetsPage() {
     const key = instanceKey(asset.credential_id, asset.region, asset.name)
     const cloud = asset.source === 'aws' && asset.legacy_present ? cloudIndex.get(key) : undefined
     if (cloud) cloudIndex.delete(key)
-    return { key: 'asset-' + asset.asset_id, asset, cloud, name: asset.name, region: asset.region, source: asset.source }
+    return { key: 'asset-' + asset.asset_id, asset, cloud, name: asset.name, region: asset.region, source: asset.ctyun ? 'ctyun' : asset.source }
   })
   for (const [key, cloud] of cloudIndex) rows.push({ key, cloud, name: cloud.name, region: cloud.region, source: 'aws' })
   const members = new Set(paths.filter(path => path.active && path.line_name === line).flatMap(path => path.asset_ids))
@@ -112,7 +112,7 @@ export default function AssetsPage() {
       row.cloud?.public_ip, ...(row.asset?.details.tags ?? [])].some(value => value?.toLowerCase().includes(query)))
 
   const columns: TableColumnsType<Row> = [
-    { key: 'name', title: '资产', width: 185, render: (_, r) => <>{r.name} <Tag>{r.source === 'aws' ? 'AWS' : '第三方'}</Tag>{!r.asset && <Tag>清单候选</Tag>}{r.asset && !r.asset.legacy_present && <Tag>历史</Tag>}</> },
+    { key: 'name', title: '资产', width: 185, render: (_, r) => <>{r.name} <Tag color={r.source === 'aws'?'blue':r.source === 'ctyun'?'orange':'cyan'}>{r.source === 'aws' ? 'AWS' : r.source === 'ctyun' ? '天翼云' : '第三方'}</Tag>{!r.asset && <Tag>清单候选</Tag>}{r.asset && !r.asset.legacy_present && <Tag>历史</Tag>}</> },
     { key: 'region', title: '地区 / 服务商', width: 165, render: (_, r) => [r.asset?.details.country || r.region, (r.asset?.ctyun ? '天翼云' : r.asset?.details.provider) || (r.source === 'aws' ? 'AWS' : '')].filter(Boolean).join(' · ') },
     { key: 'ip', title: '地址', width: 175, render: (_, r) => r.cloud?.public_ip || r.asset?.address || (r.asset?.last_ip ? r.asset.last_ip + '（上次）' : '—') },
     { key: 'spec', title: '配置 / 状态', width: 145, render: (_, r) => [r.cloud?.cpu_count != null && r.cloud?.ram_size_gb != null ? r.cloud.cpu_count + 'C' + r.cloud.ram_size_gb + 'G' : '', r.cloud?.state, r.asset?.ctyun?.flavor, r.asset?.ctyun?.status].filter(Boolean).join(' · ') || '—' },
@@ -136,6 +136,7 @@ export default function AssetsPage() {
         detailsForm.setFieldsValue({ ...r.asset!.details, roles: r.asset!.roles })
         setEditing(r.asset)
       }}>编辑</Button>}
+      {r.source === 'ctyun' && <Link to="/ctyun">云端</Link>}
       <Link to={r.asset?.ssh_enrolled ? '/servers' : r.source === 'aws' ? '/instances' : '/external'}>管理</Link>
     </Space> },
   ]
@@ -165,11 +166,11 @@ export default function AssetsPage() {
   })
 
   return <Space direction="vertical" style={{ width: '100%' }}>
-    <h2>资产与线路</h2>
+    <h2>{unified?'统一实例列表':'资产与线路'}</h2>
     {warning && <Alert type="warning" message={warning} />}
     <Space wrap>
       <Input.Search allowClear placeholder="搜索资产、地址或标签" onChange={e => setSearch(e.target.value)} />
-      <Select allowClear placeholder="来源" style={{ width: 115 }} value={source} onChange={setSource} options={[{ value: 'aws', label: 'AWS' }, { value: 'external', label: '第三方' }]} />
+      <Select allowClear placeholder="来源" style={{ width: 115 }} value={source} onChange={setSource} options={[{ value: 'aws', label: 'AWS' }, { value: 'ctyun', label: '天翼云' }, { value: 'external', label: '第三方' }]} />
       <Select allowClear placeholder="角色" style={{ width: 115 }} value={role} onChange={setRole} options={Object.entries(roleNames).map(([value, label]) => ({ value, label }))} />
       <Select allowClear placeholder="线路" style={{ width: 150 }} value={line} onChange={setLine} options={[...new Set(paths.filter(path => path.active).map(path => path.line_name))].map(value => ({ value, label: value }))} />
       <Button loading={busy} onClick={() => void write(async () => {

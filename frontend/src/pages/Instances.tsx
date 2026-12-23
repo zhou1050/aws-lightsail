@@ -34,6 +34,7 @@ import PageHeader, { FilterBar, PageContainer } from '../components/PageHeader'
 import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import api, { CredentialItem, CredentialOut, Instance, getErrorMessage } from '../api/client'
+import UnifiedAssets from './Assets'
 import { useAuth } from '../auth/AuthContext'
 import { formatRegion } from '../utils/regions'
 import { monitorStatusMeta, loginStatusMeta } from '../utils/status'
@@ -67,6 +68,19 @@ interface PanelNode {
 }
 
 export default function InstancesPage() {
+  const {user}=useAuth()
+  const [all,setAll]=useState(false)
+  if (!user?.is_admin || import.meta.env.VITE_CTYUN_ORIGIN !== '/wing') return <AwsInstances/>
+  return <>
+    <div style={{display:'flex',gap:6,marginBottom:8}}>
+      <Button size="small" type={!all?'primary':'default'} onClick={()=>setAll(false)}>AWS 操作</Button>
+      <Button size="small" type={all?'primary':'default'} onClick={()=>setAll(true)}>统一实例列表</Button>
+      <Link to="/ctyun">天翼云开机</Link>
+    </div>
+    {all ? <UnifiedAssets unified/> : <AwsInstances/>}
+  </>
+}
+function AwsInstances() {
   const { user } = useAuth()
   const navigate = useNavigate()
   const [data, setData, hasData] = usePageCacheState<Instance[]>(user?.id, 'instances', [])
