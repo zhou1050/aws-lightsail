@@ -90,6 +90,30 @@ class TaskQueueTest(unittest.TestCase):
         self.assertEqual(result["counts"], {"cancelled": 1, "running": 3, "unknown": 1})
         self.assertFalse(next(item for item in result["items"] if item["id"] == zero.item_id)["retryable"])
 
+    def test_batch_diagnose_scope_dedup_and_partial_failure(self):
+        with self.sessions.begin() as db:
+            db.add(User(id=1, username="admin", password_hash="fixture", is_admin=True))
+            db.flush()
+            for i in (1, 2, 3):
+                db.add(InstanceSetting(id=i, user_id=2 if i == 3 else 1, instance_name=str(i), region="test"))
+                db.flush()
+                db.add(ServerOpsProfile(id=i, setting_id=i, enrolled_host="example.test", ssh_user="root",
+                                        ssh_port=22, fingerprint="fixture", aws_auth="saved"))
+        body = {"kind": "diagnose", "request_key": "batch-001", "target_ids": [1, 3]}
+        self.assertEqual(self.client.post("/tasks", json=body).status_code, 404)
+        body["target_ids"] = [2, 1, 1]
+        job = self.client.post("/tasks", json=body).json()
+        self.assertEqual(self.client.post("/tasks", json=body).json(), job)
+        with patch.object(tasks, "SessionLocal", self.sessions), patch.object(
+            tasks.server_ops, "execute", side_effect=[{"ssh": "ok", "units": [{}]}, {"ssh": "error"}]
+        ):
+            for _ in range(2):
+                claim = claim_next(self.sessions)
+                finish(self.sessions, claim, *tasks.execute_job(claim))
+        detail = self.client.get("/tasks/" + str(job["id"])).json()
+        self.assertEqual(detail["counts"], {"succeeded": 1, "failed": 1})
+        self.assertEqual({i["target_id"] for i in detail["items"]}, {1, 2})
+
     def test_handler_disconnect_redaction_and_revoked_permissions(self):
         from app.services.task_queue import Claim
 

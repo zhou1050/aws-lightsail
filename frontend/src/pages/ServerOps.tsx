@@ -1,3 +1,4 @@
+import { useNavigate } from 'react-router-dom'
 import SshTerminal from '../components/SshTerminal'
 import { useEffect, useRef, useState } from 'react'
 import { Alert, Button, Checkbox, Form, Input, InputNumber, Modal, Select, Space, Switch, Table, Tag, Collapse, message } from 'antd'
@@ -44,6 +45,35 @@ type Profile = { id: number; source: string; name: string; region: string; node_
 type ProgramRevision = { id: number; observed_at: string; metadata: Record<string, unknown>; changes: Record<string, unknown> }
 
 export default function ServerOpsPage() {
+  const navigate = useNavigate()
+  const [selected, setSelected] = useState<number[]>([])
+  const [confirmBatch, setConfirmBatch] = useState(false)
+  const submitting = useRef(false)
+  const batchIntent = useRef<{ signature: string; key: string }>()
+  async function submitBatch() {
+    if (submitting.current || !selected.length || selected.length > 500) return
+    submitting.current = true
+    setBusy(true)
+    const target_ids = [...selected].sort((a, b) => a - b)
+    const signature = JSON.stringify(target_ids)
+    if (batchIntent.current?.signature !== signature) {
+      batchIntent.current = { signature, key: Array.from(crypto.getRandomValues(new Uint32Array(4)),
+        n => n.toString(16).padStart(8, '0')).join('') }
+    }
+    try {
+      const { data } = await api.post<{ id: number }>('/tasks', {
+        kind: 'diagnose', target_ids, request_key: batchIntent.current.key,
+      })
+      batchIntent.current = undefined
+      setConfirmBatch(false)
+      navigate('/tasks?id=' + data.id)
+    } catch (error) {
+      message.error(getErrorMessage(error))
+    } finally {
+      submitting.current = false
+      setBusy(false)
+    }
+  }
   const [rows, setRows] = useState<Profile[]>([])
   const [instances, setInstances] = useState<Instance[]>([])
   const [external, setExternal] = useState<ExternalNode[]>([])
@@ -164,8 +194,24 @@ export default function ServerOpsPage() {
       <p>保留策略参考为 journal 14 天、logrotate 每日轮转并保留 14 份。预检只读取状态。</p>
     </Modal>
     <h2>服务器运维</h2>
-    <Button type="primary" onClick={() => { form.resetFields(); setOpen(true) }}>接入服务器</Button>
-    <Table size="small" rowKey="id" dataSource={rows} loading={busy} scroll={{ x: 780 }} columns={[
+    <Space wrap size={6}>
+      <Button type="primary" onClick={() => { form.resetFields(); setOpen(true) }}>接入服务器</Button>
+      <Button size="small" disabled={busy || !rows.length || rows.length > 500}
+        onClick={() => setSelected(rows.map(r => r.id))}>跨页全选（{rows.length}）</Button>
+      <Button size="small" disabled={!selected.length || busy} onClick={() => setSelected([])}>清空选择</Button>
+      <Button size="small" type="primary" disabled={busy || !selected.length || selected.length > 500}
+        onClick={() => setConfirmBatch(true)}>批量巡检（{selected.length}）</Button>
+      {rows.length > 500 && <span>每批最多 500 台，请分批勾选</span>}
+    </Space>
+    <Modal title="批量 SSH 巡检" open={confirmBatch} okText="提交巡检" confirmLoading={busy}
+      onCancel={() => { if (!busy) setConfirmBatch(false) }} onOk={submitBatch}>
+      <p>将对 {selected.length} 台已接入服务器执行一次只读巡检。后台运行，不更改定时设置。</p>
+      <div style={{ maxHeight: 220, overflow: 'auto' }}>{rows.filter(r => selected.includes(r.id)).map(r =>
+        <div key={r.id}>#{r.id} · {r.name} · {r.region} · {r.source === 'aws' ? 'AWS' : '第三方'}</div>)}</div>
+    </Modal>
+    <Table size="small" rowKey="id" dataSource={rows}
+      rowSelection={{ selectedRowKeys: selected, onChange: keys => setSelected(keys.map(Number)) }}
+      pagination={{ defaultPageSize: 50, showSizeChanger: true, pageSizeOptions: [50, 100, 200] }} loading={busy} scroll={{ x: 780 }} columns={[
       { title: '服务器', render: (_, r) => r.name + ' · ' + r.region },
       { title: '来源', render: (_, r) => r.source === 'aws' ? 'AWS Lightsail' : '第三方' },
       { title: '节点', dataIndex: 'node_id' },
