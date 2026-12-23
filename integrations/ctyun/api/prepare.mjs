@@ -1,9 +1,12 @@
 import { readFileSync, writeFileSync } from 'node:fs'
-const src = readFileSync('dist/index.js','utf8')
-if (src.split('fetch(').length !== 2 || !src.includes('fetch(e.url,')) throw Error('Review cloud transport')
+let src = readFileSync('dist/index.js','utf8')
+function edit(old, next, count=1) {
+  if (src.split(old).length !== count+1) throw Error('Review ctyun bundle hook: '+old)
+  src = src.split(old).join(next)
+}
+if (src.split('fetch(').length !== 2) throw Error('Review cloud transport')
 const hook = 'Q.addHook("preHandler",ti);'
-if (src.split(hook).length !== 2) throw Error('Review API hooks')
-const guard = `
+edit(hook,hook+`
 if (process.env.CTYUN_OFFLINE !== 'false') {
   Q.addHook('preHandler', async (req, reply) => {
     if (req.method === 'GET' && req.url.startsWith('/api/cloud/accounts/')) {
@@ -11,7 +14,18 @@ if (process.env.CTYUN_OFFLINE !== 'false') {
     }
   })
 }
-`
-writeFileSync('dist/runtime.js',`import { cloudFetch } from '../transport.mjs'
-const nkCloudFetch = cloudFetch(process.env.CTYUN_SOCKS5, process.env.CTYUN_OFFLINE !== 'false')
-` + src.replace(hook,hook + guard).replace('fetch(e.url,','nkCloudFetch(e.url,'))
+`)
+edit('await Zn();','await Zn();const nkSend=await installProxy(Q,S,We,G,C,F.adminPhones);')
+edit('fetch(e.url,','nkSend(e.scope,e.url,')
+edit('await cr({method:n','await cr({scope:e.nkAccount,method:n')
+// Carry the account on the in-memory credentials object, including scheduler calls.
+edit('SELECT credentials_enc FROM cloud_accounts','SELECT id,credentials_enc FROM cloud_accounts')
+for (const k of ['e','n','r','p','w','s']) edit('G('+k+'.credentials_enc)','nkCredentials('+k+')',k==='r'?2:1)
+edit('G((await J(e,m)).credentials_enc)','nkCredentials(await J(e,m))',2)
+edit('wt(r.provider,n.credentials)','wt(r.provider,{...n.credentials,nkAccount:r.id})')
+if (src.includes('.credentials_enc)')) throw Error('Unmapped account access')
+// A lost response can mean the order was accepted. Never replay a create on transport error.
+edit('if(i instanceof v&&i.code==="Network"&&!n){n=!0,await re(3e3);continue}', 'if(i instanceof v&&i.code==="Network")throw i;')
+writeFileSync('dist/runtime.js',`import { installProxy } from '../proxy.mjs'
+function nkCredentials(row){return {...G(row.credentials_enc),nkAccount:row.id}}
+` + src)
