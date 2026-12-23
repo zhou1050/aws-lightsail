@@ -6,6 +6,8 @@ services:
     build:
       args:
         VITE_CTYUN_ORIGIN: /wing
+    volumes:
+      - ./integrations/ctyun/dist:/usr/share/nginx/html/wing:ro
 networks:
   winglink:
     external: true
