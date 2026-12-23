@@ -13,6 +13,7 @@ class Settings(BaseSettings):
     admin_password: str = "change-me-before-first-start"
     database_url: str = "sqlite:////data/app.db"
     komari_url: str = ""
+    komari_fake_ip_host: str = ""
     komari_api_key: SecretStr = SecretStr("")
     health_notifications_enabled: bool = False
     health_rules_enabled: bool = True

@@ -2,7 +2,7 @@
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 import json
-from ipaddress import ip_address
+from ipaddress import ip_address, ip_network
 import socket
 from math import ceil, isfinite
 from statistics import median
@@ -14,6 +14,7 @@ from app.config import get_settings
 WINDOW = timedelta(hours=24)
 BUCKET = timedelta(minutes=5)
 BUCKETS = 288
+FAKE_IP_RANGE = ip_network('198.18.0.0/15')
 
 
 class KomariError(Exception):
@@ -62,6 +63,11 @@ def public_ip(host, port):
             host, port, type=socket.SOCK_STREAM)]
     except (OSError, ValueError) as exc:
         raise KomariError("upstream_unavailable") from exc
+    trusted_host = get_settings().komari_fake_ip_host.strip().lower()
+    if port == 443 and trusted_host == host.lower() and addresses and all(
+        address in FAKE_IP_RANGE for address in addresses
+    ):
+        return str(addresses[0])
     if not addresses or any(
         not address.is_global or address.is_multicast or address.is_reserved
         or getattr(address, "ipv4_mapped", None) is not None

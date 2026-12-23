@@ -71,3 +71,20 @@ class ConnectionTests(unittest.TestCase):
                 with self.assertRaisesRegex(routes.komari.KomariError, "non_public_address"):
                     routes.komari.read("https://fixture.example", "key", "/api/nodes")
                 client.assert_not_called()
+
+    def test_fake_ip_exception_is_exact_and_rejects_other_private_ranges(self):
+        with patch.object(routes.komari.get_settings(), "komari_fake_ip_host", "monitor.example"):
+            for host, port, address, allowed in (
+                ("monitor.example", 443, "198.18.1.44", True),
+                ("other.example", 443, "198.18.1.44", False),
+                ("monitor.example", 8443, "198.18.1.44", False),
+                ("monitor.example", 443, "192.168.1.44", False),
+            ):
+                with self.subTest(host=host, port=port, address=address), patch.object(
+                    routes.komari.socket, "getaddrinfo", return_value=[(0, 0, 0, "", (address, port))]
+                ):
+                    if allowed:
+                        self.assertEqual(routes.komari.public_ip(host, port), address)
+                    else:
+                        with self.assertRaisesRegex(routes.komari.KomariError, "non_public_address"):
+                            routes.komari.public_ip(host, port)
