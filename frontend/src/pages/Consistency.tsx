@@ -114,9 +114,9 @@ export default function ConsistencyPage() {
           {
             title: '期望值 / 实际值',
             render: (_, row) => (
-              <Space direction="vertical" size={2}>
-                <Typography.Text><Typography.Text type="secondary">期望：</Typography.Text>{row.expected_value}</Typography.Text>
-                <Typography.Text><Typography.Text type="secondary">实际：</Typography.Text>{row.actual_value}</Typography.Text>
+              <Space size={6}>
+                <Typography.Text ellipsis={{ tooltip: row.expected_value }} style={{ maxWidth: 160 }}>期望 {row.expected_value}</Typography.Text>
+                <Typography.Text ellipsis={{ tooltip: row.actual_value }} style={{ maxWidth: 160 }}>实际 {row.actual_value}</Typography.Text>
               </Space>
             ),
           },
@@ -127,14 +127,14 @@ export default function ConsistencyPage() {
           },
           {
             title: '操作',
-            width: 170,
+            width: 230,
             render: (_, row) => (
-              <Space direction="vertical" size={2}>
+              <Space size={6}>
                 <Button type="link" size="small" onClick={() => openMark(row)}>
                   {row.is_expected ? '修改符合预期备注' : '标记为符合预期'}
                 </Button>
                 {row.expected_note && (
-                  <Typography.Text type="secondary" style={{ maxWidth: 180 }}>
+                  <Typography.Text type="secondary" ellipsis={{ tooltip: row.expected_note }} style={{ maxWidth: 100 }}>
                     {row.expected_note}
                   </Typography.Text>
                 )}

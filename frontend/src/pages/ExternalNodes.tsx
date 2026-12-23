@@ -171,9 +171,9 @@ export default function ExternalNodesPage() {
           color: 'default',
         }
         return (
-          <Space direction="vertical" size={0}>
+          <Space size={6}>
             <StatusDot color={meta.color} label={meta.label} />
-            {row.monitor_message && <Typography.Text type="secondary">{row.monitor_message}</Typography.Text>}
+            {row.monitor_message && <Typography.Text type="secondary" ellipsis={{ tooltip: row.monitor_message }} style={{ maxWidth: 180 }}>{row.monitor_message}</Typography.Text>}
           </Space>
         )
       },
