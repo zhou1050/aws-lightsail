@@ -188,11 +188,11 @@ export default function SniPage() {
       title: '域名',
       dataIndex: 'domain',
       render: (domain: string, row: SniEntry) => (
-        <Space direction="vertical" size={0}>
+        <Space size={5}>
           <Typography.Text copyable>{domain}</Typography.Text>
           {qualification(row)}
-          {row.note && <Typography.Text type="secondary">{row.note}</Typography.Text>}
-          {row.check_error && <Typography.Text type="danger">检测失败：{row.check_error}</Typography.Text>}
+          {row.note && <Typography.Text type="secondary" ellipsis={{ tooltip: row.note }} style={{ maxWidth: 96 }}>{row.note}</Typography.Text>}
+          {row.check_error && <Typography.Text type="danger" title={row.check_error}>检测失败</Typography.Text>}
         </Space>
       ),
     },
@@ -208,10 +208,10 @@ export default function SniPage() {
     {
       title: '证书链',
       render: (_: unknown, row: SniEntry) => (
-        <Space direction="vertical" size={0}>
+        <Space size={5}>
           {checkDot(row.chain_valid, '可信', '不可信')}
           {row.chain_valid === false && row.chain_issue && (
-            <Typography.Text type="danger">{row.chain_issue}</Typography.Text>
+            <Typography.Text type="danger" title={row.chain_issue}>查看原因</Typography.Text>
           )}
         </Space>
       ),
@@ -228,7 +228,7 @@ export default function SniPage() {
     {
       title: '本机可达',
       render: (_: unknown, row: SniEntry) => (
-        <Space direction="vertical" size={0}>
+        <Space size={5}>
           {checkDot(row.reachable_from_host, '可达', '不可达')}
           {row.latency_ms != null && <Typography.Text type="secondary">{Math.round(row.latency_ms)} ms</Typography.Text>}
         </Space>
@@ -325,6 +325,8 @@ export default function SniPage() {
       </FilterBar>
       <Card title="用户维护的域名">
         <Table<SniEntry>
+          className="sni-compact-table"
+          size="small"
           rowKey="id"
           loading={loading}
           dataSource={entries}

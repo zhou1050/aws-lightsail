@@ -39,3 +39,12 @@ a {
 @media (max-width: 767px) {
   .ant-drawer .ant-menu-item { height: 38px; line-height: 38px; }
 }
+
+.sni-compact-table .ant-table-cell {
+  padding-block: 3px;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+.sni-compact-table .ant-typography {
+  margin-bottom: 0;
+}
