@@ -1,0 +1,30 @@
+services:
+  backend:
+    build: ../../backend
+    environment:
+      DATABASE_URL: sqlite:////data/check.db
+      ENCRYPTION_KEY: ${LAB_ENCRYPTION_KEY:?}
+      SECRET_KEY: ${LAB_SECRET_KEY:?}
+      ADMIN_PASSWORD: ${LAB_ADMIN_PASSWORD:?}
+      NK_BRIDGE: ${NK_BRIDGE:?}
+    networks: [check,winglink]
+    volumes: [check:/data]
+  frontend:
+    build:
+      context: ../../frontend
+      args:
+        VITE_CTYUN_ORIGIN: /wing
+    depends_on: [backend]
+    ports: ["127.0.0.1:18446:80"]
+    networks: [check,edge]
+    volumes:
+      - ./dist:/usr/share/nginx/html/wing:ro
+networks:
+  check:
+    internal: true
+  edge: {}
+  winglink:
+    external: true
+    name: nk-ctprod_winglink
+volumes:
+  check: {}

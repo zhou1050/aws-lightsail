@@ -6,7 +6,18 @@ function edit(old, next, count=1) {
 }
 if (src.split('fetch(').length !== 2) throw Error('Review cloud transport')
 const hook = 'Q.addHook("preHandler",ti);'
-edit(hook,hook+`
+edit(hook,`
+if (process.env.NK_BRIDGE) {
+  Q.addHook('preHandler', async (req,reply)=>{
+    if (req.url==='/api/health') return
+    if (req.headers['x-nk-bridge']!==process.env.NK_BRIDGE) return reply.code(403).send({message:'仅限 NodeKeeper'})
+    const [u]=await S\`SELECT * FROM users WHERE id=1\`
+    if (!u || u.phone!==process.env.INIT_ACCOUNT) return reply.code(403).send({message:'管理员绑定不匹配'})
+    req.user={id:1,phone:u.phone,level:u.level,createdAt:V(u.created_at),lastLoginAt:V(u.last_login_at),
+      agreedVersion:u.agreed_version,features:vt(u),sessionId:'nodekeeper'}
+  })
+} else Q.addHook("preHandler",ti);
+
 if (process.env.CTYUN_OFFLINE !== 'false') {
   Q.addHook('preHandler', async (req, reply) => {
     if (req.method === 'GET' && req.url.startsWith('/api/cloud/accounts/')) {

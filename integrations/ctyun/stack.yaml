@@ -1,0 +1,46 @@
+services:
+  ctyun-db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_DB: app
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+    networks: [wingdb]
+    volumes: [wingdata:/var/lib/postgresql/data]
+    restart: unless-stopped
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -U app -d app"]
+      interval: 5s
+      retries: 15
+  ctyun-api:
+    build: ./api
+    environment:
+      MASTER_KEY: ${MASTER_KEY:?}
+      ADMIN_PHONES: ${INIT_ACCOUNT:?}
+      INIT_ACCOUNT: ${INIT_ACCOUNT:?}
+      INIT_PASSWORD: ${INIT_PASSWORD:-}
+      NK_BRIDGE: ${NK_BRIDGE:?}
+      CTYUN_OFFLINE: "true"
+      DATABASE_URL: postgres://app:${POSTGRES_PASSWORD:?}@ctyun-db:5432/app
+      HOST: 0.0.0.0
+    depends_on:
+      ctyun-db:
+        condition: service_healthy
+    networks: [wingdb,winglink]
+    restart: unless-stopped
+    mem_limit: 384m
+    healthcheck:
+      test: ["CMD","node","-e","fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      start_interval: 2s
+      start_period: 15s
+      timeout: 5s
+      retries: 6
+networks:
+  wingdb:
+    internal: true
+  winglink:
+    internal: true
+volumes:
+  wingdata: {}

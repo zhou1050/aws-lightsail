@@ -1,0 +1,8 @@
+services:
+  ctyun-api:
+    env_file: .env.proxy
+    environment:
+      CTYUN_OFFLINE: "false"
+    networks: [uplink]
+networks:
+  uplink: {}

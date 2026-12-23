@@ -9,6 +9,7 @@ from sqlalchemy import text
 from app.config import get_settings
 from app.database import SessionLocal, init_db
 from app.routers import (
+    wing,
     assets,
     asset_batches,
     health_center,
@@ -58,6 +59,10 @@ async def lifespan(_: FastAPI):
     finally:
         db.close()
     scheduler = start_scheduler()
+    if wing.TOKEN:
+        from datetime import datetime, timedelta
+        scheduler.add_job(wing.sync, 'interval', seconds=60, id='ctyun_asset_sync', max_instances=1,
+                          coalesce=True, next_run_time=datetime.now()+timedelta(seconds=8))
     scheduler.add_job(health_center.evaluate_scheduled, 'interval', minutes=5, id='health_rules',
                       replace_existing=True, coalesce=True, max_instances=1)
     logger.info("Lightsail Manager API 已启动")
@@ -101,6 +106,7 @@ async def log_slow_requests(request: Request, call_next):
         )
     return response
 
+app.include_router(wing.router, prefix="/api")
 app.include_router(auth.router, prefix="/api")
 app.include_router(assets.router, prefix="/api")
 app.include_router(asset_batches.router, prefix="/api")
