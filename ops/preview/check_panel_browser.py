@@ -1,0 +1,77 @@
+import pathlib, mimetypes, sys
+from datetime import datetime, timezone
+from playwright.sync_api import sync_playwright, expect
+root=pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else 'frontend/dist')
+base=dict(type='v2node',protocol='vless',parent_known=True,visible=False,legacy_settings=[],local_assets=[],groups=[])
+nodes=[dict(base,id=1,name='Parent',children=[2],visible=True,groups=[5],group_names={'5':'试用'},port=443,server_port=8443,inspections=[dict(setting_id=8,ssh='healthy',service='confirmed',certificate='stale')]),dict(base,id=2,name='Child',parent_id=1),dict(base,id=1,type='trojan',protocol='trojan',name='Legacy')]
+calls=[]
+saved=False
+def handle(r):
+ global saved
+ req=r.request
+ path=req.url.split('mock.test')[1].split('?')[0]
+ if not path.startswith('/api/'):
+  target=root/(path.lstrip('/') if path.startswith('/assets/') else 'index.html')
+  return r.fulfill(path=str(target),content_type=mimetypes.guess_type(target)[0])
+ method=req.method
+ calls.append((method,path))
+ if path=='/api/auth/me': data=dict(id=1,username='fixture',is_admin=True)
+ elif path=='/api/komari/connection' and method=='GET': data=dict(url='https://fixture.example',has_key=saved)
+ elif path in ['/api/komari/connection/test','/api/komari/connection']:
+  if req.post_data_json['api_key']=='bad': return r.fulfill(status=502,json={'detail':'连接失败'})
+  saved=saved or method=='PUT'
+  data={'count':3}
+ elif path=='/api/komari/discovery': data=dict(version='mock',nodes=[],tasks=[],candidates={})
+ elif path=='/api/assets': data=dict(assets=[],paths=[])
+ elif path=='/api/panel-inventory': data=dict(nodes=nodes,unconfirmed=[],synced_at=datetime.now(timezone.utc).isoformat())
+ elif path=='/api/panel-inventory/sync': data={'received':3}
+ else: data={}
+ r.fulfill(json=data)
+with sync_playwright() as p:
+ b=p.chromium.launch(channel='msedge')
+ page=b.new_page(viewport={'width':1366,'height':850})
+ page.set_default_timeout(5000)
+ errors=[]
+ page.on('pageerror',lambda err:errors.append(str(err)))
+ page.add_init_script("localStorage.setItem('token','fixture')")
+ page.route('**/*',lambda r:handle(r) if r.request.url.startswith('http://mock.test/') else r.abort())
+ page.goto('http://mock.test/komari')
+ page.get_by_text('Komari 连接设置').click()
+ key=page.get_by_label('Komari API Key')
+ expect(page.get_by_label('Komari 站点地址')).to_have_value('https://fixture.example')
+ key.fill('bad')
+ page.get_by_role('button',name='测试连接',exact=True).click()
+ expect(page.get_by_text('连接失败',exact=True)).to_be_visible()
+ assert not saved
+ key.fill('mock-key')
+ page.get_by_role('button',name='测试连接',exact=True).click()
+ expect(page.get_by_text('读取到 3 台设备',exact=True)).to_be_visible()
+ assert not saved
+ page.get_by_role('button',name='测试并保存').click()
+ expect(key).to_have_value('')
+ assert saved
+ page.get_by_role('button',name='检查 Komari 连接').click()
+ page.wait_for_timeout(200)
+ page.goto('http://mock.test/panel-inventory')
+ page.get_by_role('button',name='读取面板并保存快照').click()
+ row=page.get_by_role('row').filter(has_text='Parent')
+ expect(row).to_contain_text('试用')
+ expect(row).to_contain_text('443 → 8443')
+ expect(row).to_contain_text('可见')
+ expect(row).to_contain_text('— / #2')
+ expect(page.get_by_role('row').filter(has_text='Child')).to_contain_text('#1 / —')
+ expect(page.get_by_role('row').filter(has_text='Legacy')).to_contain_text('隐藏')
+ row.get_by_text('1 份档案').click()
+ expect(row).to_contain_text('SSH 正常 · 服务 异常 · 证书 过期')
+ row.get_by_role('checkbox').check()
+ page.get_by_role('row').filter(has_text='Legacy').get_by_role('checkbox').check()
+ page.get_by_role('button',name='历史节点删除预检（2）').click()
+ dialog=page.get_by_role('dialog')
+ expect(dialog).to_contain_text('订阅可见')
+ expect(dialog).to_contain_text('存在父子关系')
+ expect(dialog).to_contain_text('待核对外部引用')
+ expect(dialog.get_by_role('button',name='确认删除')).to_have_count(0)
+ assert all(m!='DELETE' for m,_ in calls)
+ assert not errors,errors
+ print('mock browser interactions passed')
+ b.close()
