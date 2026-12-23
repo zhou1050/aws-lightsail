@@ -23,12 +23,19 @@ type Node = {
 }
 type Snapshot = { synced_at?: string; nodes: Node[]; unconfirmed: Node[]; panel_changed?: boolean }
 
+function formatCheckTime(value?: string) {
+  if (!value || value === '0') return '—'
+  const time = /^\d{10}$/.test(value) ? new Date(Number(value) * 1000) : new Date(value)
+  return Number.isNaN(time.getTime()) ? '—' : time.toLocaleString()
+}
+
 export default function PanelInventoryPage() {
   const [snapshot, setSnapshot] = useState<Snapshot>({ nodes: [], unconfirmed: [] })
   const [warning, setWarning] = useState('')
   const [busy, setBusy] = useState(false)
   const [chosen, setChosen] = useState<React.Key[]>([])
   const [preview, setPreview] = useState(false)
+  const [visibility, setVisibility] = useState<string>()
   const [nodeType, setNodeType] = useState<string>()
   const [group, setGroup] = useState<number>()
   const [protocol, setProtocol] = useState<string>()
@@ -76,6 +83,8 @@ export default function PanelInventoryPage() {
       <Select allowClear placeholder="节点类型" style={{ width: 132 }} value={nodeType}
         onChange={value => { setNodeType(value); setGroup(undefined) }}
         options={[...new Set(snapshot.nodes.map(node => node.type))].sort().map(value => ({ value, label: value }))} />
+      <Select allowClear placeholder="订阅显隐" style={{ width: 110 }} value={visibility} onChange={setVisibility}
+        options={[{ value: 'shown', label: '可见' }, { value: 'hidden', label: '隐藏' }, { value: 'unknown', label: '未知' }]} />
       <Select allowClear showSearch optionFilterProp="label" placeholder="权限组筛选" style={{ width: 160 }} value={group} onChange={setGroup}
         options={groups.map(value => ({ value, label: groupLabel(value) }))} />
       <Button disabled={!chosen.length || busy} onClick={() => setPreview(true)}>历史节点删除预检（{chosen.length}）</Button>
@@ -101,7 +110,8 @@ export default function PanelInventoryPage() {
         ]} />
     </Modal>
     <Table size="small" rowSelection={{ selectedRowKeys: chosen, onChange: setChosen }} scroll={{ x: 1380 }} rowKey={node => node.type + ':' + node.id}
-      dataSource={scopedNodes.filter(node => (!protocol || node.protocol === protocol) && (group == null || node.groups?.includes(group)) && [node.name, node.protocol, node.type, node.host, String(node.id)]
+      dataSource={scopedNodes.filter(node => (!visibility || visibility === (node.visible == null ? 'unknown' : node.visible ? 'shown' : 'hidden'))
+        && (!protocol || node.protocol === protocol) && (group == null || node.groups?.includes(group)) && [node.name, node.protocol, node.type, node.host, String(node.id)]
         .some(value => value?.toLowerCase().includes(query)))} columns={[
         { title: '节点', render: (_, n) => <>{n.name || '未命名'} <Tag>{n.type} #{n.id}</Tag></> },
         { title: '协议档案', render: (_, n) => n.protocol ? <Tag color={protocolColors[n.protocol]}>{n.protocol}</Tag> : '—' },
@@ -115,7 +125,7 @@ export default function PanelInventoryPage() {
         </details> : '—' },
         { title: '权限组', ellipsis: true, render: (_, n) => n.groups == null ? '未取得' : n.groups.map(groupLabel).join('、') || '无' },
         { title: '标签', ellipsis: true, render: (_, n) => n.tags?.join('、') || '—' },
-        { title: '上报 / 状态码', render: (_, n) => [n.last_check_at, n.available_status].filter(v => v != null).join(' / ') || '—' },
+        { title: '上报 / 状态码', render: (_, n) => formatCheckTime(n.last_check_at) + ' / ' + (n.available_status ?? '—') },
         { title: '累计流量', render: (_, n) => n.traffic_bytes == null ? '—' : (n.traffic_bytes / 1024 ** 3).toFixed(2) + ' GiB' },
         { title: '本地关联', render: (_, n) => <Space wrap>
           {n.conflict && <Tag color="error">绑定冲突</Tag>}

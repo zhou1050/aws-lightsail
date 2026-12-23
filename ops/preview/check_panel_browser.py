@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from playwright.sync_api import sync_playwright, expect
 root=pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else 'frontend/dist')
 base=dict(type='v2node',protocol='vless',parent_known=True,visible=False,legacy_settings=[],local_assets=[],groups=[])
-nodes=[dict(base,id=1,name='Parent',children=[2],visible=True,groups=[5],group_names={'5':'试用'},port=443,server_port=8443,inspections=[dict(setting_id=8,ssh='healthy',service='confirmed',certificate='stale')]),dict(base,id=2,name='Child',parent_id=1),dict(base,id=1,type='trojan',protocol='trojan',name='Legacy')]
+nodes=[dict(base,id=1,name='Parent',children=[2],visible=True,groups=[5],group_names={'5':'试用'},tags=['internal'],last_check_at='1797994097',port=443,server_port=8443,inspections=[dict(setting_id=8,ssh='healthy',service='confirmed',certificate='stale')]),dict(base,id=2,name='Child',parent_id=1),dict(base,id=1,type='trojan',protocol='trojan',name='Legacy')]
 calls=[]
 saved=False
 def handle(r):
@@ -71,6 +71,17 @@ with sync_playwright() as p:
  expect(dialog).to_contain_text('存在父子关系')
  expect(dialog).to_contain_text('待核对外部引用')
  expect(dialog.get_by_role('button',name='确认删除')).to_have_count(0)
+ expect(page.get_by_role('columnheader', name='权限组')).to_be_visible()
+ expect(page.get_by_role('columnheader', name='标签')).to_be_visible()
+ page.get_by_role('dialog').get_by_role('button',name='Close').click()
+ page.locator('.ant-select').filter(has_text='节点类型').click()
+ page.locator('.ant-select-item-option').filter(has_text='v2node').click()
+ expect(page.get_by_role('row').filter(has_text='Legacy')).to_have_count(0)
+ page.locator('.ant-select').filter(has_text='权限组筛选').click()
+ page.locator('.ant-select-item-option').filter(has_text='试用').click()
+ expect(page.get_by_role('row').filter(has_text='Child')).to_have_count(0)
+ expect(row).to_contain_text('internal')
+ expect(row).not_to_contain_text('1797994097')
  assert all(m!='DELETE' for m,_ in calls)
  assert not errors,errors
  print('mock browser interactions passed')
