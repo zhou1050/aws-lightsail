@@ -10,9 +10,9 @@ from sqlalchemy.orm import Session
 from app.asset_models import Asset, Binding, NodeRef, PanelRef
 from app.database import get_db
 from app.deps import get_current_admin
-from app.models import InstanceSetting, User, utcnow
+from app.models import InstanceSetting, ServerOpsProfile, User, utcnow
 from app.panel_inventory_models import PanelInventorySnapshot
-from app.services import xiaov2board
+from app.services import health, xiaov2board
 
 router = APIRouter(prefix="/panel-inventory", tags=["panel-inventory"])
 
@@ -41,6 +41,12 @@ def normalize(rows):
         tags, groups = raw.get("tags"), raw.get("group_id")
         nodes[key] = dict(
             type=node_type, id=node_id, protocol=safe_text(raw.get("protocol"), 32) if node_type == "v2node" else node_type, name=safe_text(raw.get("name"), 128),
+            parent_known=raw.get("parent_known", "parent_id" in raw) is True,
+            parent_id=safe_int(raw.get("parent_id")),
+            visible=str(raw.get("show")).lower() in ("1", "true")
+                    if str(raw.get("show")).lower() in ("0", "1", "false", "true") else None,
+            port=safe_int(raw.get("port")) if type(raw.get("port")) is int else safe_text(raw.get("port"), 32),
+            server_port=safe_int(raw.get("server_port")) if type(raw.get("server_port")) is int else safe_text(raw.get("server_port"), 32),
             host=safe_text(raw.get("host"), 255),
             tags=[v[:64] for v in tags[:50] if isinstance(v, str)] if isinstance(tags, list) else None,
             groups=[int(v) for v in groups[:50] if safe_int(v) is not None
@@ -62,6 +68,12 @@ def sync(user: User = Depends(get_current_admin), db: Session = Depends(get_db))
             raise HTTPException(409, "XiaoV2board 尚未配置")
         identity = panel_identity(config)
         nodes = normalize(xiaov2board.list_nodes(config=config))
+        try:
+            names = xiaov2board.list_group_names(config)
+        except xiaov2board.Xiaov2boardError:
+            names = None
+        for node in nodes:
+            node["group_names"] = None if names is None else {str(i): names[i] for i in node["groups"] or [] if i in names}
         if panel_identity(xiaov2board.runtime_config()) != identity:
             raise HTTPException(409, "面板配置已变更")
     except xiaov2board.Xiaov2boardError as exc:
@@ -101,12 +113,24 @@ def inventory(response: Response, user: User = Depends(get_current_admin), db: S
         saved.setdefault((node.node_type, node.remote_id), []).append({
             "asset_id": asset.id, "setting_id": asset.setting_id, "name": asset.name,
         })
+    profiles = {p.setting_id: p for p in db.scalars(select(ServerOpsProfile).join(InstanceSetting).where(
+        InstanceSetting.user_id == user.id))}
+    children = {}
+    for node in snapshot.nodes:
+        if node.get("parent_id"):
+            children.setdefault((node["type"], node["parent_id"]), []).append(node["id"])
     seen = {(n["type"], n["id"]) for n in snapshot.nodes}
     nodes = []
     for node in snapshot.nodes:
         key = node["type"], node["id"]
         old, local = legacy.get(key, []), saved.get(key, [])
-        nodes.append(dict(node, legacy_settings=old, local_assets=local,
+        checks = []
+        for setting_id in sorted(set(old) | {asset["setting_id"] for asset in local}):
+            profile = profiles.get(setting_id)
+            values = health.observations(utcnow(), profile)
+            checks.append(dict(setting_id=setting_id, checked_at=profile.checked_at if profile else None,
+                               **{k: values[k]["state"] for k in ("ssh", "service", "certificate")}))
+        nodes.append(dict(node, children=children.get(key, []), inspections=checks, legacy_settings=old, local_assets=local,
                           candidates=candidates.get((node["name"] or "").strip().casefold(), []),
                           conflict=len(old) > 1 or bool(old and local and set(old) != {a["setting_id"] for a in local})))
     return dict(synced_at=snapshot.started_at.replace(tzinfo=timezone.utc), nodes=nodes,

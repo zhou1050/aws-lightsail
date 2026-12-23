@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Alert, Button, Checkbox, Select, Space, Table, Tag, message } from 'antd'
+import { Alert, Button, Checkbox, Input, Select, Space, Table, Tag, message } from 'antd'
 import { Link } from 'react-router-dom'
 import api, { getErrorMessage } from '../api/client'
 
@@ -31,6 +31,40 @@ function usage(used: unknown, total: unknown) {
 }
 const rate = (value: unknown) => typeof value === 'number' ? fmt(value / 1024, ' KiB/s') : '—'
 const gib = (value: unknown) => typeof value === 'number' ? fmt(value / 1024 ** 3, ' GiB') : '—'
+
+function ConnectionSettings() {
+  const [url, setUrl] = useState('')
+  const [key, setKey] = useState('')
+  const [hasKey, setHasKey] = useState(false)
+  const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    void api.get('/komari/connection').then(({ data }) => {
+      setUrl(data.url)
+      setHasKey(data.has_key)
+    }).catch(error => message.error(getErrorMessage(error)))
+  }, [])
+  async function apply(save: boolean) {
+    setBusy(true)
+    try {
+      const body = { url, api_key: key }
+      const { data } = save ? await api.put('/komari/connection', body) : await api.post('/komari/connection/test', body)
+      if (save && key.trim()) { setKey(''); setHasKey(true) }
+      message.success((save ? '已保存，' : '') + '读取到 ' + data.count + ' 台设备')
+    } catch (error) {
+      message.error(getErrorMessage(error))
+    } finally { setBusy(false) }
+  }
+  return <details>
+    <summary>Komari 连接设置</summary>
+    <Space wrap size={6}>
+      <Input aria-label="Komari 站点地址" placeholder="https://komari.example.com" value={url} onChange={e => setUrl(e.target.value)} />
+      <Input.Password aria-label="Komari API Key" placeholder={hasKey ? '已配置，留空保留' : '管理员 API Key'} value={key} onChange={e => setKey(e.target.value)} />
+      <Button disabled={!url.trim() || busy} onClick={() => void apply(false)}>测试连接</Button>
+      <Button type="primary" disabled={!url.trim() || busy} onClick={() => void apply(true)}>测试并保存</Button>
+    </Space>
+    <div>站点地址须与部署批准的 KOMARI_URL 一致。</div>
+  </details>
+}
 
 export default function KomariPage() {
   const [assets, setAssets] = useState<Asset[]>([])
@@ -89,6 +123,7 @@ export default function KomariPage() {
 
   return <Space direction="vertical" style={{ width: '100%' }}>
     <h2>监控与线路质量</h2>
+    <ConnectionSettings />
     {warning && <Alert type="warning" message={warning} />}
     <Space wrap>
       <Button loading={busy} onClick={() => void run(async () => { setData((await api.get<Discovery>('/komari/discovery')).data) })}>检查 Komari 连接</Button>

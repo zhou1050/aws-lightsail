@@ -320,6 +320,12 @@ def _public_node(item: dict[str, Any]) -> dict[str, Any]:
         "upload_bytes": upload,
         "download_bytes": download,
         "traffic_bytes": upload + download,
+        "parent_id": item.get("parent_id"),
+        "parent_known": "parent_id" in item,
+        "show": item.get("show"),
+        "server_port": item.get("server_port"),
+        "group_id": item.get("group_id"),
+        "tags": item.get("tags"),
         "enabled": bool(item.get("enabled", item.get("show", True))),
     }
     if item.get("type") == "v2node":
@@ -405,6 +411,28 @@ def list_nodes(*, config: RuntimeConfig | None = None) -> list[dict[str, Any]]:
         return xiaov2board_cache.store_node_snapshot(
             cache_key, public_nodes
         ).nodes
+
+
+def list_group_names(config: RuntimeConfig) -> dict[int, str]:
+    def fetch(auth_data):
+        try:
+            response = client.get(
+                f"{config.base_url}/api/v1/{config.admin_path}/server/group/fetch",
+                headers={"Authorization": auth_data},
+            )
+            response.raise_for_status()
+            rows = response.json().get("data")
+        except (httpx.HTTPError, ValueError, AttributeError) as exc:
+            raise Xiaov2boardError("读取权限组失败") from exc
+        if not isinstance(rows, list):
+            raise Xiaov2boardError("权限组响应无效")
+        return {int(str(row["id"])): row["name"][:128] for row in rows
+                if isinstance(row, dict) and str(row.get("id")).isascii()
+                and str(row.get("id")).isdecimal() and len(str(row.get("id"))) <= 18
+                and isinstance(row.get("name"), str)}
+
+    with httpx.Client(timeout=12, verify=config.verify_ssl) as client:
+        return _with_auth_retry(client, config, fetch)
 
 
 def get_node_status_from_nodes(

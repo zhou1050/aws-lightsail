@@ -6,6 +6,13 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.database import Base
 
 
+class KomariConnection(Base):
+    __tablename__ = "komari_connection"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    url: Mapped[str]
+    key_encrypted: Mapped[str]
+
+
 class KomariBinding(Base):
     __tablename__ = "komari_bindings"
     __table_args__ = (UniqueConstraint("site", "node_uuid"), {"info": {"phase": "inventory"}})

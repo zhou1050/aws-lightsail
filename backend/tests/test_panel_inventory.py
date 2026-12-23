@@ -21,11 +21,11 @@ class PanelInventoryTest(unittest.TestCase):
         self.addCleanup(engine.dispose)
         Base.metadata.create_all(engine)
         config = SimpleNamespace(configured=True, base_url="https://fixture.example", admin_path="fixture")
-        rows = [{"type": "v2node", "id": 1, "group_id": ["2", 3], "private_key": "fixture-secret"},
-                {"type": "trojan", "id": 1, "name": "test"}]
+        rows = [{"type": "v2node", "id": 1, "group_id": ["2", 3], "private_key": "fixture-secret", "show": 0, "port": "443", "server_port": 8443},
+                {"type": "trojan", "id": 1, "name": "test", "parent_id": 1}]
         with Session(engine) as db, patch.object(panel.xiaov2board, "runtime_config", return_value=config), patch.object(
             panel.xiaov2board, "list_nodes", return_value=rows
-        ) as read:
+        ) as read, patch.object(xiaov2board, "list_group_names", return_value={2: "试用"}):
             user = User(id=1)
             db.add(InstanceSetting(id=1, user_id=1, instance_name="test", region="test",
                                    xiaov2board_node_type="v2node", xiaov2board_node_id=1))
@@ -34,6 +34,11 @@ class PanelInventoryTest(unittest.TestCase):
             self.assertEqual(panel.sync(user, db), {"received": 2})
             view = panel.inventory(Response(), user, db)
             self.assertEqual(view["nodes"][0]["groups"], [2, 3])
+            self.assertEqual(view["nodes"][0]["group_names"], {"2": "试用"})
+            self.assertEqual(view["nodes"][0]["children"], [])
+            self.assertFalse(view["nodes"][0]["visible"])
+            self.assertEqual(view["nodes"][0]["server_port"], 8443)
+            self.assertEqual(view["nodes"][0]["inspections"][0]["ssh"], "unconfigured")
             self.assertEqual(view["nodes"][0]["legacy_settings"], [1])
             self.assertEqual(view["nodes"][1]["legacy_settings"], [])
             self.assertNotIn("fixture-secret", str(view))
@@ -62,6 +67,8 @@ class PanelInventoryTest(unittest.TestCase):
             if request.method == "POST":
                 self.assertEqual(request.url.path, "/api/v1/passport/auth/login")
                 return httpx.Response(200, json={"data": {"auth_data": "fixture-auth"}})
+            if request.url.path.endswith("/server/group/fetch"):
+                return httpx.Response(200, json={"data": [{"id": 2, "name": "试用"}]})
             self.assertEqual(request.url.path, "/api/v1/admin/server/manage/getNodes")
             if len(calls) == 2:
                 return httpx.Response(401)
@@ -72,9 +79,9 @@ class PanelInventoryTest(unittest.TestCase):
         self.addCleanup(xiaov2board_cache.clear)
         xiaov2board_cache.clear()
         Base.metadata.create_all(engine)
-        client = httpx.Client(transport=httpx.MockTransport(respond))
+        client_factory = httpx.Client
         with Session(engine) as db, patch.object(
             xiaov2board, "runtime_config", return_value=config
-        ), patch.object(xiaov2board.httpx, "Client", return_value=client):
+        ), patch.object(xiaov2board.httpx, "Client", side_effect=lambda **_: client_factory(transport=httpx.MockTransport(respond))):
             self.assertEqual(panel.sync(User(id=1), db), {"received": 1})
-        self.assertEqual([method for method, _ in calls], ["POST", "GET", "POST", "GET"])
+        self.assertEqual([method for method, _ in calls], ["POST", "GET", "POST", "GET", "GET"])

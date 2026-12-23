@@ -19,22 +19,48 @@ class KomariError(Exception):
     pass
 
 
-def site():
+def credentials():
+    from app.database import SessionLocal
+    from app.komari_models import KomariConnection
+    from app.security import decrypt_secret
+
     settings = get_settings()
-    base = settings.komari_url.strip().rstrip("/")
+    if not settings.komari_url.strip():
+        return "", ""
+    with SessionLocal() as db:
+        record = db.get(KomariConnection, 1)
+        if record and record.url == settings.komari_url.strip().rstrip("/"):
+            try:
+                return record.url, decrypt_secret(record.key_encrypted)
+            except RuntimeError as exc:
+                raise KomariError("invalid_configuration") from exc
+    return settings.komari_url, settings.komari_api_key.get_secret_value()
+
+
+def site():
+    base, key = credentials()
+    return validate_site(base, key)
+
+
+def validate_site(base, key):
+    base = base.strip().rstrip("/")
     if not base:
         raise KomariError("unconfigured")
     parsed = urlsplit(base)
     if (parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username is not None
-            or parsed.query or parsed.fragment or (settings.komari_api_key.get_secret_value() and parsed.scheme != "https")):
+            or parsed.query or parsed.fragment or (key and parsed.scheme != "https")):
         raise KomariError("invalid_configuration")
     return base
 
 
 def get(path, params=None):
-    key = get_settings().komari_api_key.get_secret_value()
+    base, key = credentials()
+    return read(validate_site(base, key), key, path, params)
+
+
+def read(base, key, path, params=None):
     try:
-        with httpx.stream("GET", site() + path, params=params, timeout=8, follow_redirects=False,
+        with httpx.stream("GET", base + path, params=params, timeout=8, follow_redirects=False,
                           trust_env=False, headers={"Authorization": "Bearer " + key} if key else {}) as r:
             if r.status_code in (401, 403):
                 raise KomariError("access_denied")

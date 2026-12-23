@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Alert, Button, Input, Select, Space, Table, Tag } from 'antd'
+import { Alert, Button, Input, Modal, Select, Space, Table, Tag } from 'antd'
 import api, { getErrorMessage } from '../api/client'
 
 const protocolColors: Record<string, string> = {
@@ -7,7 +7,15 @@ const protocolColors: Record<string, string> = {
   shadowsocks: 'geekblue', vmess: 'volcano', tuic: 'green', hysteria: 'gold',
 }
 
+const inspectionLabels: Record<string, string> = {
+  healthy: '正常', stale: '过期', confirmed: '异常', suspected: '疑似异常',
+  unknown: '未知', unconfigured: '未配置', not_applicable: '不适用',
+}
+
 type Node = {
+  group_names?: Record<string, string>; parent_id?: number; parent_known?: boolean; children?: number[]
+  visible?: boolean; port?: number | string; server_port?: number | string
+  inspections?: { setting_id: number; checked_at?: string; ssh: string; service: string; certificate: string }[]
   protocol?: string; type: string; id: number; name?: string; host?: string; tags?: string[]; groups?: number[]
   last_check_at?: string; available_status?: number; traffic_bytes?: number
   legacy_settings: number[]; local_assets: { asset_id: number; name: string }[]
@@ -19,6 +27,8 @@ export default function PanelInventoryPage() {
   const [snapshot, setSnapshot] = useState<Snapshot>({ nodes: [], unconfirmed: [] })
   const [warning, setWarning] = useState('')
   const [busy, setBusy] = useState(false)
+  const [chosen, setChosen] = useState<React.Key[]>([])
+  const [preview, setPreview] = useState(false)
   const [group, setGroup] = useState<number>()
   const [protocol, setProtocol] = useState<string>()
   const [search, setSearch] = useState('')
@@ -29,7 +39,7 @@ export default function PanelInventoryPage() {
   async function sync() {
     setBusy(true)
     setWarning('')
-    try { await api.post('/panel-inventory/sync'); await load() }
+    try { await api.post('/panel-inventory/sync'); await load(); setChosen([]) }
     catch (error) { setWarning(getErrorMessage(error)) }
     finally { setBusy(false) }
   }
@@ -54,16 +64,43 @@ export default function PanelInventoryPage() {
       <Select allowClear placeholder="协议筛选" style={{ width: 132 }} value={protocol} onChange={setProtocol}
         options={protocols.map(value => ({ value, label: value }))} />
       <Select allowClear placeholder="权限组核对" style={{ width: 160 }} value={group} onChange={setGroup}
-        options={[...new Set(snapshot.nodes.flatMap(n => n.groups || []))].sort((a,b) => a-b).map(value => ({ value, label: '#' + value }))} />
+        options={[...new Set(snapshot.nodes.flatMap(n => n.groups || []))].sort((a,b) => a-b).map(value => ({ value, label: snapshot.nodes.find(n => n.group_names?.[value])?.group_names?.[value] ?? '#' + value }))} />
+      <Button disabled={!chosen.length || busy} onClick={() => setPreview(true)}>历史节点删除预检（{chosen.length}）</Button>
       <span>快照时间 {snapshot.synced_at ? new Date(snapshot.synced_at).toLocaleString() : '—'}</span>
     </Space>
-    <Table size="small" scroll={{ x: 1000 }} rowKey={node => node.type + ':' + node.id}
+    <Modal title="历史节点删除预检 · 仅模拟" open={preview} footer={null} onCancel={() => setPreview(false)} width={780}>
+      <Alert type="info" message="预检依据本地快照和绑定。外部服务端、历史客户端、路由和实时引用仍需核对。" />
+      <Table size="small" rowKey={n => n.type + ':' + n.id}
+        dataSource={snapshot.nodes.filter(n => chosen.includes(n.type + ':' + n.id))}
+        columns={[
+          { title: '节点', render: (_, n) => n.type + ' #' + n.id + ' ' + (n.name ?? '') },
+          { title: '结果', render: (_, n) => {
+            const snapshotAge = Date.now() - new Date(snapshot.synced_at ?? '').getTime()
+            const reasons = [(!Number.isFinite(snapshotAge) || snapshotAge < 0 || snapshotAge > 20 * 60_000) && '快照过期或时间未知',
+              snapshot.nodes.some(node => node.type === n.type && !node.parent_known) && '同类型存在关系未知的节点',
+              n.visible !== false && (n.visible ? '订阅可见' : '显隐未知'),
+              (!n.parent_known || !!n.parent_id || !!n.children?.length) && '存在父子关系或关系未知',
+              (!!n.local_assets.length || !!n.legacy_settings.length || !!n.candidates?.length || n.conflict) && '有绑定、同名候选或冲突',
+              n.groups == null && '权限组未知',
+              !!n.groups?.length && '已分配权限组'].filter(Boolean)
+            return reasons.length ? <Tag color="orange">{reasons.join(' · ')}</Tag> : <Tag>待核对外部引用</Tag>
+          }},
+        ]} />
+    </Modal>
+    <Table size="small" rowSelection={{ selectedRowKeys: chosen, onChange: setChosen }} scroll={{ x: 1380 }} rowKey={node => node.type + ':' + node.id}
       dataSource={snapshot.nodes.filter(node => (!protocol || node.protocol === protocol) && (group == null || node.groups?.includes(group)) && [node.name, node.protocol, node.type, node.host, String(node.id)]
         .some(value => value?.toLowerCase().includes(query)))} columns={[
         { title: '节点', render: (_, n) => <>{n.name || '未命名'} <Tag>{n.type} #{n.id}</Tag></> },
         { title: '协议档案', render: (_, n) => n.protocol ? <Tag color={protocolColors[n.protocol]}>{n.protocol}</Tag> : '—' },
-        { title: '地址', dataIndex: 'host' },
-        { title: '标签 / 权限组', render: (_, n) => [n.tags?.join('、'), n.groups?.join('、')].filter(Boolean).join(' / ') || '—' },
+        { title: '地址 / 端口', render: (_, n) => (n.host ?? '—') + ' / ' + (n.port ?? '—') + ' → ' + (n.server_port ?? '—') },
+        { title: '显隐', render: (_, n) => n.visible == null ? '未知' : n.visible ? '可见' : '隐藏' },
+        { title: '父 / 子节点', render: (_, n) => (n.parent_id ? '#' + n.parent_id : n.parent_known ? '—' : '未知') + ' / ' + (n.children?.map(id => '#' + id).join('、') || '—') },
+        { title: '资产巡检', render: (_, n) => n.inspections?.length ? <details>
+          <summary>{n.inspections.length} 份档案</summary>
+          {n.inspections.map(i => <div key={i.setting_id}>#{i.setting_id} · SSH {inspectionLabels[i.ssh] ?? i.ssh} · 服务 {inspectionLabels[i.service] ?? i.service} · 证书 {inspectionLabels[i.certificate] ?? i.certificate}
+            {i.checked_at && ' · ' + new Date(i.checked_at).toLocaleString()}</div>)}
+        </details> : '—' },
+        { title: '标签 / 权限组', render: (_, n) => [n.tags?.join('、'), n.groups?.map(id => n.group_names?.[id] ?? '#' + id).join('、')].filter(Boolean).join(' / ') || '—' },
         { title: '上报 / 状态码', render: (_, n) => [n.last_check_at, n.available_status].filter(v => v != null).join(' / ') || '—' },
         { title: '累计流量', render: (_, n) => n.traffic_bytes == null ? '—' : (n.traffic_bytes / 1024 ** 3).toFixed(2) + ' GiB' },
         { title: '本地关联', render: (_, n) => <Space wrap>

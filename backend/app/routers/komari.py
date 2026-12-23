@@ -4,8 +4,8 @@ from ipaddress import ip_address
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, Field, SecretStr
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -13,11 +13,51 @@ from sqlalchemy.orm import Session
 from app.asset_models import Asset, Hop, Line, PathRevision
 from app.database import get_db
 from app.deps import get_current_admin
-from app.komari_models import KomariBinding, KomariEdge
+from app.config import get_settings
+from app.komari_models import KomariBinding, KomariConnection, KomariEdge
 from app.models import InstanceKnownIp, InstanceSetting, User, utcnow
+from app.security import encrypt_secret
 from app.services import komari
 
 router = APIRouter(prefix="/komari", tags=["komari"])
+
+
+class ConnectionInput(BaseModel):
+    url: str = Field(max_length=512)
+    api_key: SecretStr = Field(default=SecretStr(""), max_length=512)
+
+
+@router.get("/connection")
+def connection(user: User = Depends(get_current_admin)):
+    try:
+        url, key = komari.credentials()
+        return {"url": url, "has_key": bool(key)}
+    except komari.KomariError:
+        return {"url": get_settings().komari_url, "has_key": False}
+
+
+@router.put("/connection")
+@router.post("/connection/test")
+def check_connection(body: ConnectionInput, request: Request,
+                     user: User = Depends(get_current_admin), db: Session = Depends(get_db)):
+    url = body.url.strip().rstrip("/")
+    approved = get_settings().komari_url.strip().rstrip("/")
+    if not approved or url != approved:
+        raise HTTPException(422, "请填写部署配置批准的 Komari 地址")
+    try:
+        key = body.api_key.get_secret_value().strip() or komari.credentials()[1]
+        komari.validate_site(url, key)
+        nodes = komari.as_list(komari.read(url, key, "/api/nodes"))
+        if nodes and not any(isinstance(node, dict) and isinstance(node.get("uuid"), str) for node in nodes):
+            raise komari.KomariError("invalid_nodes")
+    except (komari.KomariError, ValueError) as exc:
+        raise HTTPException(502, "Komari 连接失败，请核对地址和 API Key") from exc
+    if request.method == "PUT":
+        db.merge(KomariConnection(id=1, url=url, key_encrypted=encrypt_secret(key)))
+        db.commit()
+        komari.task_list.cache_clear()
+        komari.history.cache_clear()
+    return {"count": len(nodes)}
 
 
 class BindingInput(BaseModel):
