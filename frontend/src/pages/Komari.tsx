@@ -84,6 +84,16 @@ export default function KomariPage() {
   const [busy, setBusy] = useState(false)
   const [warning, setWarning] = useState('')
   const [jobId, setJobId] = useState<number>()
+  const [samples, setSamples] = useState<Record<string, Omit<Binding, 'node_uuid'>>>({})
+  const [reading, setReading] = useState<string>()
+  async function readNode(uuid: string) {
+    setReading(uuid)
+    try {
+      const { data: sample } = await api.get<Omit<Binding, 'node_uuid'>>('/komari/nodes/' + uuid + '/latest')
+      setSamples(current => ({ ...current, [uuid]: sample }))
+    } catch (error) { message.error(getErrorMessage(error)) }
+    finally { setReading(undefined) }
+  }
   const names = new Map(assets.map(asset => [asset.asset_id, asset.name]))
   const name = (id: number) => names.get(id) || '#' + id
   const path = paths.find(item => item.id === pathId)
@@ -108,7 +118,11 @@ export default function KomariPage() {
     const result = await api.get<Record<number, Binding>>('/komari/bindings')
     setBindings(result.data)
   }
-  useEffect(() => { void run(local) }, [])
+  async function loadMonitoring() {
+    await local()
+    setData((await api.get<Discovery>('/komari/discovery')).data)
+  }
+  useEffect(() => { void run(loadMonitoring) }, [])
   async function loadQuality() {
     const [source_id, target_id] = pair!.split(':').map(Number)
     const { data } = await api.get<Quality>('/komari/paths/' + pathId + '/edge', { params: { source_id, target_id } })
@@ -118,6 +132,14 @@ export default function KomariPage() {
     const key = Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, '0')).join('')
     const { data } = await api.post<{ id: number }>('/tasks', { kind: 'komari_refresh', request_key: key, target_ids: ids })
     setJobId(data.id)
+  }
+  const assetsByNode = new Map(assets.flatMap(asset => {
+    const binding = bindings[asset.asset_id]
+    return binding ? [[binding.node_uuid, asset] as const] : []
+  }))
+  const monitorNodes = new Map((data?.nodes ?? []).map(node => [node.uuid, node]))
+  for (const [uuid, asset] of assetsByNode) {
+    if (!monitorNodes.has(uuid)) monitorNodes.set(uuid, { uuid, name: asset.name })
   }
   const selectedCandidates = assetId == null ? [] : data?.candidates[assetId] || []
   const max = Math.max(1, quality?.sample_max || 0)
@@ -131,7 +153,8 @@ export default function KomariPage() {
       setQuality(undefined)
       setNode(undefined)
       setBindings({})
-      void run(local)
+      setSamples({})
+      void run(loadMonitoring)
     }} />
     {warning && <Alert type="warning" message={warning} />}
     <Space wrap>
@@ -154,19 +177,30 @@ export default function KomariPage() {
       })}>确认关联</Button>
       <Button disabled={!assetId || !bindings[assetId]} loading={busy} onClick={() => void run(() => refresh([assetId!]))}>后台刷新所选主机</Button>
     </Space>
-    <Table size="small" scroll={{ x: 1210 }} rowKey="asset_id" dataSource={assets.filter(a => bindings[a.asset_id])} columns={[
-      { title: '主机', dataIndex: 'name' },
-      { title: '上报', render: (_, a) => {
-        const binding = bindings[a.asset_id]
-        return <Tag color={binding.status === 'recent' ? 'green' : undefined}>{({ recent: '近期上报', stale: '数据过期', unknown: '无可用上报' })[binding.status]} · {time(binding.metrics?.sample_at)}</Tag>
-      } },
-      { title: 'CPU', render: (_, a) => fmt(bindings[a.asset_id].metrics?.cpu_pct as number | undefined, '%') },
-      { title: '内存', render: (_, a) => { const m = bindings[a.asset_id].metrics; return usage(m?.ram_used, m?.ram_total) } },
-      { title: '磁盘', render: (_, a) => { const m = bindings[a.asset_id].metrics; return usage(m?.disk_used, m?.disk_total) } },
-      { title: '上行 / 下行速率', render: (_, a) => { const m = bindings[a.asset_id].metrics; return rate(m?.upload_rate) + ' / ' + rate(m?.download_rate) } },
-      { title: '累计上行 / 下行', render: (_, a) => { const m = bindings[a.asset_id].metrics; return gib(m?.upload_total) + ' / ' + gib(m?.download_total) } },
+    <Table size="small" scroll={{ x: 1160 }} rowKey="uuid"
+      locale={{ emptyText: busy ? '正在读取 Komari 设备…' : warning || '尚未读取到 Komari 设备，请检查连接' }}
+      dataSource={[...monitorNodes.values()].map(n => {
+        const asset = assetsByNode.get(n.uuid)
+        const sample = samples[n.uuid] ?? (asset ? bindings[asset.asset_id] : undefined)
+        return { ...n, asset, sample }
+      })} columns={[
+      { title: 'Komari 主机', dataIndex: 'name', width: 190, ellipsis: true },
+      { title: '资产关联', width: 145, render: (_, row) => row.asset
+        ? <Tag color="success">{row.asset.name}</Tag> : <Tag>未关联</Tag> },
+      { title: '上报', width: 180, render: (_, { sample }) => <Tag color={sample?.status === 'recent' ? 'success' : sample?.status === 'stale' ? 'warning' : undefined}>
+        {!sample ? '未读取指标' : sample.status === 'recent' ? '近期上报' : sample.status === 'stale' ? '数据过期' : '无报告'}
+        {sample?.metrics?.sample_at && ' · ' + time(sample.metrics.sample_at)}
+      </Tag> },
+      { title: 'CPU', width: 65, render: (_, { sample }) => fmt(sample?.metrics?.cpu_pct as number | undefined, '%') },
+      { title: '内存', width: 70, render: (_, { sample }) => usage(sample?.metrics?.ram_used, sample?.metrics?.ram_total) },
+      { title: '磁盘', width: 70, render: (_, { sample }) => usage(sample?.metrics?.disk_used, sample?.metrics?.disk_total) },
+      { title: '上行 / 下行速率', width: 150, render: (_, { sample }) => rate(sample?.metrics?.upload_rate) + ' / ' + rate(sample?.metrics?.download_rate) },
+      { title: '累计上行 / 下行', width: 150, render: (_, { sample }) => gib(sample?.metrics?.upload_total) + ' / ' + gib(sample?.metrics?.download_total) },
+      { title: '操作', width: 90, render: (_, row) => <Button size="small" loading={reading === row.uuid}
+          disabled={busy || !!reading} onClick={() => void readNode(row.uuid)}>读取指标</Button> },
     ]} />
     <h3>过去 24 小时线路质量</h3>
+    {!paths.length && <Alert type="info" message="请先在「资产与线路」登记路径，再关联 Komari 探测任务。" />}
     <Space wrap>
       <Select disabled={busy} placeholder="选择线路路径" style={{ width: 260 }} value={pathId} onChange={id => {
         setPathId(id); setPair(undefined); setTaskId(undefined); setQuality(undefined)

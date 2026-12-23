@@ -1,10 +1,11 @@
 import unittest
 import socket
+from uuid import UUID
 
 import httpx
 from unittest.mock import patch
 
-from fastapi import HTTPException, Request
+from fastapi import HTTPException, Request, Response
 from pydantic import SecretStr
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
@@ -88,3 +89,19 @@ class ConnectionTests(unittest.TestCase):
                     else:
                         with self.assertRaisesRegex(routes.komari.KomariError, "non_public_address"):
                             routes.komari.public_ip(host, port)
+
+    def test_unbound_node_metrics_only_for_visible_node(self):
+        node = UUID(int=1)
+        timestamp = routes.utcnow().isoformat()
+        with patch.object(routes, "configured_site", return_value="https://fixture.example"), patch.object(
+            routes, "visible_nodes", return_value={str(node): "test"}
+        ), patch.object(routes.komari, "get", return_value=[{
+            "uuid": str(node), "updated_at": timestamp, "cpu": {"usage": 12.5},
+        }]) as read:
+            result = routes.latest_node(node, Response(), User(id=1))
+            self.assertEqual(result["status"], "recent")
+            self.assertEqual(result["metrics"]["cpu_pct"], 12.5)
+            with self.assertRaises(HTTPException) as missing:
+                routes.latest_node(UUID(int=2), Response(), User(id=1))
+            self.assertEqual(missing.exception.status_code, 404)
+            read.assert_called_once_with("/api/recent/" + str(node))

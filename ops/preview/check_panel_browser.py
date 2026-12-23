@@ -24,7 +24,8 @@ def handle(r):
    saved=True
    configured_url=req.post_data_json['url']
   data={'count':3}
- elif path=='/api/komari/discovery': data=dict(version='mock',nodes=[],tasks=[],candidates={})
+ elif path=='/api/komari/discovery': data=dict(version='mock',nodes=[dict(uuid='fixture-node',name='未绑定测试主机')],tasks=[],candidates={})
+ elif path=='/api/komari/nodes/fixture-node/latest': data=dict(status='recent',metrics=dict(cpu_pct=12.5))
  elif path=='/api/assets': data=dict(assets=[],paths=[])
  elif path=='/api/panel-inventory': data=dict(nodes=nodes,unconfirmed=[],synced_at=datetime.now(timezone.utc).isoformat())
  elif path=='/api/panel-inventory/sync': data={'received':3}
@@ -63,7 +64,12 @@ with sync_playwright() as p:
  expect(key).to_have_value('')
  assert configured_url=='https://second.example'
  page.get_by_role('button',name='检查 Komari 连接').click()
- page.wait_for_timeout(200)
+ host_row=page.get_by_role('row').filter(has_text='未绑定测试主机')
+ expect(host_row).to_contain_text('未关联')
+ expect(host_row).to_contain_text('未读取指标')
+ host_row.get_by_role('button',name='读取指标').click()
+ expect(host_row).to_contain_text('12.5')
+ expect(host_row).to_contain_text('近期上报')
  page.goto('http://mock.test/panel-inventory')
  page.get_by_role('button',name='读取面板并保存快照').click()
  row=page.locator('tr[data-row-key="v2node:1"]').first

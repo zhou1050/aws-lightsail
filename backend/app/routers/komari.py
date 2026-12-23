@@ -4,7 +4,7 @@ from ipaddress import ip_address
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field, SecretStr
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -182,6 +182,23 @@ def discovery(user: User = Depends(get_current_admin), db: Session = Depends(get
                     asset.id: by_name.get(asset.name.strip().casefold(), [])
                     for asset in db.scalars(select(Asset).where(Asset.user_id == user.id))
                 })
+
+
+@router.get("/nodes/{node_uuid}/latest")
+def latest_node(node_uuid: UUID, response: Response, user: User = Depends(get_current_admin)):
+    response.headers["Cache-Control"] = "no-store"
+    configured_site()
+    try:
+        node = str(node_uuid)
+        if node not in visible_nodes():
+            raise HTTPException(404, "Komari 节点不可见")
+        now = utcnow()
+        metrics = komari.normalize_report(komari.get("/api/recent/" + node), node, now)
+    except komari.KomariError as exc:
+        raise HTTPException(502, "无法读取该节点的最新指标") from exc
+    at = komari.timestamp((metrics or {}).get("sample_at"))
+    return {"metrics": metrics, "status": "unknown" if not at else
+            "stale" if now - at > timedelta(minutes=3) else "recent"}
 
 
 @router.put("/bindings/{asset_id}")
