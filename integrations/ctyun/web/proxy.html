@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>天翼云 API 出站</title>
+<style>
+body{margin:0;background:#fff;color:#182943;font:14px/1.6 system-ui}main{padding:18px;max-width:1050px}
+h2{font-size:18px;margin:0 0 12px}h3{font-size:15px;margin:16px 0 4px}
+label{display:block;margin:8px 0}input,select,button{box-sizing:border-box;border-radius:5px;border:1px solid #c6d1de;padding:6px 10px;font:inherit;background:white}
+select,input{width:min(500px,70%)}button{cursor:pointer;margin:4px 6px 4px 0}button:disabled{cursor:default;opacity:.55}button.primary{background:#1767da;color:white;border-color:#1767da}
+small{display:block;color:#50647f}b{padding:3px 8px;background:#fff1cd;border-radius:4px;color:#805500}.ok{color:#15733e;background:#e7f9eb}.bad{background:#fff0ed;color:#aa261b}
+table{width:100%;border-collapse:collapse;text-align:left}td,th{padding:5px 9px;border-bottom:1px solid #e5ebf1}th{background:#f4f6f9}#result{color:#90410d}
+</style></head><body><main>
+<h2>天翼云 API 出站　<b id="status">读取中</b></h2>
+<div id="result" role="status"></div>
+<section id="settings" hidden>
+<label>适用账号　<select id="scope"><option value="*">默认策略（含新账号首次验证）</option></select></label>
+<label>出站策略　<select id="mode"><option value="inherit">跟随默认</option><option value="strict">强制代理 · 全部失效则暂停</option><option value="prefer">代理优先 · 全部失效允许直连</option><option value="direct">直接连接</option></select></label>
+<div id="fields">
+<label>主代理　　<input type="password" autocomplete="new-password" id="primary" placeholder="socks5://用户名:密码@公网地址:端口"></label>
+<label>备用代理　<input type="password" autocomplete="new-password" id="backup" placeholder="可选，留空将移除原备用代理"></label>
+<small>重新保存请填完整代理。域名保存时解析并固定到公网 IPv4。特殊字符需 URL 编码。</small></div>
+<button class="primary" id="save">保存策略</button><button id="check">检测已保存出口</button><button id="ip">查询出口 IP</button>
+<small id="info"></small><small>每分钟检查一次，连续失败三次通知，恢复后再通知。仅后续请求切换出口，订单结果不明请先核对。</small>
+<h3 id="active"></h3>
+<table><thead><tr><th>线路</th><th>状态</th><th>耗时</th><th>连续失败</th><th>检测时间</th></tr></thead><tbody id="lines"></tbody></table>
+<h3>最近告警与恢复</h3><div id="events"></div>
+</section></main>
+<script type="module" src="/proxy.js"></script></body></html>

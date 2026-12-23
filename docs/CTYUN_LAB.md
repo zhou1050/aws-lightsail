@@ -17,3 +17,13 @@
 在 api 目录 npm ci --ignore-scripts 后执行 node --test transport.test.mjs。在有本机 PostgreSQL 工具的隔离环境以 root 运行 bash integrations/ctyun/smoke.sh，使用临时库与回环 37181、37182。构建 VITE_CTYUN_ORIGIN=https://localhost:18443 的 frontend/dist 后从仓库根运行 python integrations/ctyun/browser.py，需 Chrome 和 Playwright，拦截网络使用模拟响应。
 
 CTYUN_SOCKS5 格式为 socks5://用户:密码@主机:端口，特殊字符 URL 编码。只作用于执行器的云请求。Undici SOCKS5 为实验性功能。实验网络不可访问公网代理。上线前需另建受控出站配置、核验生产 TLS 与账号权限、以真实只读凭证验证地域与报价、演练备份和恢复，并单独确认付费操作。优先补充身份注销联动和任务只读汇总，再评估拆分原界面。
+
+## 天翼云开机 → 代理与告警
+
+开机程序管理员登录后可设置全局默认策略，或按已有云账号覆盖。新账号首次校验使用默认策略。默认强制代理，无可用代理会暂停。首次无配置可继承运维环境 CTYUN_SOCKS5，面板保存后优先使用数据库。账号覆盖可恢复为继承。更新时重填完整主备，留空备用会移除它。域名保存时解析并固定公网 IPv4，变更后重新保存。隔离模式只允许模拟 IPv4，不对外探测。代理参数沿用开机程序主密钥加密，接口不回传。数据库表 nk_proxy 在程序初始化时创建。
+
+每分钟对主备出口发起无凭证 HTTPS HEAD 到天翼云 ECS 域名，任何有效 HTTP 响应只表示链路可达，不代表账号、额度或业务接口正常。失败后新请求选健康备用。仅明确选择代理优先且主备均不可用时探测直连。直接连接和代理优先需明确确认。出口 IP 按需经当前线路访问 api.ipify.org，需单独确认，不带云凭证。面板上的检测检查已保存策略。请求失败不在传输层重发，原程序 K 创建流程取消 Network 重试，订单结果不明先核对。云厂商限流及原业务轮询仍保留。
+
+出口变化、连续三次失败、恢复记录在进程内，重启清空。开机工作台前台每 15 秒刷新提示，代理页面显示最近事件。外部通知单独设置 CTYUN_ALERT_WEBHOOK 为可信 HTTPS 接收地址，直接发送 JSON 字段 scope、message、time，不经过被检测的代理。无自动重投，隔离模式禁止推送。生产未配置或验收 Webhook。本轮未开通真实代理、查询真实公网出口或进行云端交易。
+
+后端验证用 node --test api/transport.test.mjs 和 bash smoke.sh（integrations/ctyun 下）。原静态程序和 dist/index.js 未改，prepare.mjs 对账号凭证传递、创建重试等插入点检查匹配次数，升级构建产物需重新核对。

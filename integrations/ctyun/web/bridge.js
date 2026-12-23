@@ -15,3 +15,20 @@ window.addEventListener('message', async event => {
     parent.postMessage({type:'ctyun:login'}, event.origin)
   }
 })
+
+let lastNotice=0
+async function checkAlerts() {
+  if (!window.nkParent || parent === window || document.hidden || location.hash.startsWith('#/login')) return
+  try {
+    const res=await fetch('/api/nk/proxy',{cache:'no-store'})
+    if (!res.ok) return
+    const {events,offline}=await res.json()
+    if (offline || !events.length) return
+    const latest=events[0]
+    if (latest.time>lastNotice && (lastNotice || Date.now()-latest.time<60000)) {
+      parent.postMessage({type:'ctyun:warning',message:'天翼云 · '+latest.message},window.nkParent)
+    }
+    lastNotice=latest.time
+  } catch {}
+}
+setInterval(checkAlerts,15000)
