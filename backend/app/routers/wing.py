@@ -29,6 +29,8 @@ def allowed(path, method):
         return False
     if path.startswith(("cloud/", "ip-tools/")):
         return True
+    if path == "nk/proxy-config":
+        return method == "GET"
     if path == "nk/proxy":
         return method in ("GET", "POST")
     return (path == "auth/agree" and method == "POST") or (

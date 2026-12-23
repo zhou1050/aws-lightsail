@@ -8,6 +8,9 @@ class GatewayTest(unittest.TestCase):
         self.assertTrue(allowed("cloud/state", "GET"))
         self.assertTrue(allowed("cloud/accounts/a-1/ctyun-multi-ip/quote", "POST"))
         self.assertFalse(allowed("tasks", "DELETE"))
+        self.assertTrue(allowed("nk/proxy-config", "GET"))
+        self.assertFalse(allowed("nk/proxy-config", "POST"))
+        self.assertTrue(allowed("cloud/credentials/demo", "GET"))
     def test_inventory(self):
         sample=dict(provider="ctyun",accountId="a",region="r",instanceId="id",name="n",publicIp="8.8.8.8")
         rows=list(records([sample,dict(sample,publicIp="127.0.0.1"),dict(sample,publicIp=""),dict(sample,provider="aws")]))

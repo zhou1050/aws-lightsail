@@ -50,7 +50,7 @@ export default function Costs(){
   const valid=accounts.filter(a=>a.lastSyncAt && !a.statusMessage && a.status==='ok')
   return <Space direction="vertical" style={{width:'100%'}}>
     <Space wrap><h2>天翼云费用管理</h2><Button loading={busy} onClick={refresh}>刷新已同步数据</Button>
-      <Link to="/ctyun">同步云资源与续费</Link><Link to="/assets">其他资产月费用</Link></Space>
+      <Link to="/ctyun">同步云资源</Link><a href="https://console.ctyun.cn" target="_blank" rel="noopener noreferrer">前往天翼云续费</a><Link to="/assets">其他资产月费用</Link></Space>
     {warning&&<Alert type="warning" message={warning}/>}
     <Space wrap><strong>本月已同步消费 {money(valid.reduce((sum,a)=>sum+Number(a.monthCost),0))}</strong>
       <span>有效账号 {valid.length} / {accounts.length}</span>

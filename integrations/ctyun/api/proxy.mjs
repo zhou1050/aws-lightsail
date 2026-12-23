@@ -4,6 +4,7 @@ export async function installProxy(app, db, encrypt, decrypt, user, admins) {
   const offline = process.env.CTYUN_OFFLINE !== 'false'
   const hook = process.env.CTYUN_ALERT_WEBHOOK
   const routes = new Map()
+  const configs = new Map()
   const events = []
   let sequence = 0
   await db`CREATE TABLE IF NOT EXISTS nk_proxy (scope text PRIMARY KEY, config text NOT NULL)`
@@ -21,11 +22,13 @@ export async function installProxy(app, db, encrypt, decrypt, user, admins) {
   }
   function create(scope,config) {
     const policy = new Policy(config,msg=>{if (!policy.closed) alert(scope,msg)},offline)
+    policy.config = config
     return policy
   }
   function replace(scope, policy) {
     routes.get(scope)?.close()
-    if (!policy) return routes.delete(scope)
+    if (!policy) { configs.delete(scope); return routes.delete(scope) }
+    configs.set(scope,policy.config)
     routes.set(scope,policy)
     void policy.probe()
   }
@@ -52,6 +55,11 @@ export async function installProxy(app, db, encrypt, decrypt, user, admins) {
     api.addHook('preHandler',async (req,res)=>{
       res.header('Cache-Control','no-store')
       if (!admins.has(user(req).phone)) return res.code(403).send({message:'仅开机程序管理员可配置'})
+    })
+    api.get('/proxy-config',async req=>{
+      if (!process.env.NK_BRIDGE) return {}
+      const accounts=await db`SELECT id FROM cloud_accounts WHERE user_id=${user(req).id}`
+      return Object.fromEntries(['*',...accounts.map(a=>a.id)].filter(id=>routes.has(id)).map(id=>[id,configs.get(id)]))
     })
     api.get('/proxy',async req=>{
       const accounts = await db`SELECT id,name,remark FROM cloud_accounts WHERE user_id = ${user(req).id} AND provider='ctyun' ORDER BY name`
