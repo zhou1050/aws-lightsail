@@ -37,7 +37,7 @@ export default function AssetsPage() {
       const records: unknown = JSON.parse(ctyunText)
       if (!Array.isArray(records)) throw new Error('请输入 JSON 数组')
       const { data } = await api.post<{ instance_id: string; action: string }[]>('/assets/ctyun/import', { records, apply })
-      setCtyunPreview(data)
+      setCtyunPreview(apply ? data.map(row => row.action === 'create' ? { ...row, action: 'created' } : row) : data)
       if (apply) { message.success('导入处理完成'); await reload() }
     } catch (error) { message.error(getErrorMessage(error)) }
     finally { setCtyunBusy(false) }
@@ -204,7 +204,7 @@ export default function AssetsPage() {
         onChange={e => { setCtyunText(e.target.value); setCtyunPreview(undefined) }} />
       {ctyunPreview && <ul style={{ maxHeight: 180, overflow: 'auto' }}>
         {ctyunPreview.map((row, index) => <li key={index}>{row.instance_id} · {({
-          create: '待新增', unchanged: '已匹配', review_ip_change: 'IP 变化待核对',
+          create: '待新增', created: '已新增', unchanged: '已匹配', review_ip_change: 'IP 变化待核对',
           review_existing_external: '已有外部资产待核对', review: '映射待核对',
         } as Record<string, string>)[row.action] ?? row.action}</li>)}
       </ul>}
