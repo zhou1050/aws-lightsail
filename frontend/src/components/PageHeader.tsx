@@ -13,14 +13,14 @@ type PageHeaderProps = {
 
 export default function PageHeader({ title, subtitle, tags, extra }: PageHeaderProps) {
   return (
-    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 12 }}>
+    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 8 }}>
       <div style={{ minWidth: 0 }}>
         <Space size={8} wrap align="center">
           <Typography.Title level={3} style={{ margin: 0 }}>{title}</Typography.Title>
           {tags}
         </Space>
         {subtitle ? (
-          <Typography.Paragraph type="secondary" style={{ margin: '4px 0 0' }}>{subtitle}</Typography.Paragraph>
+          <Typography.Paragraph type="secondary" style={{ margin: '2px 0 0', fontSize: 12 }}>{subtitle}</Typography.Paragraph>
         ) : null}
       </div>
       {extra ? <Space wrap>{extra}</Space> : null}
@@ -30,7 +30,7 @@ export default function PageHeader({ title, subtitle, tags, extra }: PageHeaderP
 
 export function PageContainer({ children, maxWidth }: { children: ReactNode; maxWidth?: number }) {
   return (
-    <Space direction="vertical" size="middle" style={{ width: '100%', maxWidth }}>
+    <Space direction="vertical" size={8} style={{ width: '100%', maxWidth }}>
       {children}
     </Space>
   )

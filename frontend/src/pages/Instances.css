@@ -1,14 +1,14 @@
 .instance-inline { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 2px 8px; }
-.instance-table-compact > .ant-card-body { padding: 10px 12px; }
-.instance-table-compact .ant-table-cell { padding: 5px 8px !important; font-size: 13px; line-height: 18px; white-space: nowrap; }
-.instance-table-compact .ant-table-thead .ant-table-cell { padding: 5px 8px !important; }
+.instance-table-compact > .ant-card-body { padding: 7px 9px; }
+.instance-table-compact .ant-table-cell { padding: 4px 7px !important; font-size: 13px; line-height: 18px; white-space: nowrap; }
+.instance-table-compact .ant-table-thead .ant-table-cell { padding: 4px 7px !important; }
 .instance-table-compact .instance-inline { flex-wrap: nowrap; }
 .instance-table-compact .ant-tag, .instance-mobile-list .ant-tag { margin-inline-end: 0; line-height: 18px; font-size: 12px; }
 .instance-table-compact .ant-btn-sm { height: 24px; font-size: 12px; padding-inline: 6px; }
 .instance-table-compact .instance-name { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .instance-table-compact .instance-actions { flex-wrap: nowrap; }
 .instance-mobile-list .ant-card { margin-bottom: 8px !important; }
-.instance-mobile-list .ant-card-body { padding: 10px 12px; font-size: 13px; }
+.instance-mobile-list .ant-card-body { padding: 7px 9px; font-size: 13px; }
 .instance-mobile-list .instance-inline { max-width: 100%; overflow-wrap: anywhere; }
 
 /* Keep wide instance data inside its scroller; actions stay at the visible edge. */

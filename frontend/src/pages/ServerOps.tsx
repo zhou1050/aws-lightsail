@@ -1,7 +1,7 @@
 import { useNavigate } from 'react-router-dom'
 import SshTerminal from '../components/SshTerminal'
 import { useEffect, useRef, useState } from 'react'
-import { Alert, Button, Checkbox, Form, Input, InputNumber, Modal, Select, Space, Switch, Table, Tag, Collapse, message } from 'antd'
+import { Alert, Button, Checkbox, Dropdown, Form, Input, InputNumber, Modal, Select, Space, Switch, Table, Tag, Collapse, message } from 'antd'
 import api, { getErrorMessage, type Instance, type ExternalNode, type V2Node } from '../api/client'
 type Report = {
   ssh?: string; error?: string; service_scan?: string; bbr?: string; listeners?: string
@@ -217,8 +217,19 @@ export default function ServerOpsPage() {
       { title: '节点', dataIndex: 'node_id' },
       { title: '最近巡检', render: (_, r) => r.checked_at ? new Date(r.checked_at).toLocaleString() : '未检查' },
       { title: '巡检结果', render: (_, r) => <Diagnosis report={r.summary || {}} compact /> },
-      { title: '操作', render: (_, r) => <Space wrap><Button size="small" onClick={() => setTerminal(r)}>SSH 登录</Button><Button size="small" onClick={() => void operate(r.id, 'diagnose')}>一键诊断</Button><Button size="small" onClick={() => void queueProgramScan(r.id)}>识别程序</Button><Button size="small" onClick={() => void inspectPrograms(r.id)}>配置档案</Button><Button size="small" onClick={() => void previewMaintenance(r.id)}>维护预检</Button>
-        <Button size="small" onClick={() => Modal.confirm({ title: '为 ' + r.name + ' 启用 BBR？', onOk: () => operate(r.id, 'bbr') })}>启用 BBR</Button></Space> },
+      { title: '操作', width: 208, render: (_, r) => <Space size={4}>
+        <Button size="small" onClick={() => setTerminal(r)}>SSH 登录</Button>
+        <Button size="small" onClick={() => void operate(r.id, 'diagnose')}>一键诊断</Button>
+        <Dropdown trigger={['click']} menu={{ items: [
+          { key: 'scan', label: '识别程序', onClick: () => void queueProgramScan(r.id) },
+          { key: 'profile', label: '配置档案', onClick: () => void inspectPrograms(r.id) },
+          { key: 'maintenance', label: '维护预检', onClick: () => void previewMaintenance(r.id) },
+          { type: 'divider' },
+          { key: 'bbr', label: '启用 BBR', onClick: () => Modal.confirm({
+            title: '为 ' + r.name + ' 启用 BBR？', onOk: () => operate(r.id, 'bbr'),
+          }) },
+        ] }}><Button size="small">更多</Button></Dropdown>
+      </Space> },
     ]} />
     <Modal title="接入服务器" open={open} onCancel={() => !busy && setOpen(false)} onOk={() => form.submit()} confirmLoading={busy}>
       <Form form={form} layout="vertical" onFinish={enroll} initialValues={{ source: 'external', username: 'root', port: 22, aws_auth: 'saved', tlsPort: 443, scheduled: false }}>

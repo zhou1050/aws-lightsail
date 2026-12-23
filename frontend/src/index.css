@@ -23,3 +23,19 @@ a {
   scrollbar-width: thin;
   scrollbar-color: rgba(255, 255, 255, 0.2) transparent;
 }
+
+.nk-content > .ant-space-vertical > .ant-space-item { min-width: 0; }
+.nk-content h2 { margin: 0; font-size: 18px; line-height: 26px; }
+.nk-content .ant-table-wrapper { font-variant-numeric: tabular-nums; }
+.nk-content .ant-table-wrapper .ant-table-pagination { margin-block: 8px; }
+.nk-content .ant-table-cell .ant-tag { margin-inline-end: 3px; }
+.nk-content .ant-table-cell .ant-space-horizontal { gap: 4px !important; }
+.ant-layout-sider .ant-menu-item-group-title { padding: 5px 16px 2px; }
+@media (min-width: 768px) {
+  .nk-content .ant-table-cell { line-height: 19px; }
+  .nk-content .ant-alert { padding: 6px 10px; }
+  .ant-modal .ant-modal-content { padding: 16px 18px; }
+}
+@media (max-width: 767px) {
+  .ant-drawer .ant-menu-item { height: 38px; line-height: 38px; }
+}

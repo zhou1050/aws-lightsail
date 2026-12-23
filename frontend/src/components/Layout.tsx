@@ -84,13 +84,14 @@ export default function AppLayout() {
     <Menu
       theme="dark"
       mode="inline"
+      inlineIndent={15}
       selectedKeys={[selected === '/' ? '/' : selected]}
       items={items}
       onClick={() => setDrawerOpen(false)}
     />
   )
   const brand = (
-    <div style={{ color: '#fff', padding: '16px', fontWeight: 700, fontSize: 16 }}>
+    <div style={{ color: '#fff', padding: '0 16px', lineHeight: '44px', fontWeight: 700, fontSize: 16 }}>
       NodeKeeper
     </div>
   )
@@ -111,6 +112,7 @@ export default function AppLayout() {
         </Drawer>
       ) : (
         <Sider
+          width={176}
           breakpoint="lg"
           collapsedWidth={64}
           theme="dark"
@@ -128,7 +130,7 @@ export default function AppLayout() {
             justifyContent: 'space-between',
             alignItems: 'center',
             gap: 12,
-            padding: isMobile ? '0 12px' : '0 24px',
+            padding: isMobile ? '0 12px' : '0 16px',
             borderBottom: `1px solid ${themeToken.colorBorderSecondary}`,
             position: isMobile ? 'sticky' : undefined,
             top: 0,
@@ -157,7 +159,7 @@ export default function AppLayout() {
             </a>
           </div>
         </Header>
-        <Content style={{ margin: isMobile ? 12 : 24 }}>
+        <Content className="nk-content" style={{ margin: isMobile ? 8 : 12, minWidth: 0 }}>
           <Outlet />
         </Content>
       </Layout>
