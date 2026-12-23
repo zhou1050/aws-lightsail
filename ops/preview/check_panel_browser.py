@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from playwright.sync_api import sync_playwright, expect
 root=pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else 'frontend/dist')
 base=dict(type='v2node',protocol='vless',parent_known=True,visible=False,legacy_settings=[],local_assets=[],groups=[])
-nodes=[dict(base,id=1,name='Parent',children=[2],visible=True,groups=[5],group_names={'5':'试用'},tags=['internal'],last_check_at='1797994097',port=443,server_port=8443,inspections=[dict(setting_id=8,ssh='healthy',service='confirmed',certificate='stale')]),dict(base,id=2,name='Child',parent_id=1),dict(base,id=1,type='trojan',protocol='trojan',name='Legacy')]
+nodes=[dict(base,id=1,name='Parent',host='a-very-long-example-hostname.fixture.example',children=[2],visible=True,groups=[5,6,7,8,9],group_names={'5':'试用','6':'Base','7':'台湾定制','8':'Micro','9':'Pro'},tags=['internal'],last_check_at='1797994097',port=443,server_port=8443,inspections=[dict(setting_id=8,ssh='healthy',service='confirmed',certificate='stale')]),dict(base,id=2,name='Child',parent_id=1),dict(base,id=1,type='trojan',protocol='trojan',name='Legacy')]
 calls=[]
 saved=False
 def handle(r):
@@ -54,15 +54,20 @@ with sync_playwright() as p:
  page.wait_for_timeout(200)
  page.goto('http://mock.test/panel-inventory')
  page.get_by_role('button',name='读取面板并保存快照').click()
- row=page.get_by_role('row').filter(has_text='Parent')
+ row=page.locator('tr[data-row-key="v2node:1"]').first
  expect(row).to_contain_text('试用')
  expect(row).to_contain_text('443 → 8443')
+ assert row.evaluate('row => row.getBoundingClientRect().height') <= 38
+ assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+
  expect(row).to_contain_text('可见')
- expect(row).to_contain_text('— / #2')
+ expect(row).to_contain_text('— / 1 个')
  expect(page.get_by_role('row').filter(has_text='Child')).to_contain_text('#1 / —')
  expect(page.get_by_role('row').filter(has_text='Legacy')).to_contain_text('隐藏')
- row.get_by_text('1 份档案').click()
- expect(row).to_contain_text('SSH 正常 · 服务 异常 · 证书 过期')
+ row.locator('button.ant-table-row-expand-icon').click()
+ expect(page.get_by_text('父节点 — · 子节点 #2')).to_be_visible()
+ expect(page.get_by_text('权限组 试用、Base、台湾定制、Micro、Pro · 标签 internal')).to_be_visible()
+ expect(page.get_by_text('SSH 正常',exact=False)).to_contain_text('SSH 正常 · 服务 异常 · 证书 过期')
  row.get_by_role('checkbox').check()
  page.get_by_role('row').filter(has_text='Legacy').get_by_role('checkbox').check()
  page.get_by_role('button',name='历史节点删除预检（2）').click()

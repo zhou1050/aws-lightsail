@@ -109,30 +109,36 @@ export default function PanelInventoryPage() {
           }},
         ]} />
     </Modal>
-    <Table size="small" rowSelection={{ selectedRowKeys: chosen, onChange: setChosen }} scroll={{ x: 1380 }} rowKey={node => node.type + ':' + node.id}
+    <Table size="small" tableLayout="fixed" rowSelection={{ selectedRowKeys: chosen, onChange: setChosen }}
+      scroll={{ x: 1450 }} rowKey={node => node.type + ':' + node.id}
+      expandable={{ childrenColumnName: 'treeRows', expandedRowRender: n => {
+        const inspections = n.inspections ?? []
+        return <div style={{ overflowWrap: 'anywhere' }}>
+          <div><strong>{n.name || '未命名'}</strong> · {n.type} #{n.id}</div>
+          <div>地址 {n.host ?? '—'} · 订阅端口 {n.port ?? '—'} · 服务端端口 {n.server_port ?? '—'}</div>
+          <div>权限组 {n.groups?.map(groupLabel).join('、') || (n.groups == null ? '未取得' : '无')} · 标签 {n.tags?.join('、') || '—'}</div>
+          <div>父节点 {n.parent_id ? '#' + n.parent_id : n.parent_known ? '—' : '未知'} · 子节点 {n.children?.map(id => '#' + id).join('、') || '—'}</div>
+          <div>本地关联 {[...n.legacy_settings.map(id => '旧设置 #' + id), ...n.local_assets.map(a => a.name + ' #' + a.asset_id),
+            ...(n.candidates ?? []).map(id => '同名候选 #' + id), ...(n.conflict ? ['绑定冲突'] : [])].join('、') || '—'}</div>
+          {!inspections.length && <div>资产巡检 —</div>}
+          {inspections.map(i => <div key={i.setting_id}>#{i.setting_id} · SSH {inspectionLabels[i.ssh] ?? i.ssh} · 服务 {inspectionLabels[i.service] ?? i.service} · 证书 {inspectionLabels[i.certificate] ?? i.certificate}
+            {i.checked_at && ' · ' + new Date(i.checked_at).toLocaleString()}</div>)}
+        </div>
+      } }}
       dataSource={scopedNodes.filter(node => (!visibility || visibility === (node.visible == null ? 'unknown' : node.visible ? 'shown' : 'hidden'))
         && (!protocol || node.protocol === protocol) && (group == null || node.groups?.includes(group)) && [node.name, node.protocol, node.type, node.host, String(node.id)]
         .some(value => value?.toLowerCase().includes(query)))} columns={[
-        { title: '节点', render: (_, n) => <>{n.name || '未命名'} <Tag>{n.type} #{n.id}</Tag></> },
-        { title: '协议档案', render: (_, n) => n.protocol ? <Tag color={protocolColors[n.protocol]}>{n.protocol}</Tag> : '—' },
-        { title: '地址 / 端口', render: (_, n) => (n.host ?? '—') + ' / ' + (n.port ?? '—') + ' → ' + (n.server_port ?? '—') },
-        { title: '显隐', render: (_, n) => n.visible == null ? '未知' : n.visible ? '可见' : '隐藏' },
-        { title: '父 / 子节点', render: (_, n) => (n.parent_id ? '#' + n.parent_id : n.parent_known ? '—' : '未知') + ' / ' + (n.children?.map(id => '#' + id).join('、') || '—') },
-        { title: '资产巡检', render: (_, n) => n.inspections?.length ? <details>
-          <summary>{n.inspections.length} 份档案</summary>
-          {n.inspections.map(i => <div key={i.setting_id}>#{i.setting_id} · SSH {inspectionLabels[i.ssh] ?? i.ssh} · 服务 {inspectionLabels[i.service] ?? i.service} · 证书 {inspectionLabels[i.certificate] ?? i.certificate}
-            {i.checked_at && ' · ' + new Date(i.checked_at).toLocaleString()}</div>)}
-        </details> : '—' },
+        { title: '节点', width: 245, ellipsis: true, render: (_, n) => (n.name || '未命名') + ' · #' + n.id },
+        { title: '协议', width: 105, render: (_, n) => n.protocol ? <Tag color={protocolColors[n.protocol]}>{n.protocol}</Tag> : '—' },
+        { title: '地址 / 端口', width: 310, ellipsis: true, render: (_, n) => (n.host ?? '—') + ' / ' + (n.port ?? '—') + ' → ' + (n.server_port ?? '—') },
+        { title: '显隐', width: 65, render: (_, n) => n.visible == null ? '未知' : n.visible ? '可见' : '隐藏' },
+        { title: '父 / 子节点', width: 105, render: (_, n) => (n.parent_id ? '#' + n.parent_id : n.parent_known ? '—' : '未知') + ' / ' + (n.children?.length ? n.children.length + ' 个' : '—') },
         { title: '权限组', ellipsis: true, render: (_, n) => n.groups == null ? '未取得' : n.groups.map(groupLabel).join('、') || '无' },
-        { title: '标签', ellipsis: true, render: (_, n) => n.tags?.join('、') || '—' },
-        { title: '上报 / 状态码', render: (_, n) => formatCheckTime(n.last_check_at) + ' / ' + (n.available_status ?? '—') },
-        { title: '累计流量', render: (_, n) => n.traffic_bytes == null ? '—' : (n.traffic_bytes / 1024 ** 3).toFixed(2) + ' GiB' },
-        { title: '本地关联', render: (_, n) => <Space wrap>
-          {n.conflict && <Tag color="error">绑定冲突</Tag>}
-          {n.legacy_settings.map(id => <Tag key={'setting-' + id}>旧设置 #{id}</Tag>)}
-          {n.local_assets.map(a => <Tag key={a.asset_id}>{a.name} #{a.asset_id}</Tag>)}
-          {!n.legacy_settings.length && !n.local_assets.length && n.candidates?.map(id => <Tag key={id}>同名候选 #{id}</Tag>)}
-        </Space> },
+        { title: '标签', width: 95, ellipsis: true, render: (_, n) => n.tags?.join('、') || '—' },
+        { title: '上报 / 状态码', width: 165, ellipsis: true, render: (_, n) => formatCheckTime(n.last_check_at) + ' / ' + (n.available_status ?? '—') },
+        { title: '累计流量', width: 85, render: (_, n) => n.traffic_bytes == null ? '—' : (n.traffic_bytes / 1024 ** 3).toFixed(2) + ' GiB' },
+        { title: '关联 / 巡检', width: 105, render: (_, n) => n.conflict ? <Tag color="error">绑定冲突</Tag>
+          : n.local_assets.length || n.legacy_settings.length || n.inspections?.length ? '已关联' : n.candidates?.length ? '同名候选' : '—' },
       ]} />
     {matrix.size > 0 && <details>
       <summary>权限组与协议矩阵（节点数）</summary>
