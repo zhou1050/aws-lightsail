@@ -12,6 +12,19 @@ const inspectionLabels: Record<string, string> = {
   unknown: '未知', unconfigured: '未配置', not_applicable: '不适用',
 }
 
+const inspectionColors: Record<string, string> = {
+  healthy: 'success', confirmed: 'error', suspected: 'warning', stale: 'warning',
+}
+const reportStates: Record<number, { color: string; label: string }> = {
+  0: { color: 'error', label: '无近期拉取' },
+  1: { color: 'warning', label: '待上报' },
+  2: { color: 'success', label: '近期在线' },
+}
+
+function inspectionTag(label: string, state: string) {
+  return <Tag color={inspectionColors[state]}>{label} {inspectionLabels[state] ?? state}</Tag>
+}
+
 type Node = {
   group_names?: Record<string, string> | null; parent_id?: number; parent_known?: boolean; children?: number[]
   visible?: boolean; port?: number | string; server_port?: number | string
@@ -110,7 +123,7 @@ export default function PanelInventoryPage() {
         ]} />
     </Modal>
     <Table size="small" tableLayout="fixed" rowSelection={{ selectedRowKeys: chosen, onChange: setChosen }}
-      scroll={{ x: 2010 }} rowKey={node => node.type + ':' + node.id}
+      scroll={{ x: 2065 }} rowKey={node => node.type + ':' + node.id}
       expandable={{ childrenColumnName: 'treeRows', expandedRowRender: n => {
         const inspections = n.inspections ?? []
         return <div style={{ overflowWrap: 'anywhere' }}>
@@ -121,7 +134,7 @@ export default function PanelInventoryPage() {
           <div>本地关联 {[...n.legacy_settings.map(id => '旧设置 #' + id), ...n.local_assets.map(a => a.name + ' #' + a.asset_id),
             ...(n.candidates ?? []).map(id => '同名候选 #' + id), ...(n.conflict ? ['绑定冲突'] : [])].join('、') || '—'}</div>
           {!inspections.length && <div>资产巡检 —</div>}
-          {inspections.map(i => <div key={i.setting_id}>#{i.setting_id} · SSH {inspectionLabels[i.ssh] ?? i.ssh} · 服务 {inspectionLabels[i.service] ?? i.service} · 证书 {inspectionLabels[i.certificate] ?? i.certificate}
+          {inspections.map(i => <div key={i.setting_id}>#{i.setting_id} · {inspectionTag('SSH', i.ssh)}{inspectionTag('服务', i.service)}{inspectionTag('证书', i.certificate)}
             {i.checked_at && ' · ' + new Date(i.checked_at).toLocaleString()}</div>)}
         </div>
       } }}
@@ -136,19 +149,33 @@ export default function PanelInventoryPage() {
         { title: '地址', width: 225, ellipsis: true, render: (_, n) => n.host ?? '—' },
         { title: '连接端口', width: 80, ellipsis: true, render: (_, n) => n.port ?? '—' },
         { title: '服务端口', width: 80, ellipsis: true, render: (_, n) => n.server_port ?? '—' },
-        { title: '显隐', width: 65, render: (_, n) => n.visible == null ? '未知' : n.visible ? '可见' : '隐藏' },
-        { title: '子节点数', width: 75, render: (_, n) => n.children?.length ?? '—' },
+        { title: '显隐', width: 65, render: (_, n) => <Tag color={n.visible ? 'success' : undefined}>{n.visible == null ? '未知' : n.visible ? '可见' : '隐藏'}</Tag> },
+        { title: '子节点数', width: 75, render: (_, n) => n.children?.length ? <Tag color="blue">{n.children.length}</Tag> : n.children?.length ?? '—' },
         { title: '权限组', width: 270, render: (_, n) => n.groups?.length
           ? <Space size={[4, 2]} wrap>{[...new Set(n.groups)].map(id =>
-            <Tag key={id} style={{ margin: 0, whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{groupLabel(id)}</Tag>)}</Space>
+            <Tag key={id} color={groupNames[id] ? 'blue' : 'warning'} style={{ margin: 0, whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{groupLabel(id)}</Tag>)}</Space>
           : n.groups == null ? '未取得' : '无' },
         { title: '标签', width: 95, ellipsis: true, render: (_, n) => n.tags?.join('、') || '—' },
         { title: '上报时间', width: 145, ellipsis: true, render: (_, n) => formatCheckTime(n.last_check_at) },
-        { title: '状态码', width: 65, render: (_, n) => n.available_status ?? '—' },
+        { title: '在线状态', width: 120, render: (_, n) => {
+          const code = n.available_status
+          const state = code == null ? undefined : reportStates[code]
+          return <Tag color={state?.color}>
+            {state?.label ?? '未知'}
+          </Tag>
+        } },
         { title: '累计流量', width: 85, render: (_, n) => n.traffic_bytes == null ? '—' : (n.traffic_bytes / 1024 ** 3).toFixed(2) + ' GiB' },
         { title: '本地关联', width: 90, render: (_, n) => n.conflict ? <Tag color="error">绑定冲突</Tag>
-          : n.local_assets.length || n.legacy_settings.length ? '已关联' : n.candidates?.length ? '同名候选' : '—' },
-        { title: '资产巡检', width: 90, render: (_, n) => n.inspections?.length ? n.inspections.length + ' 份档案' : '—' },
+          : n.local_assets.length || n.legacy_settings.length ? <Tag color="success">已关联</Tag> : n.candidates?.length ? <Tag color="warning">同名候选</Tag> : '—' },
+        { title: '资产巡检', width: 100, render: (_, n) => {
+          if (!n.inspections?.length) return '—'
+          const states = n.inspections.flatMap(i => [i.ssh, i.service, i.certificate])
+          if (states.includes('confirmed')) return <Tag color="error">有异常</Tag>
+          if (states.includes('suspected')) return <Tag color="warning">疑似异常</Tag>
+          if (states.includes('stale')) return <Tag color="warning">数据过期</Tag>
+          if (states.some(state => state !== 'healthy' && state !== 'not_applicable')) return <Tag>未判定</Tag>
+          return <Tag color="success">正常</Tag>
+        } },
       ]} />
     {matrix.size > 0 && <details>
       <summary>权限组与协议矩阵（节点数）</summary>

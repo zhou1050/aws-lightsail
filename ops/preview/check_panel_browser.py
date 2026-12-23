@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from playwright.sync_api import sync_playwright, expect
 root=pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else 'frontend/dist')
 base=dict(type='v2node',protocol='vless',parent_known=True,visible=False,legacy_settings=[],local_assets=[],groups=[])
-nodes=[dict(base,id=1,name='Parent',host='a-very-long-example-hostname.fixture.example',children=[2],visible=True,groups=[5,6,7,8,9],group_names={'5':'试用','6':'Base','7':'台湾定制','8':'Micro','9':'Pro'},tags=['internal'],last_check_at='1797994097',port=443,server_port=8443,inspections=[dict(setting_id=8,ssh='healthy',service='confirmed',certificate='stale')]),dict(base,id=2,name='Child',parent_id=1),dict(base,id=1,type='trojan',protocol='trojan',name='Legacy')]
+nodes=[dict(base,id=1,name='Parent',host='a-very-long-example-hostname.fixture.example',children=[2],visible=True,available_status=2,groups=[5,6,7,8,9],group_names={'5':'试用','6':'Base','7':'台湾定制','8':'Micro','9':'Pro'},tags=['internal'],last_check_at='1797994097',port=443,server_port=8443,inspections=[dict(setting_id=8,ssh='healthy',service='confirmed',certificate='stale')]),dict(base,id=2,name='Child',parent_id=1,available_status=1),dict(base,id=1,type='trojan',protocol='trojan',name='Legacy',available_status=0)]
 calls=[]
 saved=False
 def handle(r):
@@ -56,7 +56,7 @@ with sync_playwright() as p:
  page.get_by_role('button',name='读取面板并保存快照').click()
  row=page.locator('tr[data-row-key="v2node:1"]').first
  expect(row).to_contain_text('试用')
- for column in ['节点序号', '父节点序号', '连接端口', '服务端口', '上报时间', '状态码', '本地关联', '资产巡检']:
+ for column in ['节点序号', '父节点序号', '连接端口', '服务端口', '上报时间', '在线状态', '本地关联', '资产巡检']:
   expect(page.get_by_role('columnheader', name=column, exact=True)).to_be_visible()
  expect(row.get_by_role('cell', name='443', exact=True)).to_be_visible()
  expect(row.get_by_role('cell', name='8443', exact=True)).to_be_visible()
@@ -67,13 +67,20 @@ with sync_playwright() as p:
  assert row.evaluate('row => row.getBoundingClientRect().height') <= 52
  assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
 
- expect(row).to_contain_text('可见')
+ expect(row.locator('.ant-tag-success').filter(has_text='可见')).to_be_visible()
+ expect(row.locator('.ant-tag-success').filter(has_text='近期在线')).to_have_text('近期在线')
+ expect(row.locator('.ant-tag-error').filter(has_text='有异常')).to_be_visible()
  expect(page.locator('tr[data-row-key="v2node:2"]').get_by_role('cell', name='#1', exact=True)).to_be_visible()
- expect(page.get_by_role('row').filter(has_text='Legacy')).to_contain_text('隐藏')
+ legacy = page.get_by_role('row').filter(has_text='Legacy')
+ expect(legacy.get_by_text('隐藏', exact=True)).to_be_visible()
+ expect(legacy.locator('.ant-tag-error').filter(has_text='无近期拉取')).to_have_text('无近期拉取')
+ expect(page.locator('tr[data-row-key="v2node:2"] .ant-tag-warning').filter(has_text='待上报')).to_have_text('待上报')
  row.locator('button.ant-table-row-expand-icon').click()
  expect(page.get_by_text('父节点 — · 子节点 #2')).to_be_visible()
  expect(page.get_by_text('权限组 试用、Base、台湾定制、Micro、Pro · 标签 internal')).to_be_visible()
- expect(page.get_by_text('SSH 正常',exact=False)).to_contain_text('SSH 正常 · 服务 异常 · 证书 过期')
+ expect(page.locator('.ant-table-expanded-row .ant-tag-success')).to_have_text('SSH 正常')
+ expect(page.locator('.ant-table-expanded-row .ant-tag-error')).to_have_text('服务 异常')
+ expect(page.locator('.ant-table-expanded-row .ant-tag-warning')).to_have_text('证书 过期')
  row.get_by_role('checkbox').check()
  page.get_by_role('row').filter(has_text='Legacy').get_by_role('checkbox').check()
  page.get_by_role('button',name='历史节点删除预检（2）').click()
