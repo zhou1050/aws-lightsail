@@ -49,8 +49,8 @@ export default function CtyunPage() {
     return <Alert message="请配置独立的天翼云 HTTPS 站点" />
   return <>
     <Space wrap size={6} style={{marginBottom:8}}>
-      <strong>天翼云开机</strong>
-      {tabs.map(([key,label]) => <Button size="small" key={key}
+      <strong>天翼云</strong>
+      {tabs.map(([key,label]) => <Button size="small" key={key} type={tab === key ? "primary" : "default"} aria-pressed={tab === key}
         onClick={() => { setTab(key); if (frame.current) frame.current.src = tabUrl(key) }}>{label}</Button>)}
       <Button type="primary" size="small" disabled={tab === 'proxy'} loading={waiting} onClick={() => setWaiting(true)}>导入到资产</Button>
       {!embedded && <span>独立登录，退出前请先注销天翼云会话</span>}
