@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Alert, Button, Form, Input, InputNumber, Modal, Select, Space, Table, Tag, message } from 'antd'
 import type { TableColumnsType } from 'antd'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import api, { getErrorMessage, type Instance } from '../api/client'
 import { clampWidth, parseWidths } from '../utils/columnWidths'
 
@@ -18,6 +18,15 @@ const instanceKey = (id: number | null | undefined, region: string, name: string
 
 export default function AssetsPage() {
   const navigate = useNavigate()
+  const location = useLocation()
+  useEffect(() => {
+    if (Array.isArray(location.state?.ctyunRecords)) {
+      setCtyunText(JSON.stringify(location.state.ctyunRecords, null, 2))
+      setCtyunPreview(undefined)
+      setCtyunOpen(true)
+      navigate('/assets', { replace: true, state: null })
+    }
+  }, [location.state, navigate])
   const [ctyunOpen, setCtyunOpen] = useState(false)
   const [ctyunText, setCtyunText] = useState('')
   const [ctyunPreview, setCtyunPreview] = useState<{ instance_id: string; action: string }[]>()
