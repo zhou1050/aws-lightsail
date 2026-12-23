@@ -1,0 +1,26 @@
+services:
+  backend:
+    build: ../../backend
+    environment:
+      DATABASE_URL: sqlite:////data/lab.db
+      ENCRYPTION_KEY: ${LAB_ENCRYPTION_KEY:?}
+      SECRET_KEY: ${LAB_SECRET_KEY:?}
+      ADMIN_PASSWORD: ${LAB_ADMIN_PASSWORD:?}
+    networks: [nk-private]
+    volumes: ["nk-lab:/data"]
+  frontend:
+    build:
+      context: ../../frontend
+      args:
+        VITE_CTYUN_ORIGIN: https://localhost:18443
+    ports: ["127.0.0.1:18444:443"]
+    depends_on: [backend]
+    networks: [nk-private, edge]
+    volumes:
+      - ./certs:/certs:ro
+      - ./lab.conf:/etc/nginx/conf.d/lab.conf:ro
+networks:
+  nk-private:
+    internal: true
+volumes:
+  nk-lab: {}

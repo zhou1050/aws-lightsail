@@ -1,0 +1,46 @@
+name: nk-ctyun
+services:
+  ctyun-web:
+    build: ./web
+    environment:
+      NK_ORIGIN: ${NK_ORIGIN:?set HTTPS NodeKeeper origin}
+    ports: ["127.0.0.1:18443:443"]
+    volumes: ["./certs:/certs:ro"]
+    depends_on: [ctyun-api]
+    networks: [isolated, edge]
+  ctyun-api:
+    build: ./api
+    environment:
+      HOST: 0.0.0.0
+      COOKIE_SECURE: "true"
+      MASTER_KEY: ${MASTER_KEY:?}
+      ADMIN_PHONES: ${INIT_ACCOUNT:?}
+      INIT_ACCOUNT: ${INIT_ACCOUNT:?}
+      INIT_PASSWORD: ${INIT_PASSWORD:?}
+      DATABASE_URL: postgres://app:${POSTGRES_PASSWORD:?}@ctyun-db:5432/app
+      CTYUN_SOCKS5: ${CTYUN_SOCKS5:-}
+      CTYUN_OFFLINE: "true"
+    depends_on:
+      ctyun-db:
+        condition: service_healthy
+    networks: [isolated]
+    mem_limit: 384m
+  ctyun-db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      POSTGRES_DB: app
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d app"]
+      interval: 3s
+      retries: 30
+    networks: [isolated]
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    mem_limit: 256m
+networks:
+  isolated:
+    internal: true
+  edge: {}
+volumes:
+  pgdata: {}

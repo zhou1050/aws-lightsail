@@ -1,0 +1,5 @@
+api/dist/index.js -text whitespace=cr-at-eol
+api/migrations/*.sql -text whitespace=cr-at-eol
+web/assets/* -text whitespace=cr-at-eol
+api/.dockerignore text eol=lf
+api/package*.json text eol=lf
