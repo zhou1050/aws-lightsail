@@ -39,6 +39,7 @@ export default function TasksPage() {
   const [page, setPage] = useState(1)
   const [kind, setKind] = useState<Kind>('diagnose')
   const [targets, setTargets] = useState<number[]>([])
+  const [profiles, setProfiles] = useState<Map<number, string>>(new Map())
   const [options, setOptions] = useState<Option[]>([])
   const [busy, setBusy] = useState(false)
   const [warning, setWarning] = useState('')
@@ -57,6 +58,10 @@ export default function TasksPage() {
         .then(([{ data }, bindings]) => {
         const rows = ['diagnose', 'program_scan', 'maintenance_check'].includes(kind) ? data : bindings ? data.assets.filter(
           (row: { asset_id: number }) => row.asset_id in bindings.data) : data.assets
+        if (path === '/server-ops') {
+          setProfiles(new Map(rows.map((row: { id: number; name: string; region: string }) =>
+            [row.id, row.name + ' · ' + row.region])))
+        }
         setOptions(rows.map((row: { id: number; asset_id: number; name: string; region: string }) =>
           ({ label: row.name + ' · ' + row.region, value: ['diagnose', 'program_scan', 'maintenance_check'].includes(kind) ? row.id : row.asset_id })))
       }).catch(error => { if (!controller.signal.aborted) message.error(getErrorMessage(error)) })
@@ -155,8 +160,12 @@ export default function TasksPage() {
         <Button size="small" onClick={() => void exportJob()}>导出结果</Button>
       </Space>
       <Table size="small" rowKey="id" dataSource={current.items} pagination={false} scroll={{ x: 560 }} columns={[
-        { title: '目标', render: (_, item) => current.kind === 'asset_sync' ? '本地资产档案' : '#' + item.target_id },
-        { title: '状态', render: (_, item) => states[item.state] },
+        { title: '目标', render: (_, item) => current.kind === 'asset_sync' ? '本地资产档案' :
+          ['diagnose', 'program_scan', 'maintenance_check'].includes(current.kind) && profiles.has(item.target_id)
+            ? profiles.get(item.target_id) + ' · #' + item.target_id : '#' + item.target_id },
+        { title: '状态', render: (_, item) => current.kind === 'diagnose' && item.state === 'succeeded'
+          ? Number(item.result?.alerts) > 0 ? <Tag color="orange">巡检完成 · 有异常</Tag> : '巡检完成'
+          : states[item.state] },
         { title: '详情', render: (_, item) => item.code ? codes[item.code] || item.code :
           Object.entries(item.result ?? {}).map(([key, value]) => (summaries[key] || key) + ' ' +
             (typeof value === 'boolean' ? value ? '是' : '否' : value)).join(' · ') || '—' },
