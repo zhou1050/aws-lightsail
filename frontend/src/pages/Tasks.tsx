@@ -3,16 +3,21 @@ import { Alert, Button, Pagination, Select, Space, Table, Tag, message } from 'a
 import { useSearchParams } from 'react-router-dom'
 import api, { getErrorMessage } from '../api/client'
 
-const kinds = { diagnose: 'SSH 巡检', program_scan: '程序识别', asset_report: '资产核对报表', asset_sync: '同步资产档案', komari_refresh: '刷新 Komari 指标' }
+const kinds = { diagnose: 'SSH 巡检', program_scan: '程序识别', maintenance_check: '维护预检', asset_report: '资产核对报表', asset_sync: '同步资产档案', komari_refresh: '刷新 Komari 指标' }
 const states: Record<string, string> = {
   queued: '排队', running: '运行中', succeeded: '成功', failed: '失败', cancelled: '已取消', unknown: '结果未知',
 }
 const codes: Record<string, string> = {
+  maintenance_unavailable: '无法读取维护预检结果',
   lease_expired: '执行进程失联', busy: '目标或数据库繁忙', ssh_check_failed: 'SSH 巡检失败',
   permission_revoked: '权限失效', target_missing: '目标已移除', cancelled_before_start: '启动前取消',
   execution_unconfirmed: '执行结果未确认',
 }
 const summaries: Record<string, string> = {
+  template_version: '模板版本', clock_sync: '时钟已同步', disk_available_kib: '可用磁盘 KiB',
+  disk_low: '磁盘空间不足', memory_available_kib: '可用内存 KiB', bbr: 'BBR 已启用',
+  package_audit_clean: '软件包审计无异常', journal_bytes: 'journal 字节',
+  logrotate_rotations: '全局轮转份数', logrotate_readable: 'logrotate 配置可读', monitor_bound: '已有监控关联', days_until_expiry: '距到期天数',
   metrics_received: '收到指标', added: '新增资产', services: '服务数', certificates: '证书数', alerts: '异常数', legacy_present: '旧档案存在', aws: 'AWS',
 }
 type Kind = keyof typeof kinds
@@ -42,15 +47,15 @@ export default function TasksPage() {
     setOptions([])
     setTargets([])
     if (kind !== 'asset_sync') {
-      const path = ['diagnose', 'program_scan'].includes(kind) ? '/server-ops' : '/assets'
+      const path = ['diagnose', 'program_scan', 'maintenance_check'].includes(kind) ? '/server-ops' : '/assets'
       const requestOptions = { signal: controller.signal }
       void Promise.all([api.get(path, requestOptions),
         kind === 'komari_refresh' ? api.get('/komari/bindings', requestOptions) : undefined])
         .then(([{ data }, bindings]) => {
-        const rows = ['diagnose', 'program_scan'].includes(kind) ? data : bindings ? data.assets.filter(
+        const rows = ['diagnose', 'program_scan', 'maintenance_check'].includes(kind) ? data : bindings ? data.assets.filter(
           (row: { asset_id: number }) => row.asset_id in bindings.data) : data.assets
         setOptions(rows.map((row: { id: number; asset_id: number; name: string; region: string }) =>
-          ({ label: row.name + ' · ' + row.region, value: ['diagnose', 'program_scan'].includes(kind) ? row.id : row.asset_id })))
+          ({ label: row.name + ' · ' + row.region, value: ['diagnose', 'program_scan', 'maintenance_check'].includes(kind) ? row.id : row.asset_id })))
       }).catch(error => { if (!controller.signal.aborted) message.error(getErrorMessage(error)) })
     }
     return () => controller.abort()

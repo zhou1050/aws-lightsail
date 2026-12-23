@@ -1,5 +1,5 @@
 import SshTerminal from '../components/SshTerminal'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Alert, Button, Checkbox, Form, Input, InputNumber, Modal, Select, Space, Switch, Table, Tag, Collapse, message } from 'antd'
 import api, { getErrorMessage, type Instance, type ExternalNode, type V2Node } from '../api/client'
 type Report = {
@@ -49,6 +49,26 @@ export default function ServerOpsPage() {
   const [external, setExternal] = useState<ExternalNode[]>([])
   const [nodes, setNodes] = useState<V2Node[]>([])
   const [terminal, setTerminal] = useState<Profile>()
+  const [maintenance, setMaintenance] = useState<{ id: number; version: number; monitor_bound?: boolean; days_until_expiry?: number; maintenance_until?: string }>()
+  const [maintenanceBusy, setMaintenanceBusy] = useState(false)
+  const maintenanceRequest = useRef<string>()
+  async function previewMaintenance(id: number) {
+    try {
+      const { data } = await api.get('/maintenance/' + id + '/preview')
+      maintenanceRequest.current = undefined
+      setMaintenance({ ...data, id })
+    } catch (error) { message.error(getErrorMessage(error)) }
+  }
+  async function submitMaintenance() {
+    if (!maintenance || maintenanceBusy) return
+    setMaintenanceBusy(true)
+    try {
+      maintenanceRequest.current ??= Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, '0')).join('')
+      const { data } = await api.post('/tasks', { kind: 'maintenance_check', target_ids: [maintenance.id], request_key: maintenanceRequest.current })
+      window.location.assign('/tasks?id=' + data.id)
+    } catch (error) { message.error(getErrorMessage(error)) }
+    finally { setMaintenanceBusy(false) }
+  }
   const [programs, setPrograms] = useState<ProgramRevision[]>()
   const [scanTask, setScanTask] = useState<number>()
   async function inspectPrograms(id: number) {
@@ -136,6 +156,13 @@ export default function ServerOpsPage() {
         {index === 0 && <details><summary>与上版差异</summary><pre style={{ overflow: 'auto', maxHeight: 240 }}>{JSON.stringify(revision.changes, null, 2)}</pre></details>}
       </details>)}
     </Modal>
+    <Modal title={'只读维护预检 · v' + (maintenance?.version ?? '')} open={!!maintenance}
+      onCancel={() => setMaintenance(undefined)} onOk={() => void submitMaintenance()} okText="提交预检" confirmLoading={maintenanceBusy}>
+      <p>检查时钟同步、磁盘、内存、BBR、软件包、journal 占用以及 logrotate 配置可读性。</p>
+      <p>监控关联 {maintenance?.monitor_bound == null ? '未知' : maintenance.monitor_bound ? '已关联' : '未关联'} · 距到期 {maintenance?.days_until_expiry ?? '—'} 天</p>
+      <p>现有维护窗口 {maintenance?.maintenance_until ?? '—'}</p>
+      <p>保留策略参考为 journal 14 天、logrotate 每日轮转并保留 14 份。预检只读取状态。</p>
+    </Modal>
     <h2>服务器运维</h2>
     <Button type="primary" onClick={() => { form.resetFields(); setOpen(true) }}>接入服务器</Button>
     <Table size="small" rowKey="id" dataSource={rows} loading={busy} scroll={{ x: 780 }} columns={[
@@ -144,7 +171,7 @@ export default function ServerOpsPage() {
       { title: '节点', dataIndex: 'node_id' },
       { title: '最近巡检', render: (_, r) => r.checked_at ? new Date(r.checked_at).toLocaleString() : '未检查' },
       { title: '巡检结果', render: (_, r) => <Diagnosis report={r.summary || {}} compact /> },
-      { title: '操作', render: (_, r) => <Space wrap><Button size="small" onClick={() => setTerminal(r)}>SSH 登录</Button><Button size="small" onClick={() => void operate(r.id, 'diagnose')}>一键诊断</Button><Button size="small" onClick={() => void queueProgramScan(r.id)}>识别程序</Button><Button size="small" onClick={() => void inspectPrograms(r.id)}>配置档案</Button>
+      { title: '操作', render: (_, r) => <Space wrap><Button size="small" onClick={() => setTerminal(r)}>SSH 登录</Button><Button size="small" onClick={() => void operate(r.id, 'diagnose')}>一键诊断</Button><Button size="small" onClick={() => void queueProgramScan(r.id)}>识别程序</Button><Button size="small" onClick={() => void inspectPrograms(r.id)}>配置档案</Button><Button size="small" onClick={() => void previewMaintenance(r.id)}>维护预检</Button>
         <Button size="small" onClick={() => Modal.confirm({ title: '为 ' + r.name + ' 启用 BBR？', onOk: () => operate(r.id, 'bbr') })}>启用 BBR</Button></Space> },
     ]} />
     <Modal title="接入服务器" open={open} onCancel={() => !busy && setOpen(false)} onOk={() => form.submit()} confirmLoading={busy}>
