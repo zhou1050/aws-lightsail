@@ -33,6 +33,7 @@ from app.routers import (
     terminal,
     tasks,
     maintenance,
+    migration_drills,
     server_ops,
 )
 from app.seed import seed_admin
@@ -106,6 +107,7 @@ app.include_router(asset_batches.router, prefix="/api")
 app.include_router(health_center.router, prefix="/api")
 app.include_router(tasks.router, prefix="/api")
 app.include_router(maintenance.router, prefix="/api")
+app.include_router(migration_drills.router, prefix="/api")
 app.include_router(komari.router, prefix="/api")
 app.include_router(panel_inventory.router, prefix="/api")
 app.include_router(program_inventory.router, prefix="/api")

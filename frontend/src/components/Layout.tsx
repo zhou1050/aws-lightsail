@@ -57,6 +57,7 @@ export default function AppLayout() {
       link('/komari', <LinkOutlined />, '监控与线路质量'),
       link('/health-center', <LinkOutlined />, '健康与故障中心'),
       link('/tasks', <LinkOutlined />, '任务中心'),
+      link('/migration-drills', <LinkOutlined />, '备用池与迁移演练'),
       link('/asset-batches', <LinkOutlined />, '批量资产编辑'),
       link('/assets', <LinkOutlined />, '资产与线路'),
       link('/servers', <LinkOutlined />, '服务器运维'),
