@@ -56,13 +56,16 @@ with sync_playwright() as p:
  page.get_by_role('button',name='读取面板并保存快照').click()
  row=page.locator('tr[data-row-key="v2node:1"]').first
  expect(row).to_contain_text('试用')
- expect(row).to_contain_text('443 → 8443')
+ for column in ['节点序号', '父节点序号', '连接端口', '服务端口', '上报时间', '状态码', '本地关联', '资产巡检']:
+  expect(page.get_by_role('columnheader', name=column, exact=True)).to_be_visible()
+ expect(row.get_by_role('cell', name='443', exact=True)).to_be_visible()
+ expect(row.get_by_role('cell', name='8443', exact=True)).to_be_visible()
+ assert page.get_by_role('columnheader', name='权限组', exact=True).evaluate('el => el.offsetWidth') >= 200
  assert row.evaluate('row => row.getBoundingClientRect().height') <= 38
  assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
 
  expect(row).to_contain_text('可见')
- expect(row).to_contain_text('— / 1 个')
- expect(page.get_by_role('row').filter(has_text='Child')).to_contain_text('#1 / —')
+ expect(page.locator('tr[data-row-key="v2node:2"]').get_by_role('cell', name='#1', exact=True)).to_be_visible()
  expect(page.get_by_role('row').filter(has_text='Legacy')).to_contain_text('隐藏')
  row.locator('button.ant-table-row-expand-icon').click()
  expect(page.get_by_text('父节点 — · 子节点 #2')).to_be_visible()
