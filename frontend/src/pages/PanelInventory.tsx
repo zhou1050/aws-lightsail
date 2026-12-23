@@ -110,7 +110,7 @@ export default function PanelInventoryPage() {
         ]} />
     </Modal>
     <Table size="small" tableLayout="fixed" rowSelection={{ selectedRowKeys: chosen, onChange: setChosen }}
-      scroll={{ x: 1940 }} rowKey={node => node.type + ':' + node.id}
+      scroll={{ x: 2010 }} rowKey={node => node.type + ':' + node.id}
       expandable={{ childrenColumnName: 'treeRows', expandedRowRender: n => {
         const inspections = n.inspections ?? []
         return <div style={{ overflowWrap: 'anywhere' }}>
@@ -129,16 +129,19 @@ export default function PanelInventoryPage() {
         && (!protocol || node.protocol === protocol) && (group == null || node.groups?.includes(group)) && [node.name, node.protocol, node.type, node.host, String(node.id)]
         .some(value => value?.toLowerCase().includes(query)))} columns={[
         { title: '节点名称', width: 200, ellipsis: true, render: (_, n) => n.name || '未命名' },
-        { title: '节点序号', width: 74, render: (_, n) => '#' + n.id },
+        { title: '节点序号', width: 74, render: (_, n) => <strong>#{n.id}</strong> },
+        { title: '父节点序号', width: 90, render: (_, n) => n.parent_id ? <Tag color="blue">#{n.parent_id}</Tag> : n.parent_known ? '—' : '未知' },
         { title: '节点类型', width: 92, dataIndex: 'type' },
         { title: '协议', width: 105, render: (_, n) => n.protocol ? <Tag color={protocolColors[n.protocol]}>{n.protocol}</Tag> : '—' },
         { title: '地址', width: 225, ellipsis: true, render: (_, n) => n.host ?? '—' },
         { title: '连接端口', width: 80, ellipsis: true, render: (_, n) => n.port ?? '—' },
         { title: '服务端口', width: 80, ellipsis: true, render: (_, n) => n.server_port ?? '—' },
         { title: '显隐', width: 65, render: (_, n) => n.visible == null ? '未知' : n.visible ? '可见' : '隐藏' },
-        { title: '父节点序号', width: 90, render: (_, n) => n.parent_id ? '#' + n.parent_id : n.parent_known ? '—' : '未知' },
         { title: '子节点数', width: 75, render: (_, n) => n.children?.length ?? '—' },
-        { title: '权限组', width: 200, ellipsis: true, render: (_, n) => n.groups == null ? '未取得' : n.groups.map(groupLabel).join('、') || '无' },
+        { title: '权限组', width: 270, render: (_, n) => n.groups?.length
+          ? <Space size={[4, 2]} wrap>{[...new Set(n.groups)].map(id =>
+            <Tag key={id} style={{ margin: 0, whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{groupLabel(id)}</Tag>)}</Space>
+          : n.groups == null ? '未取得' : '无' },
         { title: '标签', width: 95, ellipsis: true, render: (_, n) => n.tags?.join('、') || '—' },
         { title: '上报时间', width: 145, ellipsis: true, render: (_, n) => formatCheckTime(n.last_check_at) },
         { title: '状态码', width: 65, render: (_, n) => n.available_status ?? '—' },

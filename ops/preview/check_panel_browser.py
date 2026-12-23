@@ -61,7 +61,10 @@ with sync_playwright() as p:
  expect(row.get_by_role('cell', name='443', exact=True)).to_be_visible()
  expect(row.get_by_role('cell', name='8443', exact=True)).to_be_visible()
  assert page.get_by_role('columnheader', name='权限组', exact=True).evaluate('el => el.offsetWidth') >= 200
- assert row.evaluate('row => row.getBoundingClientRect().height') <= 38
+ expect(row.get_by_text('台湾定制', exact=True)).to_be_visible()
+ headers = page.locator('.ant-table-thead th').all_text_contents()
+ assert headers.index('父节点序号') == headers.index('节点序号') + 1
+ assert row.evaluate('row => row.getBoundingClientRect().height') <= 52
  assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
 
  expect(row).to_contain_text('可见')
