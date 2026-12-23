@@ -9,6 +9,7 @@ from sqlalchemy import delete, func, select, text
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
+from app.asset_batch_models import AssetRevision
 from app.asset_models import Asset, AssetAddressHistory, AssetDetails, AssetRole, Hop, Line, PathRevision
 from app.database import get_db
 from app.deps import get_current_admin
@@ -173,6 +174,11 @@ def update_details(asset_id: int, body: DetailsInput, user: User = Depends(get_c
         setattr(details, key, value)
     db.execute(delete(AssetRole).where(AssetRole.asset_id == asset_id))
     db.add_all(AssetRole(asset_id=asset_id, role=role) for role in set(body.roles))
+    revision = db.get(AssetRevision, asset_id)
+    if revision is None:
+        db.add(AssetRevision(asset_id=asset_id, version=1))
+    else:
+        revision.version += 1
     commit(db)
     return {"asset_id": asset_id}
 

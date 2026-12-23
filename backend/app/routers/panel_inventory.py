@@ -40,7 +40,7 @@ def normalize(rows):
             raise HTTPException(502, "面板返回重复节点，已保留上次快照")
         tags, groups = raw.get("tags"), raw.get("group_id")
         nodes[key] = dict(
-            type=node_type, id=node_id, name=safe_text(raw.get("name"), 128),
+            type=node_type, id=node_id, protocol=safe_text(raw.get("protocol"), 32) if node_type == "v2node" else node_type, name=safe_text(raw.get("name"), 128),
             host=safe_text(raw.get("host"), 255),
             tags=[v[:64] for v in tags[:50] if isinstance(v, str)] if isinstance(tags, list) else None,
             groups=[int(v) for v in groups[:50] if safe_int(v) is not None

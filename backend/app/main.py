@@ -10,6 +10,7 @@ from app.config import get_settings
 from app.database import SessionLocal, init_db
 from app.routers import (
     assets,
+    asset_batches,
     health_center,
     auth,
     catalog,
@@ -101,6 +102,7 @@ async def log_slow_requests(request: Request, call_next):
 
 app.include_router(auth.router, prefix="/api")
 app.include_router(assets.router, prefix="/api")
+app.include_router(asset_batches.router, prefix="/api")
 app.include_router(health_center.router, prefix="/api")
 app.include_router(tasks.router, prefix="/api")
 app.include_router(maintenance.router, prefix="/api")
