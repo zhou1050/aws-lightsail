@@ -10,13 +10,32 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 from app.asset_batch_models import AssetRevision
-from app.asset_models import Asset, AssetAddressHistory, AssetDetails, AssetRole, Hop, Line, PathRevision
+from app.asset_models import Asset, AssetAddressHistory, AssetDetails, CtyunAssetRef, AssetRole, Hop, Line, PathRevision
+from app.ctyun_import import Record, reconcile
 from app.database import get_db
 from app.deps import get_current_admin
 from app.models import InstanceKnownIp, InstanceLoginCheck, InstanceSetting, ServerOpsProfile, User, utcnow
 from app.services.asset_inventory import read_assets, record_path
 
 router = APIRouter(prefix="/assets", tags=["assets"])
+
+
+class CtyunImportInput(BaseModel):
+    records: list[Record] = Field(min_length=1, max_length=500)
+    apply: bool = False
+
+
+@router.post("/ctyun/import")
+def import_ctyun(body: CtyunImportInput, user: User = Depends(get_current_admin), db: Session = Depends(get_db)):
+    if body.apply:
+        lock_inventory(db)
+    try:
+        result = reconcile(db, user.id, body.records, body.apply)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    if body.apply:
+        commit(db)
+    return result
 
 
 class DetailsInput(BaseModel):
@@ -91,9 +110,13 @@ def inventory(user: User = Depends(get_current_admin), db: Session = Depends(get
         .where(ranked.c.rank <= 10).order_by(ranked.c.rank)
     ):
         history.setdefault(asset_id, []).append({"address": address, "observed_at": observed_at})
+    ctyun = {row.asset_id: row for row in db.scalars(
+        select(CtyunAssetRef).where(CtyunAssetRef.user_id == user.id))}
     assets = []
     for asset, setting, details, profile, ip, login in rows:
-        assets.append(dict(indexed[asset.id], setting_id=asset.setting_id if setting else None,
+        cloud = ctyun.get(asset.id)
+        assets.append(dict(indexed[asset.id], ctyun=dict(instance_id=cloud.instance_id,
+                           status=cloud.cloud_status, flavor=cloud.flavor) if cloud else None, setting_id=asset.setting_id if setting else None,
                            credential_id=setting.credential_id if setting else None,
                            address=setting.external_host if setting else None,
                            last_ip=ip.public_ip if ip else None, last_ip_at=ip.seen_at if ip else None,

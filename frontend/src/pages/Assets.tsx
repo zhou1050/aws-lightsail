@@ -8,7 +8,7 @@ import { clampWidth, parseWidths } from '../utils/columnWidths'
 const roleNames = { entry: '入口机', relay: '中转机', exit: '落地机' }
 type Role = keyof typeof roleNames
 type Details = { provider: string; country: string; expires_on?: string; monthly_cost?: number | string; currency: string; reset_day?: number; allowance_gb?: number; tags: string[]; roles: Role[] }
-type Asset = { asset_id: number; credential_id?: number; legacy_present: boolean; source: string; name: string; region: string; address?: string; last_ip?: string; ssh_enrolled: boolean; ssh_status?: string; address_history: { address: string; observed_at: string }[]; details: Details; roles: Role[]; bindings: [string, string, number][]; legacy_node?: [string, number] }
+type Asset = { ctyun?: { instance_id: string; status?: string; flavor?: string }; asset_id: number; credential_id?: number; legacy_present: boolean; source: string; name: string; region: string; address?: string; last_ip?: string; ssh_enrolled: boolean; ssh_status?: string; address_history: { address: string; observed_at: string }[]; details: Details; roles: Role[]; bindings: [string, string, number][]; legacy_node?: [string, number] }
 type Path = { line_name: string; path_key: string; revision: number; active: boolean; asset_ids: number[] }
 type Draft = Pick<Path, 'line_name' | 'path_key' | 'asset_ids'> & { expected_revision: number }
 type Inventory = { assets: Asset[]; paths: Path[] }
@@ -18,6 +18,21 @@ const instanceKey = (id: number | null | undefined, region: string, name: string
 
 export default function AssetsPage() {
   const navigate = useNavigate()
+  const [ctyunOpen, setCtyunOpen] = useState(false)
+  const [ctyunText, setCtyunText] = useState('')
+  const [ctyunPreview, setCtyunPreview] = useState<{ instance_id: string; action: string }[]>()
+  const [ctyunBusy, setCtyunBusy] = useState(false)
+  async function importCtyun(apply: boolean) {
+    setCtyunBusy(true)
+    try {
+      const records: unknown = JSON.parse(ctyunText)
+      if (!Array.isArray(records)) throw new Error('请输入 JSON 数组')
+      const { data } = await api.post<{ instance_id: string; action: string }[]>('/assets/ctyun/import', { records, apply })
+      setCtyunPreview(data)
+      if (apply) { message.success('导入处理完成'); await reload() }
+    } catch (error) { message.error(getErrorMessage(error)) }
+    finally { setCtyunBusy(false) }
+  }
   const [inventory, setInventory] = useState<Inventory>({ assets: [], paths: [] })
   const [cloud, setCloud] = useState<Instance[]>([])
   const [warning, setWarning] = useState('')
@@ -89,9 +104,9 @@ export default function AssetsPage() {
 
   const columns: TableColumnsType<Row> = [
     { key: 'name', title: '资产', width: 185, render: (_, r) => <>{r.name} <Tag>{r.source === 'aws' ? 'AWS' : '第三方'}</Tag>{!r.asset && <Tag>清单候选</Tag>}{r.asset && !r.asset.legacy_present && <Tag>历史</Tag>}</> },
-    { key: 'region', title: '地区 / 服务商', width: 165, render: (_, r) => [r.asset?.details.country || r.region, r.asset?.details.provider || (r.source === 'aws' ? 'AWS' : '')].filter(Boolean).join(' · ') },
+    { key: 'region', title: '地区 / 服务商', width: 165, render: (_, r) => [r.asset?.details.country || r.region, (r.asset?.ctyun ? '天翼云' : r.asset?.details.provider) || (r.source === 'aws' ? 'AWS' : '')].filter(Boolean).join(' · ') },
     { key: 'ip', title: '地址', width: 175, render: (_, r) => r.cloud?.public_ip || r.asset?.address || (r.asset?.last_ip ? r.asset.last_ip + '（上次）' : '—') },
-    { key: 'spec', title: '配置 / 状态', width: 145, render: (_, r) => [r.cloud?.cpu_count != null && r.cloud?.ram_size_gb != null ? r.cloud.cpu_count + 'C' + r.cloud.ram_size_gb + 'G' : '', r.cloud?.state].filter(Boolean).join(' · ') || '—' },
+    { key: 'spec', title: '配置 / 状态', width: 145, render: (_, r) => [r.cloud?.cpu_count != null && r.cloud?.ram_size_gb != null ? r.cloud.cpu_count + 'C' + r.cloud.ram_size_gb + 'G' : '', r.cloud?.state, r.asset?.ctyun?.flavor, r.asset?.ctyun?.status].filter(Boolean).join(' · ') || '—' },
     { key: 'roles', title: '角色 / 标签', width: 190, render: (_, r) => [...new Set([...(r.asset?.roles.map(item => roleNames[item]) || []), ...(r.asset?.details.tags || [])])].map(label => <Tag key={label}>{label}</Tag>) },
     { key: 'ssh', title: 'SSH / 节点', width: 150, render: (_, r) => {
       const nodes = new Set([...(r.asset?.bindings.map(([, type, id]) => JSON.stringify([type, id])) || []),
@@ -155,6 +170,7 @@ export default function AssetsPage() {
         navigate('/tasks?id=' + data.id)
       })}>后台同步档案</Button>
       <Button onClick={() => void reload()}>刷新</Button>
+      <Button onClick={() => { setCtyunPreview(undefined); setCtyunOpen(true) }}>导入天翼云清单</Button>
       <Button onClick={() => setAll(!all)}>{all ? '分页显示' : '显示全部'}</Button>
     </Space>
     <Table size="small" rowKey="key" columns={sized} dataSource={filtered} virtual={all}
@@ -167,6 +183,23 @@ export default function AssetsPage() {
       { title: '跳点', render: (_, p) => pathLabel(p.asset_ids) },
       { title: '操作', render: (_, p) => p.active && <Button size="small" onClick={() => openPath(p)}>调整路径</Button> },
     ]} />
+    <Modal title="导入天翼云资产" open={ctyunOpen} onCancel={() => setCtyunOpen(false)}
+      footer={<Space>
+        <Button disabled={!ctyunText.trim() || ctyunBusy} onClick={() => void importCtyun(false)}>预览</Button>
+        <Button type="primary" disabled={!ctyunPreview?.some(row => row.action === 'create' || row.action === 'unchanged' || row.action === 'review_ip_change') || ctyunBusy}
+          onClick={() => void importCtyun(true)}>确认导入</Button>
+      </Space>}>
+      <p>粘贴清单 JSON。确认导入后，可在服务器运维中接入 SSH。</p>
+      <Input.TextArea rows={6} value={ctyunText} disabled={ctyunBusy}
+        placeholder='[{"account":"账号代号","region":"地域","instance_id":"实例ID","name":"主机名","ip":"192.0.2.10"}]'
+        onChange={e => { setCtyunText(e.target.value); setCtyunPreview(undefined) }} />
+      {ctyunPreview && <ul style={{ maxHeight: 180, overflow: 'auto' }}>
+        {ctyunPreview.map((row, index) => <li key={index}>{row.instance_id} · {({
+          create: '待新增', unchanged: '已匹配', review_ip_change: 'IP 变化待核对',
+          review_existing_external: '已有外部资产待核对', review: '映射待核对',
+        } as Record<string, string>)[row.action] ?? row.action}</li>)}
+      </ul>}
+    </Modal>
     <Modal forceRender title="编辑资产" open={!!editing} onCancel={() => setEditing(undefined)} confirmLoading={busy} onOk={() => detailsForm.submit()}>
       {!!editing?.address_history.length && <details><summary>地址历史</summary>
         {editing.address_history.map(item => <div key={item.observed_at + item.address}>{item.address} · {new Date(item.observed_at).toLocaleString()}</div>)}
