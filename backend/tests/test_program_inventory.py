@@ -72,8 +72,14 @@ class ProgramHistoryTest(unittest.TestCase):
             with patch.object(router.server_ops, "connection_options", return_value=()), patch.object(
                 router.ssh, "connect", connected
             ), patch.object(program_inventory, "scan", side_effect=[first, dict(first), second]):
-                for _ in range(3):
+                from datetime import datetime
+                for index in range(3):
                     self.assertEqual(router.scan_job(db, user, 1)[0], "succeeded")
+                    if index == 0:
+                        db.query(router.ProgramRevision).update({"observed_at": datetime(2000, 1, 1)})
+                        db.commit()
+                    elif index == 1:
+                        self.assertGreater(db.query(router.ProgramRevision).one().observed_at.year, 2000)
             result = router.inventory(1, Response(), user, db)
             self.assertEqual(len(result["history"]), 2)
             self.assertEqual(result["history"][0]["changes"], {"architecture": {"before": "first", "after": "second"}})

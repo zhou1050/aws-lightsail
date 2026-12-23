@@ -16,6 +16,7 @@ type Drill = { id: number; inputs: Plan; result: { outcome: string } & Record<st
 export default function MigrationDrills() {
   const [pool, setPool] = useState<Asset[]>([])
   const [history, setHistory] = useState<Drill[]>([])
+  const [more, setMore] = useState(false)
   const [selected, setSelected] = useState<Drill>()
   const [filter, setFilter] = useState<string>()
   const [error, setError] = useState('')
@@ -26,6 +27,18 @@ export default function MigrationDrills() {
     const [assets, drills] = await Promise.all([api.get<Asset[]>('/migration-drills/pool'), api.get<Drill[]>('/migration-drills')])
     setPool(assets.data)
     setHistory(drills.data)
+    setMore(drills.data.length === 50)
+  }
+  async function older() {
+    if (busy || !history.length) return
+    setBusy(true)
+    setError('')
+    try {
+      const { data } = await api.get<Drill[]>('/migration-drills', { params: { before: history[history.length - 1].id } })
+      setHistory(rows => [...rows, ...data])
+      setMore(data.length === 50)
+    } catch (err) { setError(getErrorMessage(err)) }
+    finally { setBusy(false) }
   }
   useEffect(() => { void reload().catch(error => setError(getErrorMessage(error))) }, [])
   async function run(action: () => Promise<unknown>) {
@@ -40,6 +53,7 @@ export default function MigrationDrills() {
   const names = new Map(pool.map(a => [a.id, a.name]))
   return <Space direction="vertical" style={{ width: '100%' }}>
     <h2>备用池与迁移演练</h2>
+    <Alert type="info" message="仅模拟，不切换服务器。架构信息须在 20 分钟内采集。备份编号仅作记录，恢复能力需另行验证。" />
     {error && <Alert type="warning" message={error} />}
     <Select allowClear placeholder="按生命周期筛选" value={filter} onChange={setFilter} style={{ width: 180 }}
       options={Object.entries(stages).map(([value, label]) => ({ value, label }))} />
@@ -82,6 +96,7 @@ export default function MigrationDrills() {
       { title: '操作', render: (_, row) => <Button size="small" disabled={busy || !!row.archived_at}
         onClick={() => void run(async () => { await api.post('/migration-drills/' + row.id + '/archive') })}>归档演练</Button> },
     ]} />
+    {more && <Button size="small" disabled={busy} onClick={() => void older()}>加载更早演练</Button>}
     <Modal title={'演练记录 #' + (selected?.id ?? '')} open={!!selected} footer={null} onCancel={() => setSelected(undefined)} width={760}>
       {selected && <><Tag>{outcomes[selected.result.outcome]}</Tag><pre style={{ overflow: 'auto', maxHeight: 450 }}>
         {JSON.stringify({ plan: selected.inputs, result: selected.result }, null, 2)}

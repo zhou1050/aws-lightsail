@@ -59,3 +59,14 @@ class MigrationDrillTest(unittest.TestCase):
             self.assertIsNotNone(drills.archive(result["id"], user, db)["archived_at"])
             self.assertEqual(db.get(InstanceSetting, 1).xiaov2board_node_id, 7)
             self.assertEqual(db.get(Asset, 2).lifecycle, "idle")
+
+            self.assertEqual([r["id"] for r in drills.history(user, db, blocked["id"])], [result["id"]])
+            self.assertEqual(drills.history(User(id=2), db), [])
+            with self.assertRaises(HTTPException):
+                drills.history(user, db, 2**64)
+            db.rollback()
+            for delta in (-21, 10):
+                db.query(ProgramRevision).update({"observed_at": now + timedelta(minutes=delta)})
+                db.commit()
+                stale = drills.create(body.model_copy(update={"request_key": f"clock-{delta}"}), user, db)
+                self.assertEqual(stale["result"]["outcome"], "needs_review")

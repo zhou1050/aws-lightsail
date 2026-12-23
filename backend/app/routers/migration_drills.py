@@ -69,7 +69,7 @@ def version(db, asset):
     revision = db.scalar(select(ProgramRevision).where(
         ProgramRevision.user_id == asset.user_id, ProgramRevision.setting_id == asset.setting_id,
         ProgramRevision.setting_created_at == asset.setting_created_at).order_by(ProgramRevision.id.desc()).limit(1))
-    if not revision:
+    if not revision or not health.fresh(revision.observed_at, utcnow()):
         return None
     return {"revision": revision.id, **{key: revision.metadata_json.get(key) for key in ("system", "architecture", "os")}}
 
@@ -161,9 +161,13 @@ def create(body: Plan, user: User = Depends(get_current_admin), db: Session = De
 
 
 @router.get("")
-def history(user: User = Depends(get_current_admin), db: Session = Depends(get_db)):
-    return [public(row) for row in db.scalars(select(MigrationDrill).where(MigrationDrill.user_id == user.id)
-                                                       .order_by(MigrationDrill.id.desc()).limit(50))]
+def history(user: User = Depends(get_current_admin), db: Session = Depends(get_db), before: int | None = None):
+    query = select(MigrationDrill).where(MigrationDrill.user_id == user.id)
+    if before is not None:
+        if not 0 < before < 2**63:
+            raise HTTPException(422, "无效的分页编号")
+        query = query.where(MigrationDrill.id < before)
+    return [public(row) for row in db.scalars(query.order_by(MigrationDrill.id.desc()).limit(50))]
 
 
 @router.post("/{drill_id}/archive")

@@ -78,3 +78,12 @@ class HealthCenterTest(unittest.TestCase):
             self.assertEqual(evaluate(User(id=1), db)["evaluated"], 1)
             self.assertEqual(overview(Response(), User(id=1), db)["assets"][0]["checks"]["ssh"]["state"], "unconfigured")
             self.assertEqual(overview(Response(), User(id=2), db)["assets"], [])
+
+            for i in range(202):
+                db.add(HealthIncident(asset_id=1, category="ssh", evidence={}, opened_at=now,
+                                      last_seen_at=now, resolved_at=now if i else None, muted=False))
+            db.commit()
+            incidents = overview(Response(), User(id=1), db)["incidents"]
+            self.assertEqual(len(incidents), 201)
+            self.assertIsNone(incidents[0]["resolved_at"])
+            self.assertEqual(overview(Response(), User(id=2), db)["incidents"], [])

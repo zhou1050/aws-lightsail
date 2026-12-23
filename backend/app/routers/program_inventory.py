@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.database import get_db
 from app.deps import get_current_admin
-from app.models import User
+from app.models import User, utcnow
 from app.program_models import ProgramRevision
 from app.routers import server_ops
 from app.services import program_inventory, server_ops as ssh
@@ -60,6 +60,9 @@ def scan_job(db, user, profile_id):
         if data != old:
             db.add(ProgramRevision(user_id=identity[0], setting_id=identity[1],
                                    setting_created_at=identity[2], metadata_json=data))
+        else:
+            # Successful identical scans refresh evidence without another revision.
+            existing.observed_at = utcnow()
         db.commit()
         return "succeeded", None, {"services": len(data["services"])}, False
     finally:

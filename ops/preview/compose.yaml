@@ -1,0 +1,25 @@
+name: nodekeeper-preview
+services:
+  backend:
+    image: nodekeeper-preview-api:local
+    network_mode: none
+    env_file: /root/nodekeeper-preview/preview.env
+    command: ["uvicorn", "preview:app", "--uds", "/run/nk/api.sock", "--no-access-log"]
+    volumes:
+      - data:/data
+      - ipc:/run/nk
+    mem_limit: 512m
+    cpus: 1
+    restart: unless-stopped
+  frontend:
+    image: nodekeeper-preview-web:local
+    ports: ["192.168.88.104:8081:80"]
+    volumes:
+      - ipc:/run/nk:ro
+    depends_on: [backend]
+    mem_limit: 128m
+    cpus: 0.5
+    restart: unless-stopped
+volumes:
+  data:
+  ipc:

@@ -88,8 +88,9 @@ def overview(response: Response, user: User = Depends(get_current_admin), db: Se
     response.headers["Cache-Control"] = "no-store"
     now = utcnow()
     assets = collect(db, user.id, now)
-    incidents = db.scalars(select(HealthIncident).join(Asset)
-                           .where(Asset.user_id == user.id).order_by(HealthIncident.id.desc()).limit(200))
+    scoped = select(HealthIncident).join(Asset).where(Asset.user_id == user.id).order_by(HealthIncident.id.desc())
+    incidents = db.scalars(scoped.where(HealthIncident.resolved_at.is_(None))).all()
+    incidents.extend(db.scalars(scoped.where(HealthIncident.resolved_at.is_not(None)).limit(200)))
     return {"assets": assets, "enabled": get_settings().health_rules_enabled,
             "incidents": [dict(id=i.id, asset_id=i.asset_id, category=i.category, evidence=i.evidence,
                                opened_at=iso(i.opened_at), last_seen_at=iso(i.last_seen_at), resolved_at=iso(i.resolved_at),
