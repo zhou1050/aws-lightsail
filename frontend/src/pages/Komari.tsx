@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Alert, Button, Checkbox, Input, Select, Space, Table, Tag, message } from 'antd'
 import { Link } from 'react-router-dom'
 import api, { getErrorMessage } from '../api/client'
@@ -85,15 +85,48 @@ export default function KomariPage() {
   const [warning, setWarning] = useState('')
   const [jobId, setJobId] = useState<number>()
   const [samples, setSamples] = useState<Record<string, Omit<Binding, 'node_uuid'>>>({})
-  const [reading, setReading] = useState<string>()
-  async function readNode(uuid: string) {
-    setReading(uuid)
+  const [selected, setSelected] = useState<string[]>([])
+  const [progress, setProgress] = useState<{ done: number; total: number; failed: number }>()
+  const [failedNodes, setFailedNodes] = useState<string[]>([])
+  const batch = useRef<AbortController>()
+  useEffect(() => () => batch.current?.abort(), [])
+  async function readNodes(ids: string[]) {
+    if (batch.current || !ids.length) return
+    const controller = new AbortController()
+    batch.current = controller
+    const pending = [...new Set(ids)]
+    const total = pending.length
+    let done = 0
+    const failed: string[] = []
+    setFailedNodes([])
+    setProgress({ done, total, failed: 0 })
+    async function worker() {
+      while (pending.length && !controller.signal.aborted) {
+        const uuid = pending.shift()!
+        try {
+          const { data: sample } = await api.get<Omit<Binding, 'node_uuid'>>('/komari/nodes/' + uuid + '/latest',
+            { signal: controller.signal })
+          if (!controller.signal.aborted) setSamples(current => ({ ...current, [uuid]: sample }))
+        } catch {
+          if (!controller.signal.aborted) failed.push(uuid)
+        } finally {
+          done++
+          if (!controller.signal.aborted) setProgress({ done, total, failed: failed.length })
+        }
+      }
+    }
     try {
-      const { data: sample } = await api.get<Omit<Binding, 'node_uuid'>>('/komari/nodes/' + uuid + '/latest')
-      setSamples(current => ({ ...current, [uuid]: sample }))
-    } catch (error) { message.error(getErrorMessage(error)) }
-    finally { setReading(undefined) }
+      await Promise.all(Array.from({ length: Math.min(3, total) }, worker))
+      if (!controller.signal.aborted) {
+        setFailedNodes(failed)
+        if (failed.length) message.warning('读取失败 ' + failed.length + ' 台，可重试')
+        else message.success('已读取 ' + total + ' 台主机')
+      }
+    } finally {
+      batch.current = undefined
+    }
   }
+  const reading = !!progress && progress.done < progress.total
   const names = new Map(assets.map(asset => [asset.asset_id, asset.name]))
   const name = (id: number) => names.get(id) || '#' + id
   const path = paths.find(item => item.id === pathId)
@@ -153,6 +186,10 @@ export default function KomariPage() {
       setQuality(undefined)
       setNode(undefined)
       setBindings({})
+      batch.current?.abort()
+      setProgress(undefined)
+      setSelected([])
+      setFailedNodes([])
       setSamples({})
       void run(loadMonitoring)
     }} />
@@ -177,7 +214,17 @@ export default function KomariPage() {
       })}>确认关联</Button>
       <Button disabled={!assetId || !bindings[assetId]} loading={busy} onClick={() => void run(() => refresh([assetId!]))}>后台刷新所选主机</Button>
     </Space>
-    <Table size="small" scroll={{ x: 1160 }} rowKey="uuid"
+    <Space wrap size={6}>
+      <Button size="small" type="primary" disabled={busy || reading || !selected.length}
+        onClick={() => void readNodes(selected)}>读取所选（{selected.length}）</Button>
+      <Button size="small" disabled={busy || reading || !monitorNodes.size}
+        onClick={() => void readNodes([...monitorNodes.keys()])}>读取全部（{monitorNodes.size}）</Button>
+      {!!failedNodes.length && <Button size="small" disabled={busy || reading}
+        onClick={() => void readNodes(failedNodes.filter(uuid => monitorNodes.has(uuid)))}>重试失败（{failedNodes.length}）</Button>}
+      {progress && <span>已处理 {progress.done} / {progress.total} 台{progress.failed > 0 && ' · 失败 ' + progress.failed + ' 台'}</span>}
+    </Space>
+    <Table size="small" scroll={{ x: 1200 }} rowKey="uuid"
+      rowSelection={{ selectedRowKeys: selected, preserveSelectedRowKeys: true, onChange: keys => setSelected(keys.map(String)) }}
       locale={{ emptyText: busy ? '正在读取 Komari 设备…' : warning || '尚未读取到 Komari 设备，请检查连接' }}
       dataSource={[...monitorNodes.values()].map(n => {
         const asset = assetsByNode.get(n.uuid)
@@ -196,8 +243,8 @@ export default function KomariPage() {
       { title: '磁盘', width: 70, render: (_, { sample }) => usage(sample?.metrics?.disk_used, sample?.metrics?.disk_total) },
       { title: '上行 / 下行速率', width: 150, render: (_, { sample }) => rate(sample?.metrics?.upload_rate) + ' / ' + rate(sample?.metrics?.download_rate) },
       { title: '累计上行 / 下行', width: 150, render: (_, { sample }) => gib(sample?.metrics?.upload_total) + ' / ' + gib(sample?.metrics?.download_total) },
-      { title: '操作', width: 90, render: (_, row) => <Button size="small" loading={reading === row.uuid}
-          disabled={busy || !!reading} onClick={() => void readNode(row.uuid)}>读取指标</Button> },
+      { title: '操作', width: 90, render: (_, row) => <Button size="small" disabled={busy || reading}
+          onClick={() => void readNodes([row.uuid])}>读取指标</Button> },
     ]} />
     <h3>过去 24 小时线路质量</h3>
     {!paths.length && <Alert type="info" message="请先在「资产与线路」登记路径，再关联 Komari 探测任务。" />}

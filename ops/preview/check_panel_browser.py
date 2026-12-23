@@ -24,8 +24,11 @@ def handle(r):
    saved=True
    configured_url=req.post_data_json['url']
   data={'count':3}
- elif path=='/api/komari/discovery': data=dict(version='mock',nodes=[dict(uuid='fixture-node',name='未绑定测试主机')],tasks=[],candidates={})
+ elif path=='/api/komari/discovery': data=dict(version='mock',nodes=[dict(uuid='fixture-node',name='未绑定测试主机'),dict(uuid='fixture-node-2',name='第二台主机')],tasks=[],candidates={})
  elif path=='/api/komari/nodes/fixture-node/latest': data=dict(status='recent',metrics=dict(cpu_pct=12.5))
+ elif path=='/api/komari/nodes/fixture-node-2/latest':
+  if calls.count(('GET', path)) == 1: return r.fulfill(status=502,json={'detail':'模拟失败'})
+  data=dict(status='recent',metrics=dict(cpu_pct=25))
  elif path=='/api/assets': data=dict(assets=[],paths=[])
  elif path=='/api/panel-inventory': data=dict(nodes=nodes,unconfirmed=[],synced_at=datetime.now(timezone.utc).isoformat())
  elif path=='/api/panel-inventory/sync': data={'received':3}
@@ -70,6 +73,13 @@ with sync_playwright() as p:
  host_row.get_by_role('button',name='读取指标').click()
  expect(host_row).to_contain_text('12.5')
  expect(host_row).to_contain_text('近期上报')
+ host_row.get_by_role('checkbox').check()
+ page.get_by_role('button',name='读取所选（1）').click()
+ expect(page.get_by_text('已处理 1 / 1 台',exact=True)).to_be_visible()
+ page.get_by_role('button',name='读取全部（2）').click()
+ expect(page.get_by_text('已处理 2 / 2 台 · 失败 1 台')).to_be_visible()
+ page.get_by_role('button',name='重试失败（1）').click()
+ expect(page.get_by_role('row').filter(has_text='第二台主机')).to_contain_text('25.0')
  page.goto('http://mock.test/panel-inventory')
  page.get_by_role('button',name='读取面板并保存快照').click()
  row=page.locator('tr[data-row-key="v2node:1"]').first
