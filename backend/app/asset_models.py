@@ -144,3 +144,16 @@ class AssetAddressHistory(Base):
     source: Mapped[str]
     address: Mapped[str]
     observed_at: Mapped[datetime]
+
+
+class CtyunAssetRef(Base):
+    __tablename__ = "ctyun_asset_refs"
+    __table_args__ = {"info": {"phase": "inventory"}}
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    account: Mapped[str] = mapped_column(primary_key=True)
+    region: Mapped[str] = mapped_column(primary_key=True)
+    instance_id: Mapped[str] = mapped_column(primary_key=True)
+    asset_id: Mapped[int] = mapped_column(ForeignKey("assets.id"), unique=True)
+    cloud_status: Mapped[str | None]
+    flavor: Mapped[str | None]
