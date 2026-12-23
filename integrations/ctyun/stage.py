@@ -55,3 +55,32 @@ renamed.write_text(source)
 generated.unlink()
 for entry in (out/'assets').glob('index-*.js'):
     entry.write_text(entry.read_text().replace(bundle.name,renamed.name))
+
+# Extend the existing instance selection toolbar in the embedded build.
+bundle, = sorted((root/'web'/'assets').glob('Servers-*.js'))
+generated = out/'assets'/bundle.name
+source = generated.read_text()
+replace_once('async function Re(e){', '''async function nkCopySelected(mode){
+  const ips = new Set();
+  for (const server of Z.value) {
+    const primary = je(server);
+    if (mode !== 'secondary' && primary) ips.add(primary);
+    if (mode !== 'primary') for (const ip of Ae(server)) {
+      if (ip.kind !== 'primary' && ip.publicIp !== primary) ips.add(ip.publicIp);
+    }
+  }
+  if (!ips.size) return b.warning('所选实例没有可复制的公网 IP');
+  if (await he([...ips].join('\\n'))) b.success('已复制 '+ips.size+' 个公网 IP');
+  else b.error('复制失败，请检查浏览器剪贴板权限');
+}
+async function Re(e){''')
+replace_once('R(r,{size:`small`,link:``,class:`batch-cancel`',
+    '''R(r,{size:`small`,onClick:()=>nkCopySelected('primary')},{default:E(()=>[d('复制主 IP')]),_:1}),
+    R(r,{size:`small`,onClick:()=>nkCopySelected('secondary')},{default:E(()=>[d('复制副 IP')]),_:1}),
+    R(r,{size:`small`,onClick:()=>nkCopySelected('all')},{default:E(()=>[d('复制主副 IP')]),_:1}),
+    R(r,{size:`small`,link:``,class:`batch-cancel`''')
+renamed = generated.with_name(generated.stem+'-batch-copy.js')
+renamed.write_text(source)
+generated.unlink()
+for entry in (out/'assets').glob('index-*.js'):
+    entry.write_text(entry.read_text().replace(bundle.name,renamed.name))
