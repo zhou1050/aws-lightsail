@@ -1,5 +1,6 @@
 import json
 import unittest
+from unittest.mock import patch
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -65,7 +66,8 @@ class HealthCenterTest(unittest.TestCase):
                 self.assertEqual(health.reconcile(db, 1, {"ssh": {"state": state, "source": "ssh"}}, now), expected)
                 db.flush()
 
-    def test_inventory_owner_scope_and_evaluation(self):
+    @patch('app.services.komari.credentials', return_value=('', ''))
+    def test_inventory_owner_scope_and_evaluation(self, _credentials):
         engine = create_engine("sqlite://")
         self.addCleanup(engine.dispose)
         Base.metadata.create_all(engine)

@@ -2,9 +2,10 @@
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 import json
+from ipaddress import ip_address
+import socket
 from math import ceil, isfinite
 from statistics import median
-from urllib.parse import urlsplit
 
 import httpx
 
@@ -25,11 +26,9 @@ def credentials():
     from app.security import decrypt_secret
 
     settings = get_settings()
-    if not settings.komari_url.strip():
-        return "", ""
     with SessionLocal() as db:
         record = db.get(KomariConnection, 1)
-        if record and record.url == settings.komari_url.strip().rstrip("/"):
+        if record:
             try:
                 return record.url, decrypt_secret(record.key_encrypted)
             except RuntimeError as exc:
@@ -46,22 +45,55 @@ def validate_site(base, key):
     base = base.strip().rstrip("/")
     if not base:
         raise KomariError("unconfigured")
-    parsed = urlsplit(base)
-    if (parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username is not None
-            or parsed.query or parsed.fragment or (key and parsed.scheme != "https")):
+    try:
+        parsed = httpx.URL(base)
+    except (httpx.InvalidURL, ValueError) as exc:
+        raise KomariError("invalid_configuration") from exc
+    if (parsed.scheme != "https" or not parsed.host or parsed.userinfo or parsed.query
+            or parsed.fragment or any(c.isspace() or ord(c) < 32 or c == chr(127) for c in base)
+            or chr(92) in base or "@" in base.removeprefix("https://").split("/", 1)[0]):
         raise KomariError("invalid_configuration")
-    return base
+    return str(parsed).rstrip("/")
+
+
+def public_ip(host, port):
+    try:
+        addresses = [ip_address(row[4][0]) for row in socket.getaddrinfo(
+            host, port, type=socket.SOCK_STREAM)]
+    except (OSError, ValueError) as exc:
+        raise KomariError("upstream_unavailable") from exc
+    if not addresses or any(
+        not address.is_global or address.is_multicast or address.is_reserved
+        or getattr(address, "ipv4_mapped", None) is not None
+        or getattr(address, "sixtofour", None) is not None
+        or getattr(address, "teredo", None) is not None
+        or getattr(address, "scope_id", None) is not None
+        for address in addresses
+    ):
+        raise KomariError("non_public_address")
+    return str(addresses[0])
 
 
 def get(path, params=None):
     base, key = credentials()
-    return read(validate_site(base, key), key, path, params)
+    return read(base, key, path, params)
 
 
 def read(base, key, path, params=None):
+    target = httpx.URL(validate_site(base, key) + path)
+    hostname = target.raw_host.decode("ascii")
+    address = public_ip(hostname, target.port or 443)
+    # Connect to the validated IP. The original host is retained for TLS and HTTP.
+    pinned = target.copy_with(host=address)
+    headers = {"Host": target.netloc.decode("ascii")}
+    if key:
+        headers["Authorization"] = "Bearer " + key
     try:
-        with httpx.stream("GET", base + path, params=params, timeout=8, follow_redirects=False,
-                          trust_env=False, headers={"Authorization": "Bearer " + key} if key else {}) as r:
+        with httpx.Client(timeout=8, follow_redirects=False, trust_env=False) as client, client.stream(
+            "GET", pinned, params=params, headers=headers, extensions={"sni_hostname": hostname}
+        ) as r:
+            if 300 <= r.status_code < 400:
+                raise KomariError("redirect_blocked")
             if r.status_code in (401, 403):
                 raise KomariError("access_denied")
             r.raise_for_status()

@@ -6,8 +6,9 @@ base=dict(type='v2node',protocol='vless',parent_known=True,visible=False,legacy_
 nodes=[dict(base,id=1,name='Parent',host='a-very-long-example-hostname.fixture.example',children=[2],visible=True,available_status=2,groups=[5,6,7,8,9],group_names={'5':'试用','6':'Base','7':'台湾定制','8':'Micro','9':'Pro'},tags=['internal'],last_check_at='1797994097',port=443,server_port=8443,inspections=[dict(setting_id=8,ssh='healthy',service='confirmed',certificate='stale')]),dict(base,id=2,name='Child',parent_id=1,available_status=1),dict(base,id=1,type='trojan',protocol='trojan',name='Legacy',available_status=0)]
 calls=[]
 saved=False
+configured_url=''
 def handle(r):
- global saved
+ global saved, configured_url
  req=r.request
  path=req.url.split('mock.test')[1].split('?')[0]
  if not path.startswith('/api/'):
@@ -16,10 +17,12 @@ def handle(r):
  method=req.method
  calls.append((method,path))
  if path=='/api/auth/me': data=dict(id=1,username='fixture',is_admin=True)
- elif path=='/api/komari/connection' and method=='GET': data=dict(url='https://fixture.example',has_key=saved)
+ elif path=='/api/komari/connection' and method=='GET': data=dict(url=configured_url,has_key=saved)
  elif path in ['/api/komari/connection/test','/api/komari/connection']:
   if req.post_data_json['api_key']=='bad': return r.fulfill(status=502,json={'detail':'连接失败'})
-  saved=saved or method=='PUT'
+  if method=='PUT':
+   saved=True
+   configured_url=req.post_data_json['url']
   data={'count':3}
  elif path=='/api/komari/discovery': data=dict(version='mock',nodes=[],tasks=[],candidates={})
  elif path=='/api/assets': data=dict(assets=[],paths=[])
@@ -38,7 +41,10 @@ with sync_playwright() as p:
  page.goto('http://mock.test/komari')
  page.get_by_text('Komari 连接设置').click()
  key=page.get_by_label('Komari API Key')
- expect(page.get_by_label('Komari 站点地址')).to_have_value('https://fixture.example')
+ address=page.get_by_label('Komari 站点地址')
+ expect(address).to_have_value('')
+ address.fill('https://fixture.example')
+ expect(page.get_by_role('button',name='测试连接',exact=True)).to_be_disabled()
  key.fill('bad')
  page.get_by_role('button',name='测试连接',exact=True).click()
  expect(page.get_by_text('连接失败',exact=True)).to_be_visible()
@@ -50,6 +56,12 @@ with sync_playwright() as p:
  page.get_by_role('button',name='测试并保存').click()
  expect(key).to_have_value('')
  assert saved
+ address.fill('https://second.example')
+ expect(page.get_by_role('button',name='测试并保存')).to_be_disabled()
+ key.fill('second-key')
+ page.get_by_role('button',name='测试并保存').click()
+ expect(key).to_have_value('')
+ assert configured_url=='https://second.example'
  page.get_by_role('button',name='检查 Komari 连接').click()
  page.wait_for_timeout(200)
  page.goto('http://mock.test/panel-inventory')

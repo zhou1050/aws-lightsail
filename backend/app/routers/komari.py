@@ -40,17 +40,28 @@ def connection(user: User = Depends(get_current_admin)):
 @router.post("/connection/test")
 def check_connection(body: ConnectionInput, request: Request,
                      user: User = Depends(get_current_admin), db: Session = Depends(get_db)):
-    url = body.url.strip().rstrip("/")
-    approved = get_settings().komari_url.strip().rstrip("/")
-    if not approved or url != approved:
-        raise HTTPException(422, "请填写部署配置批准的 Komari 地址")
+    key = body.api_key.get_secret_value().strip()
     try:
-        key = body.api_key.get_secret_value().strip() or komari.credentials()[1]
-        komari.validate_site(url, key)
+        url = komari.validate_site(body.url, key)
+    except komari.KomariError as exc:
+        raise HTTPException(422, "请填写有效的公网 HTTPS 站点地址") from exc
+    try:
+        if not key:
+            old_url, old_key = komari.credentials()
+            if url != old_url.strip().rstrip("/"):
+                raise HTTPException(422, "更换站点时请重新填写 API Key")
+            key = old_key
+        if key:
+            # Public node lists alone cannot confirm that the supplied key works.
+            komari.as_list(komari.read(url, key, "/api/admin/ping/"))
         nodes = komari.as_list(komari.read(url, key, "/api/nodes"))
         if nodes and not any(isinstance(node, dict) and isinstance(node.get("uuid"), str) for node in nodes):
             raise komari.KomariError("invalid_nodes")
     except (komari.KomariError, ValueError) as exc:
+        if str(exc) == "non_public_address":
+            raise HTTPException(422, "Komari 地址必须解析到公网 IP") from exc
+        if str(exc) == "redirect_blocked":
+            raise HTTPException(422, "Komari 返回跳转，请填写最终站点地址") from exc
         raise HTTPException(502, "Komari 连接失败，请核对地址和 API Key") from exc
     if request.method == "PUT":
         db.merge(KomariConnection(id=1, url=url, key_encrypted=encrypt_secret(key)))
