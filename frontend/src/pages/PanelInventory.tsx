@@ -13,7 +13,7 @@ const inspectionLabels: Record<string, string> = {
 }
 
 type Node = {
-  group_names?: Record<string, string>; parent_id?: number; parent_known?: boolean; children?: number[]
+  group_names?: Record<string, string> | null; parent_id?: number; parent_known?: boolean; children?: number[]
   visible?: boolean; port?: number | string; server_port?: number | string
   inspections?: { setting_id: number; checked_at?: string; ssh: string; service: string; certificate: string }[]
   protocol?: string; type: string; id: number; name?: string; host?: string; tags?: string[]; groups?: number[]
@@ -29,6 +29,7 @@ export default function PanelInventoryPage() {
   const [busy, setBusy] = useState(false)
   const [chosen, setChosen] = useState<React.Key[]>([])
   const [preview, setPreview] = useState(false)
+  const [nodeType, setNodeType] = useState<string>()
   const [group, setGroup] = useState<number>()
   const [protocol, setProtocol] = useState<string>()
   const [search, setSearch] = useState('')
@@ -45,8 +46,13 @@ export default function PanelInventoryPage() {
   }
   const query = search.trim().toLowerCase()
   const protocols = [...new Set(snapshot.nodes.map(node => node.protocol).filter((value): value is string => !!value))].sort()
+  const groupNames = Object.assign({}, ...snapshot.nodes.map(node => node.group_names ?? {})) as Record<string, string>
+  const groupLabel = (id: number) => groupNames[id] || '未解析 #' + id
+  const missingGroupNames = snapshot.nodes.some(node => node.groups?.some(id => !groupNames[id]))
+  const scopedNodes = snapshot.nodes.filter(node => !nodeType || node.type === nodeType)
+  const groups = [...new Set(scopedNodes.flatMap(node => node.groups ?? []))].sort((a, b) => a - b)
   const matrix = new Map<number, Record<string, number>>()
-  for (const node of snapshot.nodes) {
+  for (const node of scopedNodes) {
     if (!node.protocol) continue
     for (const id of new Set(node.groups ?? [])) {
       const counts = matrix.get(id) ?? Object.create(null) as Record<string, number>
@@ -58,13 +64,20 @@ export default function PanelInventoryPage() {
     <h2>面板节点档案</h2>
     {warning && <Alert type="warning" message={warning} />}
     {snapshot.panel_changed && <Alert type="warning" message="面板配置已变化，请重新同步" />}
+    {missingGroupNames && <Alert type="warning" showIcon
+      message={snapshot.nodes.some(node => node.groups?.length && node.group_names === undefined)
+        ? '旧快照未保存权限组名称，请点击「读取面板并保存快照」更新'
+        : '部分权限组名称未取得，请重新同步并核对 XiaoV2board 权限组列表'} />}
     <Space wrap>
       <Button type="primary" loading={busy} onClick={() => void sync()}>读取面板并保存快照</Button>
       <Input.Search allowClear placeholder="搜索名称、类型或地址" onChange={event => setSearch(event.target.value)} />
       <Select allowClear placeholder="协议筛选" style={{ width: 132 }} value={protocol} onChange={setProtocol}
         options={protocols.map(value => ({ value, label: value }))} />
-      <Select allowClear placeholder="权限组核对" style={{ width: 160 }} value={group} onChange={setGroup}
-        options={[...new Set(snapshot.nodes.flatMap(n => n.groups || []))].sort((a,b) => a-b).map(value => ({ value, label: snapshot.nodes.find(n => n.group_names?.[value])?.group_names?.[value] ?? '#' + value }))} />
+      <Select allowClear placeholder="节点类型" style={{ width: 132 }} value={nodeType}
+        onChange={value => { setNodeType(value); setGroup(undefined) }}
+        options={[...new Set(snapshot.nodes.map(node => node.type))].sort().map(value => ({ value, label: value }))} />
+      <Select allowClear showSearch optionFilterProp="label" placeholder="权限组筛选" style={{ width: 160 }} value={group} onChange={setGroup}
+        options={groups.map(value => ({ value, label: groupLabel(value) }))} />
       <Button disabled={!chosen.length || busy} onClick={() => setPreview(true)}>历史节点删除预检（{chosen.length}）</Button>
       <span>快照时间 {snapshot.synced_at ? new Date(snapshot.synced_at).toLocaleString() : '—'}</span>
     </Space>
@@ -88,7 +101,7 @@ export default function PanelInventoryPage() {
         ]} />
     </Modal>
     <Table size="small" rowSelection={{ selectedRowKeys: chosen, onChange: setChosen }} scroll={{ x: 1380 }} rowKey={node => node.type + ':' + node.id}
-      dataSource={snapshot.nodes.filter(node => (!protocol || node.protocol === protocol) && (group == null || node.groups?.includes(group)) && [node.name, node.protocol, node.type, node.host, String(node.id)]
+      dataSource={scopedNodes.filter(node => (!protocol || node.protocol === protocol) && (group == null || node.groups?.includes(group)) && [node.name, node.protocol, node.type, node.host, String(node.id)]
         .some(value => value?.toLowerCase().includes(query)))} columns={[
         { title: '节点', render: (_, n) => <>{n.name || '未命名'} <Tag>{n.type} #{n.id}</Tag></> },
         { title: '协议档案', render: (_, n) => n.protocol ? <Tag color={protocolColors[n.protocol]}>{n.protocol}</Tag> : '—' },
@@ -100,7 +113,8 @@ export default function PanelInventoryPage() {
           {n.inspections.map(i => <div key={i.setting_id}>#{i.setting_id} · SSH {inspectionLabels[i.ssh] ?? i.ssh} · 服务 {inspectionLabels[i.service] ?? i.service} · 证书 {inspectionLabels[i.certificate] ?? i.certificate}
             {i.checked_at && ' · ' + new Date(i.checked_at).toLocaleString()}</div>)}
         </details> : '—' },
-        { title: '标签 / 权限组', render: (_, n) => [n.tags?.join('、'), n.groups?.map(id => n.group_names?.[id] ?? '#' + id).join('、')].filter(Boolean).join(' / ') || '—' },
+        { title: '权限组', ellipsis: true, render: (_, n) => n.groups == null ? '未取得' : n.groups.map(groupLabel).join('、') || '无' },
+        { title: '标签', ellipsis: true, render: (_, n) => n.tags?.join('、') || '—' },
         { title: '上报 / 状态码', render: (_, n) => [n.last_check_at, n.available_status].filter(v => v != null).join(' / ') || '—' },
         { title: '累计流量', render: (_, n) => n.traffic_bytes == null ? '—' : (n.traffic_bytes / 1024 ** 3).toFixed(2) + ' GiB' },
         { title: '本地关联', render: (_, n) => <Space wrap>
@@ -114,7 +128,7 @@ export default function PanelInventoryPage() {
       <summary>权限组与协议矩阵（节点数）</summary>
       <Table size="small" rowKey="id" dataSource={[...matrix].sort(([a], [b]) => a - b).map(([id, counts]) => ({ id, counts }))}
         scroll={{ x: 600 }} columns={[
-          { title: '权限组', render: (_, row) => <Button size="small" type="link" onClick={() => setGroup(row.id)}>#{row.id}</Button> },
+          { title: '权限组', render: (_, row) => <Button size="small" type="link" onClick={() => setGroup(row.id)}>{groupLabel(row.id)}</Button> },
           ...protocols.map(protocol => ({ title: protocol, key: protocol, render: (_: unknown, row: { counts: Record<string, number> }) => row.counts[protocol] ?? 0 })),
         ]} />
     </details>}
