@@ -14,9 +14,9 @@ table{width:100%;border-collapse:collapse;text-align:left}td,th{padding:5px 9px;
 <label>适用账号　<select id="scope"><option value="*">默认策略（含新账号首次验证）</option></select></label>
 <label>出站策略　<select id="mode"><option value="inherit">跟随默认</option><option value="strict">强制代理 · 全部失效则暂停</option><option value="prefer">代理优先 · 全部失效允许直连</option><option value="direct">直接连接</option></select></label>
 <div id="fields">
-<label>主代理　　<input type="password" autocomplete="new-password" id="primary" placeholder="socks5://用户名:密码@公网地址:端口"></label>
-<label>备用代理　<input type="password" autocomplete="new-password" id="backup" placeholder="可选，留空将移除原备用代理"></label>
-<small>重新保存请填完整代理。域名保存时解析并固定到公网 IPv4。特殊字符需 URL 编码。</small></div>
+<label>主代理　　<input type="text" autocomplete="off" spellcheck="false" id="primary" placeholder="socks5://用户名:密码@公网地址:端口"></label>
+<label>备用代理　<input type="text" autocomplete="off" spellcheck="false" id="backup" placeholder="可选，留空将移除原备用代理"></label>
+<small>已保存的代理地址和凭据会直接显示。域名保存时解析并固定到公网 IPv4。特殊字符需 URL 编码。</small></div>
 <button class="primary" id="save">保存策略</button><button id="check">检测已保存出口</button><button id="ip">查询出口 IP</button>
 <small id="info"></small><small>每分钟检查一次，连续失败三次通知，恢复后再通知。仅后续请求切换出口，订单结果不明请先核对。</small>
 <h3 id="active"></h3>

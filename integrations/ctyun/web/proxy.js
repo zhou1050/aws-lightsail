@@ -2,6 +2,7 @@ const $ = id => document.getElementById(id)
 const modes = {strict:'强制代理',prefer:'代理优先',direct:'直接连接'}
 const time = t => t ? new Date(t).toLocaleString() : '—'
 let data
+let configs = {}
 async function api(body) {
   const response = await fetch('/api/nk/proxy',{method:body?'POST':'GET',cache:'no-store',
     headers:body?{'X-App':'1','Content-Type':'application/json'}:{},body:JSON.stringify(body)})
@@ -20,7 +21,8 @@ function render(reset) {
   if (reset) {
     $('mode').options[0].disabled = key==='*'
     $('mode').value = own?.mode || 'inherit'
-    $('primary').value = $('backup').value = ''
+    $('primary').value = configs[key]?.primary || ''
+    $('backup').value = configs[key]?.backup || ''
     fields()
   }
   $('settings').hidden=false
@@ -60,6 +62,11 @@ async function update(action) {
     const first=!data
     data=await api()
     if(first)for(const a of data.accounts)$('scope').add(new Option(a.remark||a.name,a.id))
+    if (location.pathname.startsWith('/wing/') && (first || action==='save')) {
+      const response = await fetch('/api/nk/proxy-config',{cache:'no-store'})
+      if (response.ok) configs = await response.json()
+      else $('result').textContent = '无法读取已保存的代理配置'
+    }
     render(first||action==='save')
   }catch(e){$('result').textContent=e.message}
   finally{busy=false;$('scope').disabled=$('save').disabled=false}
