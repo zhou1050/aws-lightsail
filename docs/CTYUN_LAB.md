@@ -27,3 +27,9 @@ CTYUN_SOCKS5 格式为 socks5://用户:密码@主机:端口，特殊字符 URL �
 出口变化、连续三次失败、恢复记录在进程内，重启清空。开机工作台前台每 15 秒刷新提示，代理页面显示最近事件。外部通知单独设置 CTYUN_ALERT_WEBHOOK 为可信 HTTPS 接收地址，直接发送 JSON 字段 scope、message、time，不经过被检测的代理。无自动重投，隔离模式禁止推送。生产未配置或验收 Webhook。本轮未开通真实代理、查询真实公网出口或进行云端交易。
 
 后端验证用 node --test api/transport.test.mjs 和 bash smoke.sh（integrations/ctyun 下）。原静态程序和 dist/index.js 未改，prepare.mjs 对账号凭证传递、创建重试等插入点检查匹配次数，升级构建产物需重新核对。
+
+## 8080 生产版（取代上文独立登录实验）
+
+在 integrations/ctyun 运行 python3 stage.py 生成同源静态目录 dist。生产执行器由 docker compose -p nk-ctprod --env-file .env.prod -f stack.yaml -f online.yaml 管理，仅私网连接。生产参数 .env.prod、.env.bridge、.env.proxy 和根目录 .env 不入库。后端与执行器通过相同 NK_BRIDGE 内部认证，主密钥需妥善保管。代理已由管理接口存入加密表，.env.proxy 仅保留注释。根目录 docker-compose.override.yml 已合并 nodekeeper.yaml 并保留原备份挂载，先启动执行器再从根目录正常 compose build 和 up。check.yaml 仅用于本机测试，连接真实业务执行器时仅做只读操作。
+
+业务账号字段仅 id、user_id、provider、name、remark、key_masked、credentials_enc、owner_id。原加密密钥在受限配置中保留。未迁移登录会话、旧用户、SSH 密钥、订单、库存缓存或任务。原站仍独立运行。新的开机记录等待云端同步进执行器缓存后每分钟自动关联外部档案。无公网 IP、同 IP 冲突等须人工处理，SSH 接入仍由管理员完成。费用为天翼云本月已同步分类消费及到期日，余额为空时不显示金额。任务中心列出近期云任务，日志下钻原程序。AWS 保留独立操作区。回退前暂停新操作，恢复升级前 override 和 before-ct27 前后端镜像，再用原项目和原数据卷启动，不自动覆盖数据库。
